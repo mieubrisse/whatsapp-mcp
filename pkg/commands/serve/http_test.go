@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -70,6 +71,51 @@ func TestTokenRefusedWhenReadableByOthers(t *testing.T) {
 	require.NoError(t, os.Chmod(TokenPath(dir), 0o644))
 	_, err := LoadOrCreateToken(dir)
 	require.ErrorContains(t, err, "other users")
+}
+
+func TestTokenRefusedWhenOwnedByAnotherUser(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(TokenPath(dir), []byte(testToken+"\n"), 0o600))
+	own := getuid
+	t.Cleanup(func() { getuid = own })
+	getuid = func() int { return own() + 1 }
+	_, err := LoadOrCreateToken(dir)
+	require.ErrorContains(t, err, "not owned by you")
+}
+
+// TestTokenCreatedOnceUnderRace starts many first runs at once: all must get the same token, and no
+// temporary file may be left behind.
+func TestTokenCreatedOnceUnderRace(t *testing.T) {
+	dir := t.TempDir()
+	const n = 20
+	toks := make([]string, n)
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			toks[i], errs[i] = LoadOrCreateToken(dir)
+		}(i)
+	}
+	wg.Wait()
+	for i := range n {
+		require.NoError(t, errs[i])
+		require.Equal(t, toks[0], toks[i])
+	}
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Len(t, entries, 1, "only the token file remains")
+}
+
+// TestTokenIgnoresStrayTempFile is the state a process killed mid-write leaves: a temporary file and
+// no token. The next run must create a token as usual.
+func TestTokenIgnoresStrayTempFile(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "."+TokenFile+".123.tmp"), nil, 0o600))
+	tok, err := LoadOrCreateToken(dir)
+	require.NoError(t, err)
+	require.Len(t, tok, 64)
 }
 
 func TestTokenRefusedWhenSymlinkOrGarbage(t *testing.T) {

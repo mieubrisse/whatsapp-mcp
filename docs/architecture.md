@@ -62,7 +62,7 @@ flowchart LR
 | `pkg/draft` | The drafting procedure: every refusal check, the cross-process lock, navigation, and read-back verification. |
 | `pkg/draft/ax` | The cgo layer over the macOS Accessibility API. It reads element attributes, presses chat-list rows, and sets the message box's value. Nothing else. |
 | `pkg/backup`, `pkg/commands/backup` | The `backup` command and the backup database it writes. |
-| `pkg/commands/http` | The `http` command: installs `serve --http` as a LaunchAgent from its own copy of the binary, and prints the header clients send. `serve --http` itself is in `pkg/commands/serve/http.go`. See [the configuration guide](configuration.md#serving-over-http-from-a-launchagent). |
+| `pkg/commands/httpagent` | The `http` command: installs `serve --http` as a LaunchAgent from its own copy of the binary, and prints the header clients send. `serve --http` itself is in `pkg/commands/serve/http.go`. See [the configuration guide](configuration.md#serving-over-http-from-a-launchagent). |
 | `cmd/whatsapp-mcp-backup` | The launcher launchd runs every hour. It holds the Full Disk Access grant and starts `whatsapp-mcp backup` as a child process. |
 
 How a tool call flows

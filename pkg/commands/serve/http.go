@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -30,6 +31,9 @@ const (
 	shutdownTimeout = 5 * time.Second
 	headerTimeout   = 10 * time.Second
 )
+
+// getuid is os.Getuid, replaceable in tests.
+var getuid = os.Getuid
 
 // TokenPath is where the bearer token for `serve --http` lives in stateDir.
 func TokenPath(stateDir string) string { return filepath.Join(stateDir, TokenFile) }
@@ -54,7 +58,8 @@ func CheckLoopback(addr string) error {
 
 // LoadOrCreateToken returns the bearer token in stateDir, creating it (mode 0600) if it does not exist.
 // stateDir is created with mode 0700 if missing. An existing token file that is a symlink, is not a
-// regular file, can be read by other users, or does not hold a token is refused rather than repaired,
+// regular file, is owned by another user, can be read by other users, or does not hold a token is
+// refused rather than repaired,
 // because any of those means something other than whatsapp-mcp wrote it.
 func LoadOrCreateToken(stateDir string) (string, error) {
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
@@ -73,23 +78,43 @@ func LoadOrCreateToken(stateDir string) (string, error) {
 		return "", fmt.Errorf("generate HTTP token: %w", err)
 	}
 	tok = hex.EncodeToString(raw)
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if errors.Is(err, fs.ErrExist) {
+	if err := writeTokenOnce(path, tok); errors.Is(err, fs.ErrExist) {
 		return readToken(path) // another process created it first
-	}
-	if err != nil {
-		return "", fmt.Errorf("create %s: %w", path, err)
-	}
-	if _, err := f.WriteString(tok + "\n"); err != nil {
-		_ = f.Close()
-		_ = os.Remove(path)
-		return "", fmt.Errorf("write %s: %w", path, err)
-	}
-	if err := f.Close(); err != nil {
-		_ = os.Remove(path)
-		return "", fmt.Errorf("write %s: %w", path, err)
+	} else if err != nil {
+		return "", err
 	}
 	return tok, nil
+}
+
+// writeTokenOnce writes tok to a temporary file beside path (mode 0600), then hard-links it to path,
+// which fails with fs.ErrExist if path already exists. path therefore never exists half-written: a
+// process that dies part-way leaves at most a stray temporary file, never an empty token that would
+// make every later start fail.
+func writeTokenOnce(path, tok string) error {
+	f, err := os.CreateTemp(filepath.Dir(path), "."+TokenFile+".*.tmp") // CreateTemp makes it mode 0600
+	if err != nil {
+		return fmt.Errorf("create a temporary token file: %w", err)
+	}
+	tmp := f.Name()
+	defer func() { _ = os.Remove(tmp) }()
+	if _, err := f.WriteString(tok + "\n"); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("write %s: %w", tmp, err)
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("write %s: %w", tmp, err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("write %s: %w", tmp, err)
+	}
+	if err := os.Link(tmp, path); err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			return err
+		}
+		return fmt.Errorf("create %s: %w", path, err)
+	}
+	return nil
 }
 
 // ReadToken returns the bearer token in stateDir without creating one. A missing file wraps fs.ErrNotExist.
@@ -103,6 +128,9 @@ func readToken(path string) (string, error) {
 	}
 	if !info.Mode().IsRegular() {
 		return "", fmt.Errorf("%s is not a regular file; remove it and run whatsapp-mcp again to make a new token", path)
+	}
+	if st, ok := info.Sys().(*syscall.Stat_t); !ok || int(st.Uid) != getuid() {
+		return "", fmt.Errorf("%s is not owned by you; remove it and run whatsapp-mcp again to make a new token", path)
 	}
 	if info.Mode().Perm()&0o077 != 0 {
 		return "", fmt.Errorf("%s can be read by other users (mode %v); remove it and run whatsapp-mcp again to make a new token",
