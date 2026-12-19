@@ -299,9 +299,11 @@ These apply only if you [serve over HTTP from a LaunchAgent](configuration.md#se
 
 The request had no `Authorization: Bearer <token>` header, or the wrong token. Check that the client is registered with the `headersHelper` from `whatsapp-mcp http install`, and that `whatsapp-mcp http headers` prints a header. If you deleted `http-token`, the server made a new one when it next started; a client that cached the old header must reconnect (in Claude Code, `/mcp`).
 
+Through a proxy, such as `tailscale serve`, the server takes only a client token, never its own, and on its loopback address only its own token. Check that the client is recorded (`whatsapp-mcp http client list`), and that the token it sends is the one you piped into `http client add`. The log warns `skipped an HTTP client token` when a client's file is not private to your user or does not hold a hash; run `http client add` for that client again.
+
 ### `403 requests from web browsers are refused` or `403 host not allowed`
 
-The request carried an `Origin` or `Sec-Fetch-Site` header, which browsers add, or a `Host` other than the server's own address. Connect with an MCP client, not a browser, and use the address `http install` printed.
+The request carried an `Origin` or `Sec-Fetch-Site` header, which browsers add, or a `Host` other than the server's own address. Connect with an MCP client, not a browser, and use the address `http install` printed. Through a proxy, the `Host` is the name the client connected to, so the server must be installed with that exact name and port in `--allow-host`.
 
 ### `cannot read WhatsApp's data: macOS Full Disk Access is missing. Grant it to <path> ...`
 
@@ -318,6 +320,18 @@ The token is made by `http install`, or by the server on its first start. Run `w
 ### `--http "<addr>": the host must be a loopback IP address such as 127.0.0.1`
 
 The server only listens on loopback addresses, so nothing outside your Mac can reach it. Names such as `localhost` are refused too, because a resolver could point them elsewhere.
+
+### `--allow-host "<name>" is not a host name ...`, or is an IP address or a loopback name
+
+Give the name the proxy is reached at, exactly as it arrives in the `Host` header, for example `mac.example.ts.net:47613`: no scheme, no path, and not an IP address. Loopback names are allowed already.
+
+### `whatsapp-mcp http client: give one client name, and the token on stdin`
+
+Flags go before the name (`http client add --state-dir <dir> <name>`), and the token comes on stdin, not as an argument. A token must be at least 32 printable characters with no spaces, and not the server's own token.
+
+### A client on another machine times out
+
+The proxy runs on your Mac, so the server answers other machines only while the Mac is awake and on the network. Wake it, then reconnect the client.
 
 ### `launchctl bootstrap ... failed twice: ... Bootstrap failed: 5: Input/output error`
 

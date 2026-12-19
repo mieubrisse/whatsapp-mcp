@@ -81,6 +81,14 @@ func executeHTTP(ctx context.Context, c *cli.Context) error {
 	if err := CheckLoopback(addr); err != nil {
 		return cli.Exit("whatsapp-mcp serve: "+err.Error(), 1)
 	}
+	var proxyHosts []string
+	for _, h := range c.StringSlice("allow-host") {
+		h, err := CheckAllowHost(h)
+		if err != nil {
+			return cli.Exit("whatsapp-mcp serve: "+err.Error(), 1)
+		}
+		proxyHosts = append(proxyHosts, h)
+	}
 	token, err := LoadOrCreateToken(state)
 	if err != nil {
 		return cli.Exit("whatsapp-mcp serve: "+err.Error(), 1)
@@ -108,7 +116,8 @@ func executeHTTP(ctx context.Context, c *cli.Context) error {
 			GrantHolder:       executablePath(),
 		})
 	}
-	return ServeHTTP(ctx, s, ln, token, lazy.Middleware())
+	acc := &Access{Token: token, ProxyHosts: proxyHosts, ClientsDir: ClientsDir(state)}
+	return ServeHTTP(ctx, s, ln, acc, lazy.Middleware())
 }
 
 func newTranscriber(state string) (*transcribe.Transcriber, error) {
@@ -142,6 +151,9 @@ func init() {
 				Value: transcribe.DefaultConfig().StateDir},
 			&cli.StringFlag{Name: "http", Usage: "serve over streamable HTTP on this loopback host:port (for example " +
 				DefaultHTTPAddr + ") instead of stdio; every request must carry the bearer token"},
+			&cli.StringSliceFlag{Name: "allow-host", Usage: "with --http, also admit requests whose Host is this name[:port], " +
+				"as a reverse proxy on this Mac such as `tailscale serve` forwards them; they must carry a client token " +
+				"(`whatsapp-mcp http client add`), never the server's own. Repeatable"},
 			&cli.DurationFlag{Name: "backup-every", Usage: "with --http, also run the backup in this process this often " +
 				"(for example 1h); 0 means never"},
 			&cli.IntFlag{Name: "backup-max-transcriptions", Usage: "with --backup-every, most voice notes each backup " +

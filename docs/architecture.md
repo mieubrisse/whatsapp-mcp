@@ -62,7 +62,7 @@ flowchart LR
 | `pkg/draft` | The drafting procedure: every refusal check, the cross-process lock, navigation, and read-back verification. |
 | `pkg/draft/ax` | The cgo layer over the macOS Accessibility API. It reads element attributes, presses chat-list rows, and sets the message box's value. Nothing else. |
 | `pkg/backup`, `pkg/commands/backup` | The `backup` command and the backup database it writes. |
-| `pkg/commands/httpagent` | The `http` command: installs `serve --http` as a LaunchAgent from its own copy of the binary, and prints the header clients send. `serve --http` itself is in `pkg/commands/serve/http.go`. See [the configuration guide](configuration.md#serving-over-http-from-a-launchagent). |
+| `pkg/commands/httpagent` | The `http` command: installs `serve --http` as a LaunchAgent from its own copy of the binary, prints the header clients send, and records the tokens of other machines that reach the server through a proxy (`http client`). `serve --http` itself is in `pkg/commands/serve/http.go`, and its client tokens in `clients.go`. See [the configuration guide](configuration.md#serving-over-http-from-a-launchagent). |
 | `cmd/whatsapp-mcp-backup` | The launcher launchd runs every hour. It holds the Full Disk Access grant and starts `whatsapp-mcp backup` as a child process. |
 
 How a tool call flows
@@ -234,6 +234,7 @@ whatsapp-mcp reads one directory it does not own and writes to one it does, plus
 | `whatsapp-mcp-backup` | The launcher launchd runs. Its Full Disk Access grant is tied to this exact file. |
 | `bin/whatsapp-mcp` | Only when serving over HTTP without `--in-place`: the copy of whatsapp-mcp the server's LaunchAgent runs. Its Full Disk Access and Accessibility grants are tied to this exact build. |
 | `http-token` | Only when serving over HTTP: the bearer token, mode 0600. |
+| `http-clients/<name>.sha256` | Only when other machines reach the server through a proxy: the SHA-256 of each one's token, mode 0600. |
 | `serve.log` | Only when serving over HTTP: the server's log. |
 
 **The photos folder, only if you turn on photo copying:** `~/Pictures/WhatsApp` unless you chose another with `--photos-dir`. It is outside the state directory. Folders are mode 0700 and photos mode 0600. See [the backup guide](backup.md#photos).

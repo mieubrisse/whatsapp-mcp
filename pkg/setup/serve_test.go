@@ -53,6 +53,25 @@ func TestInstallServeAgentCopiesBinaryAndLoadsJob(t *testing.T) {
 	}, f.calls)
 }
 
+func TestInstallServeAgentPassesAllowHosts(t *testing.T) {
+	f := newBackupFixture(t)
+	a := newServeAgent(t, f)
+	res, err := InstallServeAgent(a)
+	require.NoError(t, err)
+	plist, err := os.ReadFile(res.Plist)
+	require.NoError(t, err)
+	require.NotContains(t, string(plist), "--allow-host")
+	require.NotContains(t, string(plist), "@ALLOW_HOST")
+
+	a.AllowHosts = []string{"mac.example.ts.net:47613", "b&c.example"}
+	res, err = InstallServeAgent(a)
+	require.NoError(t, err)
+	plist, err = os.ReadFile(res.Plist)
+	require.NoError(t, err)
+	require.Contains(t, string(plist), "<string>0s</string>\n\t\t<string>--allow-host</string>\n\t\t"+
+		"<string>mac.example.ts.net:47613</string>\n\t\t<string>--allow-host</string>\n\t\t<string>b&amp;c.example</string>\n\t</array>")
+}
+
 func TestInstallServeAgentRemovesLegacyLabel(t *testing.T) {
 	f := newBackupFixture(t)
 	legacy := filepath.Join(f.home, "Library", "LaunchAgents", legacyServeAgentLabel+".plist")

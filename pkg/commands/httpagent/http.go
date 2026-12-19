@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/urfave/cli/v2"
@@ -29,6 +30,7 @@ const (
 	installErr   = "whatsapp-mcp http install: "
 	uninstallErr = "whatsapp-mcp http uninstall: "
 	headersErr   = "whatsapp-mcp http headers: "
+	clientErr    = "whatsapp-mcp http client: "
 )
 
 func stateDirFlag() cli.Flag {
@@ -40,6 +42,14 @@ func install(c *cli.Context) error {
 	addr, state := c.String("addr"), transcribe.DefaultConfig().StateDir
 	if err := serve.CheckLoopback(addr); err != nil {
 		return cli.Exit(installErr+err.Error(), 1)
+	}
+	var allowHosts []string
+	for _, h := range c.StringSlice("allow-host") {
+		h, err := serve.CheckAllowHost(h)
+		if err != nil {
+			return cli.Exit(installErr+err.Error(), 1)
+		}
+		allowHosts = append(allowHosts, h)
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -57,13 +67,17 @@ func install(c *cli.Context) error {
 	}
 	res, err := pkgsetup.InstallServeAgent(&pkgsetup.ServeAgent{
 		StateDir: state, Home: home, BinSrc: exe, Addr: addr, InPlace: c.Bool("in-place"),
-		BackupEvery: c.Duration("backup-every"),
-		Launchctl:   func(args ...string) error { return launchctl(c.Context, args...) },
+		BackupEvery: c.Duration("backup-every"), AllowHosts: allowHosts,
+		Launchctl: func(args ...string) error { return launchctl(c.Context, args...) },
 	})
 	if err != nil {
 		return cli.Exit(installErr+err.Error(), 1)
 	}
 	printInstalled(c.App.Writer, &res, addr, state)
+	if len(allowHosts) > 0 {
+		_, _ = fmt.Fprintf(c.App.Writer, "\nAlso admitting requests a proxy forwards with Host %s, each with a client token of "+
+			"its own: give one with `whatsapp-mcp http client add <name>`.\n", strings.Join(allowHosts, " or "))
+	}
 	return nil
 }
 
@@ -135,6 +149,51 @@ func headers(c *cli.Context) error {
 	return json.NewEncoder(c.App.Writer).Encode(map[string]string{"Authorization": "Bearer " + tok})
 }
 
+// clientAdd records the token on stdin as client <name>'s. The token is read from stdin, never an
+// argument, so it stays out of shell history and the process list, and only its SHA-256 is kept.
+func clientAdd(c *cli.Context) error {
+	name := c.Args().First()
+	if c.NArg() != 1 {
+		return cli.Exit(clientErr+"give one client name, and the token on stdin", 1)
+	}
+	tok, err := io.ReadAll(io.LimitReader(c.App.Reader, 4096))
+	if err != nil {
+		return cli.Exit(clientErr+"read the token from stdin: "+err.Error(), 1)
+	}
+	if err := serve.AddClient(c.String("state-dir"), name, string(tok)); err != nil {
+		return cli.Exit(clientErr+err.Error(), 1)
+	}
+	_, _ = fmt.Fprintf(c.App.Writer, "Client %q can now connect through an --allow-host name with its token. "+
+		"Only the token's SHA-256 is kept, in %s.\n", name, serve.ClientsDir(c.String("state-dir")))
+	return nil
+}
+
+func clientRemove(c *cli.Context) error {
+	if c.NArg() != 1 {
+		return cli.Exit(clientErr+"give one client name", 1)
+	}
+	err := serve.RemoveClient(c.String("state-dir"), c.Args().First())
+	if errors.Is(err, fs.ErrNotExist) {
+		return cli.Exit(clientErr+"no client "+strconv.Quote(c.Args().First()), 1)
+	}
+	if err != nil {
+		return cli.Exit(clientErr+err.Error(), 1)
+	}
+	_, _ = fmt.Fprintf(c.App.Writer, "Removed client %q; its token stops working with the next request.\n", c.Args().First())
+	return nil
+}
+
+func clientList(c *cli.Context) error {
+	names, err := serve.ListClients(c.String("state-dir"))
+	if err != nil {
+		return cli.Exit(clientErr+err.Error(), 1)
+	}
+	for _, n := range names {
+		_, _ = fmt.Fprintln(c.App.Writer, n)
+	}
+	return nil
+}
+
 // launchctl runs /bin/launchctl with args, putting its output in the error when it fails.
 func launchctl(ctx context.Context, args ...string) error {
 	out, err := exec.CommandContext(ctx, "/bin/launchctl", args...).CombinedOutput()
@@ -161,8 +220,31 @@ func init() {
 						"directory; for a binary kept at a stable path, such as a pinned clone's build"},
 					&cli.DurationFlag{Name: "backup-every", Usage: "also run the backup in the server this often (for example 1h); " +
 						"0, the default, leaves backups to the hourly job"},
+					&cli.StringSliceFlag{Name: "allow-host", Usage: "also admit requests a reverse proxy on this Mac forwards with " +
+						"this Host (name[:port]), for clients with a token of their own; see `http client`. Repeatable"},
 				),
 				Action: install,
+			},
+			{
+				Name:  "client",
+				Usage: "manage the tokens of clients that reach the server through an --allow-host proxy",
+				Description: "Each client, such as another machine on your tailnet, gets a token of its own. Only its SHA-256 " +
+					"is kept, in <state-dir>/" + serve.ClientsDirName + ", and it works only on a Host that --allow-host " +
+					"names. Changes take effect on the next request, with no restart.",
+				Subcommands: []*cli.Command{
+					{
+						Name: "add", Usage: "record the token on stdin as this client's (replacing any earlier one)",
+						ArgsUsage: "<name>", Flags: append(common.Flags(), stateDirFlag()), Action: clientAdd,
+					},
+					{
+						Name: "remove", Usage: "stop accepting this client's token", ArgsUsage: "<name>",
+						Flags: append(common.Flags(), stateDirFlag()), Action: clientRemove,
+					},
+					{
+						Name: "list", Usage: "print the names of the clients with a token",
+						Flags: append(common.Flags(), stateDirFlag()), Action: clientList,
+					},
+				},
 			},
 			{
 				Name:   "uninstall",

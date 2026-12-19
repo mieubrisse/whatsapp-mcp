@@ -32,7 +32,9 @@ type ServeAgent struct {
 	Addr    string // the loopback host:port to serve on
 	// BackupEvery is how often the server also runs the backup; 0 means never.
 	BackupEvery time.Duration
-	Launchctl   func(args ...string) error
+	// AllowHosts are passed to the server as --allow-host, each already checked by serve.CheckAllowHost.
+	AllowHosts []string
+	Launchctl  func(args ...string) error
 }
 
 // ServeAgentResult is what InstallServeAgent did.
@@ -139,9 +141,18 @@ func removeStaleCopy(copyPath, bin string) (string, error) {
 
 // writeAndLoad writes the job definition for res.Bin and (re)loads it.
 func writeAndLoad(a *ServeAgent, res *ServeAgentResult) error {
-	plist, err := renderPlist(launchd.ServePlist,
-		"@BIN@", res.Bin, "@ADDR@", a.Addr, "@BACKUP_EVERY@", a.BackupEvery.String(),
-		"@HOME@", a.Home, "@LOG@", filepath.Join(a.StateDir, "serve.log"))
+	// Each --allow-host becomes two <string> lines, the value in its own placeholder so renderPlist
+	// escapes it like every other value.
+	var hostArgs strings.Builder
+	pairs := []string{"@BIN@", res.Bin, "@ADDR@", a.Addr, "@BACKUP_EVERY@", a.BackupEvery.String(),
+		"@HOME@", a.Home, "@LOG@", filepath.Join(a.StateDir, "serve.log")}
+	for i, h := range a.AllowHosts {
+		key := fmt.Sprintf("@ALLOW_HOST_%d@", i)
+		fmt.Fprintf(&hostArgs, "\t\t<string>--allow-host</string>\n\t\t<string>%s</string>\n", key)
+		pairs = append(pairs, key, h)
+	}
+	template := strings.Replace(launchd.ServePlist, "@ALLOW_HOST_ARGS@\n", hostArgs.String(), 1)
+	plist, err := renderPlist(template, pairs...)
 	if err != nil {
 		return err
 	}
