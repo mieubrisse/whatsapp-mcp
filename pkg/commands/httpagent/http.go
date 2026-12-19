@@ -56,7 +56,7 @@ func install(c *cli.Context) error {
 		return cli.Exit(installErr+err.Error(), 1)
 	}
 	res, err := pkgsetup.InstallServeAgent(&pkgsetup.ServeAgent{
-		StateDir: state, Home: home, BinSrc: exe, Addr: addr,
+		StateDir: state, Home: home, BinSrc: exe, Addr: addr, InPlace: c.Bool("in-place"),
 		BackupEvery: c.Duration("backup-every"),
 		Launchctl:   func(args ...string) error { return launchctl(c.Context, args...) },
 	})
@@ -71,11 +71,20 @@ func printInstalled(w io.Writer, res *pkgsetup.ServeAgentResult, addr, state str
 	_, _ = fmt.Fprintf(w, "Installed and loaded the LaunchAgent %s, serving on http://%s/mcp.\n", pkgsetup.ServeAgentLabel, addr)
 	_, _ = fmt.Fprintf(w, "  binary: %s\n  job:    %s\n  token:  %s (mode 0600)\n  log:    %s\n\n",
 		res.Bin, res.Plist, serve.TokenPath(state), filepath.Join(state, "serve.log"))
-	if res.BinCopied {
+	if res.RemovedCopy != "" {
+		_, _ = fmt.Fprintf(w, "Removed %s, the copy an earlier install made, so only the binary above looks granted. "+
+			"Take it out of the Full Disk Access and Accessibility lists if it is there.\n\n", res.RemovedCopy)
+	}
+	switch {
+	case res.InPlace:
+		_, _ = fmt.Fprintf(w, "The job runs this binary where it is, so grant it, not your terminal or MCP client app, in "+
+			"System Settings > Privacy & Security:\n  Full Disk Access: %s\n  Accessibility:    %s\n"+
+			"A grant belongs to that exact build: after rebuilding it at this path, grant it again.\n\n", res.Bin, res.Bin)
+	case res.BinCopied:
 		_, _ = fmt.Fprintf(w, "The binary was copied in, so grant it, not your terminal or MCP client app, in System Settings > "+
 			"Privacy & Security:\n  Full Disk Access: %s\n  Accessibility:    %s\n"+
 			"A grant belongs to that exact build: after installing a new build, grant it again.\n\n", res.Bin, res.Bin)
-	} else {
+	default:
 		_, _ = fmt.Fprintln(w, "The installed binary was already this build, so its grants still apply.")
 		_, _ = fmt.Fprintln(w)
 	}
@@ -148,6 +157,8 @@ func init() {
 				Usage: "copy this binary to ~/Library/Application Support/whatsapp-mcp/bin, then install and load the LaunchAgent",
 				Flags: append(common.Flags(),
 					&cli.StringFlag{Name: "addr", Usage: "loopback host:port to serve on", Value: serve.DefaultHTTPAddr},
+					&cli.BoolFlag{Name: "in-place", Usage: "run this binary where it is instead of copying it into the state " +
+						"directory; for a binary kept at a stable path, such as a pinned clone's build"},
 					&cli.DurationFlag{Name: "backup-every", Usage: "also run the backup in the server this often (for example 1h); " +
 						"0, the default, leaves backups to the hourly job"},
 				),

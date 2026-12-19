@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/swade1987/whatsapp-mcp/launchd"
@@ -22,10 +23,13 @@ const (
 
 // ServeAgent says how to install the HTTP server job.
 type ServeAgent struct {
-	StateDir string // the binary is copied to <StateDir>/bin/whatsapp-mcp
+	StateDir string // the binary is copied to <StateDir>/bin/whatsapp-mcp, unless InPlace
 	Home     string
-	BinSrc   string // the whatsapp-mcp binary to copy
-	Addr     string // the loopback host:port to serve on
+	BinSrc   string // the whatsapp-mcp binary to copy, or with InPlace to run where it is
+	// InPlace runs BinSrc where it is rather than copying it, for a binary kept at a stable path of
+	// the user's choosing. BinSrc must then pass CheckInPlacePath.
+	InPlace bool
+	Addr    string // the loopback host:port to serve on
 	// BackupEvery is how often the server also runs the backup; 0 means never.
 	BackupEvery time.Duration
 	Launchctl   func(args ...string) error
@@ -36,6 +40,38 @@ type ServeAgentResult struct {
 	Bin       string // the installed binary, which is what Full Disk Access and Accessibility are granted to
 	Plist     string
 	BinCopied bool // the installed binary changed, so grants given to the old one no longer apply
+	InPlace   bool // the job runs Bin where it was, with no copy
+	// RemovedCopy is the path of a copy an earlier install left in the state directory, removed by an
+	// in-place install so only one binary looks granted; "" if there was none.
+	RemovedCopy string
+}
+
+// unstableDirs are where a binary that will not stay put lives: temporary directories, including
+// the one `go run` builds into, and Homebrew's Cellar, whose versioned paths change on upgrade.
+var unstableDirs = []string{"/tmp", "/private/tmp", "/var/folders", "/private/var/folders"}
+
+// checkInPlace is CheckInPlacePath against this machine's temporary directory; tests, whose files
+// all live in a temporary directory, replace it.
+var checkInPlace = func(bin string) error { return CheckInPlacePath(bin, os.TempDir()) }
+
+// CheckInPlacePath refuses a path the LaunchAgent cannot run from for good: one that is not absolute
+// and clean, or one in a temporary directory (tempDir is os.TempDir()) or Homebrew's Cellar.
+func CheckInPlacePath(bin, tempDir string) error {
+	if !filepath.IsAbs(bin) || filepath.Clean(bin) != bin {
+		return fmt.Errorf("--in-place needs an absolute, clean path to the binary, not %q", bin)
+	}
+	dirs := append([]string{filepath.Clean(tempDir)}, unstableDirs...)
+	for _, d := range dirs {
+		if rel, err := filepath.Rel(d, bin); err == nil && rel != ".." && !strings.HasPrefix(rel, "../") {
+			return fmt.Errorf("--in-place refuses %s: it is in the temporary directory %s, which is cleared; "+
+				"build the binary at a stable path and run install from there", bin, d)
+		}
+	}
+	if strings.Contains(bin, "/Cellar/") {
+		return fmt.Errorf("--in-place refuses %s: Homebrew replaces Cellar paths on upgrade; "+
+			"install without --in-place, which copies the binary instead", bin)
+	}
+	return nil
 }
 
 // ServeBinPath is where InstallServeAgent puts the binary the job runs. It is outside any package
@@ -51,8 +87,23 @@ func ServePlistPath(home string) string {
 // the job definition and (re)loads it into the login session. A symlinked job file is refused.
 func InstallServeAgent(a *ServeAgent) (ServeAgentResult, error) {
 	res := ServeAgentResult{Bin: ServeBinPath(a.StateDir), Plist: ServePlistPath(a.Home)}
+	if a.InPlace {
+		res.Bin, res.InPlace = a.BinSrc, true
+		if err := checkInPlace(res.Bin); err != nil {
+			return res, err
+		}
+	}
 	if info, err := os.Lstat(res.Plist); err == nil && info.Mode()&os.ModeSymlink != 0 {
 		return res, fmt.Errorf("%s is a symlink, so it was left alone; remove it and run this again", res.Plist)
+	}
+	if a.InPlace {
+		removed, err := removeStaleCopy(ServeBinPath(a.StateDir), res.Bin)
+		if err != nil {
+			return res, err
+		}
+		res.RemovedCopy = removed
+		err = writeAndLoad(a, &res)
+		return res, err
 	}
 	if err := os.MkdirAll(filepath.Dir(res.Bin), 0o700); err != nil {
 		return res, fmt.Errorf("create %s: %w", filepath.Dir(res.Bin), err)
@@ -67,25 +118,46 @@ func InstallServeAgent(a *ServeAgent) (ServeAgentResult, error) {
 		}
 		res.BinCopied = true
 	}
+	err = writeAndLoad(a, &res)
+	return res, err
+}
+
+// removeStaleCopy removes the copy an earlier install put at copyPath, unless it is bin itself,
+// along with its directory if that is then empty. It returns copyPath if it removed it.
+func removeStaleCopy(copyPath, bin string) (string, error) {
+	if copyPath == bin {
+		return "", nil
+	}
+	if err := os.Remove(copyPath); errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	} else if err != nil {
+		return "", fmt.Errorf("remove the old copy %s: %w", copyPath, err)
+	}
+	_ = os.Remove(filepath.Dir(copyPath)) // fails if something else is in it, which is fine
+	return copyPath, nil
+}
+
+// writeAndLoad writes the job definition for res.Bin and (re)loads it.
+func writeAndLoad(a *ServeAgent, res *ServeAgentResult) error {
 	plist, err := renderPlist(launchd.ServePlist,
 		"@BIN@", res.Bin, "@ADDR@", a.Addr, "@BACKUP_EVERY@", a.BackupEvery.String(),
 		"@HOME@", a.Home, "@LOG@", filepath.Join(a.StateDir, "serve.log"))
 	if err != nil {
-		return res, err
+		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(res.Plist), 0o755); err != nil {
-		return res, fmt.Errorf("create %s: %w", filepath.Dir(res.Plist), err)
+		return fmt.Errorf("create %s: %w", filepath.Dir(res.Plist), err)
 	}
 	if err := replaceFile(res.Plist, bytes.NewReader(plist), 0o644); err != nil {
-		return res, fmt.Errorf("write %s: %w", res.Plist, err)
+		return fmt.Errorf("write %s: %w", res.Plist, err)
 	}
 	if err := removeLegacyServeAgent(a.Home, a.Launchctl); err != nil {
-		return res, err
+		return err
 	}
 	if err := load(a.Launchctl, ServeAgentLabel, res.Plist); err != nil {
-		return res, err
+		return err
 	}
-	return res, nil
+	return nil
 }
 
 // removeLegacyServeAgent unloads the job under its old label, if loaded, and removes its plist.

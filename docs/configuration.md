@@ -226,12 +226,21 @@ This copies the `whatsapp-mcp` you ran to `~/Library/Application Support/whatsap
 |---|---|---|
 | `--addr <host:port>` | `127.0.0.1:47613` | Where to listen. Only a loopback IP address is accepted. |
 | `--backup-every <duration>` | `0` (never) | Also run the backup inside the server this often, for example `1h`. Background transcription stays off. With it on you can remove the hourly job, whose launcher then no longer needs its own grant. |
+| `--in-place` | off | Run the `whatsapp-mcp` you ran where it is, instead of copying it. See [Running the binary in place](#running-the-binary-in-place). |
 
 The copy lives outside Homebrew, so `brew upgrade` never replaces it. To move to a new build, run `whatsapp-mcp http install` again from that build.
 
+### Running the binary in place
+
+If you keep whatsapp-mcp at a stable path of your own, for example built from a pinned clone of the repository, `whatsapp-mcp http install --in-place` points the job at that binary instead of copying it. The path is the binary's real location, with symlinks resolved. You then grant that path, not the copy, and `http install` prints it in the grant steps and in the `claude mcp add-json` line.
+
+- Install refuses a binary in a temporary directory, which includes one started with `go run`, and one in Homebrew's Cellar, whose path changes on every upgrade. For a Homebrew install, leave out `--in-place`.
+- If an earlier install left a copy at `~/Library/Application Support/whatsapp-mcp/bin/whatsapp-mcp`, install removes it and says so, so only one binary looks granted. Take the copy out of the two permission lists too.
+- Rebuilding the binary at that path changes its contents, so grant it again after each rebuild, as below. The running server keeps the old build until it restarts; restart it with `launchctl kickstart -k gui/$(id -u)/com.mieubrisse.whatsapp-mcp.serve`. Run `http install --in-place` again only if the path changes.
+
 ### Grant the permissions to the installed binary
 
-In System Settings > Privacy & Security, add `~/Library/Application Support/whatsapp-mcp/bin/whatsapp-mcp` to Full Disk Access and to Accessibility (in the file dialog, press Cmd-Shift-G and paste the path). The server does not open WhatsApp's data until the first tool call, so the first `list_chats` may bring up a macOS prompt that names `whatsapp-mcp` and asks to access data from other apps. The call waits until you answer it.
+In System Settings > Privacy & Security, add `~/Library/Application Support/whatsapp-mcp/bin/whatsapp-mcp`, or with `--in-place` the path install printed, to Full Disk Access and to Accessibility (in the file dialog, press Cmd-Shift-G and paste the path). The server does not open WhatsApp's data until the first tool call, so the first `list_chats` may bring up a macOS prompt that names `whatsapp-mcp` and asks to access data from other apps. The call waits until you answer it.
 
 A grant belongs to one build. Go signs the binary ad hoc, so its signature is a hash of the file's contents, and the grant is tied to that signature. Building the same commit again with the same Go version gives identical bytes, but any other commit gives different ones, even one that changes only documentation, because Go stamps the commit into the binary. Running `http install` again with identical bytes leaves the installed file alone, keeps the grants and says so; otherwise it says the binary was copied in and must be granted again.
 

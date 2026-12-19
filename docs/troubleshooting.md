@@ -305,7 +305,7 @@ The request carried an `Origin` or `Sec-Fetch-Site` header, which browsers add, 
 
 ### `cannot read WhatsApp's data: macOS Full Disk Access is missing. Grant it to <path> ...`
 
-A tool call found the server's binary has no Full Disk Access. Grant it to the path in the message, which is `~/Library/Application Support/whatsapp-mcp/bin/whatsapp-mcp` for the LaunchAgent. The server picks the grant up on the next call, without a restart. If you granted it before and then ran `http install` from a new build, grant it again: the grant belonged to the old build.
+A tool call found the server's binary has no Full Disk Access. Grant it to the path in the message, which for the LaunchAgent is `~/Library/Application Support/whatsapp-mcp/bin/whatsapp-mcp`, or the binary you installed with `--in-place`. The server picks the grant up on the next call, without a restart. If you granted it before and then ran `http install` from a new build, grant it again: the grant belonged to the old build.
 
 ### A tool call hangs, and macOS asks whether `whatsapp-mcp` may access data from other apps
 
