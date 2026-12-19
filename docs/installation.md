@@ -161,6 +161,14 @@ git pull
 make install
 ```
 
+### Building a binary you grant
+
+macOS ties a Full Disk Access or Accessibility grant to the exact contents of an ad hoc signed binary, so a build you grant should change only when its code does. By default, `go build` stamps the commit and whether the clone has changes into the binary, and counts a file git does not track as a change: on a clean clone, adding one empty untracked file changed the built binary's hash (measured). Pass `-buildvcs=false` to leave that stamp out. `make install` does, and still stamps the version and commit through `-ldflags`, which `whatsapp-mcp --version` reports. A build of your own should do the same:
+
+```console
+CGO_ENABLED=1 go build -buildvcs=false -ldflags "-X 'github.com/swade1987/whatsapp-mcp/pkg/common.COMMIT=$(git rev-parse HEAD)'" -o whatsapp-mcp .
+```
+
 The backup launcher setup copied into the state directory is never replaced by a reinstall, so it keeps its Full Disk Access grant. It runs `whatsapp-mcp` from your Go bin directory, so if you later switch to Homebrew, see [the backup guide](backup.md#the-launcher-and-full-disk-access) to point it at the new path.
 
 Release archives

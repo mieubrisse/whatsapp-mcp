@@ -94,8 +94,11 @@ type Drafter struct {
 func New(s *store.Store, env Env) *Drafter { return &Drafter{chats: s, env: env} } //nolint:gocritic // copied once at startup
 
 // maxScrollSteps bounds how many times the chat list is scrolled down while
-// looking for a chat's row.
-const maxScrollSteps = 100
+// looking for a chat's row. Each scroll moves the list about two rows
+// (measured: with a limit of 100, a chat about 25 rows down was reached and one
+// about 200 down was not), so this reaches about 3,000 rows down. The search
+// stops sooner at the end of the list, which is where it usually ends.
+const maxScrollSteps = 1500
 
 // lockWait bounds how long a draft waits for another one to finish.
 const lockWait = 30 * time.Second
