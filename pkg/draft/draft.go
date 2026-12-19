@@ -407,23 +407,21 @@ func (d *Drafter) openByLink(ctx context.Context, ui UI, chat *store.Chat, phone
 // the text this server placed: that is the one text it may open the chat over.
 //
 // WhatsApp may write a chat's saved draft some time after the user leaves the
-// chat, so one read that passes is not trusted: the saved draft is read again
-// savedDraftRecheck later, and if it no longer reads the same the draft waits
-// (ErrBoxHasText), whether it is new or a replacement.
+// chat, so no answer rests on one read: the saved draft is read twice,
+// savedDraftRecheck apart. If the two reads differ, the draft waits
+// (ErrBoxHasText), whether it is new or a replacement; only two reads that
+// agree are checked.
 func (d *Drafter) refuseSavedDraft(ctx context.Context, chat *store.Chat, why string, rep *replacement) error {
-	saved, err := d.chats.SavedDraft(ctx, chat.ID)
-	if err := d.checkSavedDraft(chat, saved, err, why, rep); err != nil {
-		return err
-	}
+	first, ferr := d.chats.SavedDraft(ctx, chat.ID)
 	if err := sleep(ctx, d.env.savedRecheck()); err != nil {
 		return err
 	}
-	again, err := d.chats.SavedDraft(ctx, chat.ID)
-	if err != nil || again != saved {
+	saved, err := d.chats.SavedDraft(ctx, chat.ID)
+	if saved != first || (err == nil) != (ferr == nil) {
 		return mark(ErrBoxHasText, fmt.Errorf("chat %q's saved draft read differently %s later, so the user may still be "+
 			"writing it; it was left as is, and the draft waits until it reads the same twice", chat.Name, d.env.savedRecheck()))
 	}
-	return nil
+	return d.checkSavedDraft(chat, saved, err, why, rep)
 }
 
 // checkSavedDraft is one read of refuseSavedDraft: saved and err are what

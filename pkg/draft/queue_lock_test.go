@@ -163,3 +163,22 @@ func TestOpenQueueMakesTheStateDirPrivate(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0o700), info.Mode().Perm())
 }
+
+// TestLockedUpdateLosesToAnUnlockedCancel: an update made with the lock, on a draft read as queued,
+// does not bring back a draft an unlocked cancel has just finished.
+func TestLockedUpdateLosesToAnUnlockedCancel(t *testing.T) {
+	ctx := context.Background()
+	qh := newQueueHarness(t)
+	qh.useWhatsApp()
+	st := qh.submit(t, idTeam, "first")
+	e, err := qh.q.get(ctx, st.ID)
+	require.NoError(t, err)
+	_, err = qh.q.cancelUnlocked(ctx, st.ID)
+	require.NoError(t, err)
+	_, err = qh.q.updateNotPlaced(ctx, e, "revised")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "is canceled")
+	got := qh.status(t, st.ID)
+	assert.Equal(t, StateCanceled, got.State)
+	assert.Equal(t, "first", got.Text)
+}

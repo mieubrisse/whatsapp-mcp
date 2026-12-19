@@ -127,8 +127,18 @@ func (q *Queue) updateNotPlaced(ctx context.Context, e *entry, text string) (Sta
 	case statePlacing:
 		return Status{}, interrupted(e.id)
 	case StateQueued:
-		if _, err := q.db.ExecContext(ctx, `UPDATE drafts SET text = ? WHERE id = ?`, text, e.id); err != nil {
+		// Conditional: a call that found the lock busy may have canceled it
+		// meanwhile (cancelUnlocked).
+		res, err := q.db.ExecContext(ctx, `UPDATE drafts SET text = ? WHERE id = ? AND state = ?`, text, e.id, StateQueued)
+		if err != nil {
 			return Status{}, fmt.Errorf("update draft %d: %w", e.id, err)
+		}
+		if n, err := res.RowsAffected(); err != nil || n == 0 {
+			cur, gerr := q.get(ctx, e.id)
+			if jerr := errors.Join(err, gerr); jerr != nil {
+				return Status{}, jerr
+			}
+			return Status{}, finishedNoChange(e.id, cur.state)
 		}
 		zap.L().Info("draft updated", zap.Int64("draft_id", e.id), zap.String("state", string(e.state)))
 		return q.Status(ctx, e.id)

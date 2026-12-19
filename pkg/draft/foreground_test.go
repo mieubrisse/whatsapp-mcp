@@ -232,3 +232,30 @@ func TestNoBackFromAnArchivedListTheUserOpened(t *testing.T) {
 	assert.False(t, h.app.called("PressArchivedBack"))
 	assert.True(t, h.app.archived, "the user's Archived list is left open")
 }
+
+// TestReplaceDecidesOnTwoReadsThatAgree: a saved draft that is not the server's text on the first
+// read but is on the second (WhatsApp saving the untouched draft late) waits rather than giving up
+// on the draft; one that is not the server's text on both reads is the user's, and is left alone.
+func TestReplaceDecidesOnTwoReadsThatAgree(t *testing.T) {
+	h := newHarness(t)
+	reads := 0
+	h.chats.afterSaved = func(f *fakeChats, id int64) {
+		reads++
+		f.drafts[id] = oldText // saved late, untouched
+	}
+	_, err := h.replace(idAlice, "new")
+	require.ErrorIs(t, err, ErrBoxHasText)
+	require.NotErrorIs(t, err, ErrNotOurs)
+	assert.Equal(t, 2, reads)
+	assert.False(t, h.navigated())
+
+	h = newHarness(t)
+	reads = 0
+	h.chats.drafts[idAlice] = oldText + ", edited"
+	h.chats.afterSaved = func(*fakeChats, int64) { reads++ }
+	_, err = h.replace(idAlice, "new")
+	require.ErrorIs(t, err, ErrNotOurs)
+	assert.Equal(t, 2, reads, "decided on two reads")
+	assert.False(t, h.navigated())
+	assert.False(t, h.app.called(opSet))
+}
