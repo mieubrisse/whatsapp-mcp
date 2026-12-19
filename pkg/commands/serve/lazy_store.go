@@ -45,9 +45,13 @@ func (l *lazyStore) Ensure() error {
 	return nil
 }
 
-// Close closes the store if it was opened.
+// Close closes the store if it was opened. If an open is still in progress, which happens while macOS
+// waits for the user to answer a permission prompt, it returns at once rather than waiting: the
+// process is stopping, and waiting would hold up launchd until it killed the process.
 func (l *lazyStore) Close() {
-	l.mu.Lock()
+	if !l.mu.TryLock() {
+		return
+	}
 	defer l.mu.Unlock()
 	if l.srv.Store != nil {
 		_ = l.srv.Store.Close()

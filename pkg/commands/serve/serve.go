@@ -85,7 +85,7 @@ func executeHTTP(ctx context.Context, c *cli.Context) error {
 	if err != nil {
 		return cli.Exit("whatsapp-mcp serve: "+err.Error(), 1)
 	}
-	ln, err := net.Listen("tcp", addr)
+	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", addr)
 	if err != nil {
 		return fmt.Errorf("listen on %s: %w", addr, err)
 	}

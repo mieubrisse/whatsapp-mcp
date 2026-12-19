@@ -102,7 +102,7 @@ func newHTTPServer(t *testing.T) (*httptest.Server, string) {
 
 func post(t *testing.T, url string, set func(*http.Request)) *http.Response {
 	t.Helper()
-	req, err := http.NewRequest(http.MethodPost, url, strings.NewReader(initializeBody))
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, url, strings.NewReader(initializeBody))
 	require.NoError(t, err)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
@@ -227,7 +227,7 @@ func TestServeHTTPStopsCleanly(t *testing.T) {
 	st, err := store.Open(storetest.Build(t))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = st.Close() })
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)

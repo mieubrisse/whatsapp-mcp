@@ -197,6 +197,8 @@ Remove the pieces in this order. Each step undoes one thing setup or the install
 
    If the job is not loaded, `launchctl bootout` reports an error; that is fine.
 
+   If you [serve over HTTP](configuration.md#serving-over-http-from-a-launchagent), also stop that job with `whatsapp-mcp http uninstall`, and remove `~/Library/Application Support/whatsapp-mcp/bin/whatsapp-mcp` from the Full Disk Access and Accessibility lists.
+
 3. **Delete whatsapp-mcp's state directory.** It holds your backup, the voice note transcripts, the model, the backup log and the backup launcher.
 
    This deletes your WhatsApp backup and every transcript, and cannot be undone. To keep the backup, first copy `backup.sqlite` somewhere private, as described in [the backup guide](backup.md#what-the-backup-is-for). If you turned on photo copying, the photos are in their own folder outside the state directory (`~/Pictures/WhatsApp` unless you chose another), which this step does not delete; see [the backup guide](backup.md#photos).

@@ -154,12 +154,12 @@ macOS permissions
 
 whatsapp-mcp needs two macOS permissions:
 
-- **Full Disk Access**, to read WhatsApp's database. macOS protects the folder WhatsApp keeps it in, `~/Library/Group Containers/group.net.whatsapp.WhatsApp.shared`, and every tool needs it, because the server stops at startup if it cannot open the database.
+- **Full Disk Access**, to read WhatsApp's database. macOS protects the folder WhatsApp keeps it in, `~/Library/Group Containers/group.net.whatsapp.WhatsApp.shared`, and every tool needs it, because the server started over stdio stops at startup if it cannot open the database. A server started with `--http` stays up and fails each tool call instead.
 - **Accessibility**, to place drafts. `draft_message` finds WhatsApp's message box and sets its text through the macOS Accessibility API ([the safety model](safety.md#it-never-sends) lists exactly what it touches). Reading works without it.
 
 ### Which app needs them
 
-macOS does not give these permissions to `whatsapp-mcp` itself. When an app starts another program, macOS checks the permissions of the app that started it, so the server runs with whatever the app running your MCP client holds. Adding the `whatsapp-mcp` program itself to these lists does not help.
+When your MCP client starts the server over stdio, macOS does not give these permissions to `whatsapp-mcp` itself. When an app starts another program, macOS checks the permissions of the app that started it, so the server runs with whatever the app running your MCP client holds. Adding the `whatsapp-mcp` program itself to these lists does not help.
 
 | You use | Grant Full Disk Access and Accessibility to | Shown in System Settings as |
 |---|---|---|
@@ -233,7 +233,7 @@ The copy lives outside Homebrew, so `brew upgrade` never replaces it. To move to
 
 In System Settings > Privacy & Security, add `~/Library/Application Support/whatsapp-mcp/bin/whatsapp-mcp` to Full Disk Access and to Accessibility (in the file dialog, press Cmd-Shift-G and paste the path). The server does not open WhatsApp's data until the first tool call, so the first `list_chats` may bring up a macOS prompt that names `whatsapp-mcp` and asks to access data from other apps. The call waits until you answer it.
 
-A grant belongs to one build. Go signs the binary ad hoc, so the grant is tied to that exact file's contents, and every build has different contents. Running `http install` again from the same build keeps the grants and says so; from a new build it says the binary was copied in and must be granted again.
+A grant belongs to one build. Go signs the binary ad hoc, so its signature is a hash of the file's contents, and the grant is tied to that signature. Building the same commit again with the same Go version gives identical bytes, but any other commit gives different ones, even one that changes only documentation, because Go stamps the commit into the binary. Running `http install` again with identical bytes leaves the installed file alone, keeps the grants and says so; otherwise it says the binary was copied in and must be granted again.
 
 ### Register the server with Claude Code
 

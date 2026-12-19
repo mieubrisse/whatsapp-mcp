@@ -1,8 +1,9 @@
-// Package http implements `whatsapp-mcp http`, which installs `serve --http` as a LaunchAgent and
+// Package httpagent implements `whatsapp-mcp http`, which installs `serve --http` as a LaunchAgent and
 // prints the header MCP clients send to it.
-package http
+package httpagent
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,22 +22,28 @@ import (
 	"github.com/swade1987/whatsapp-mcp/pkg/transcribe"
 )
 
-// clientName is the name the printed registration gives the server in Claude Code.
-const clientName = "whatsapp"
+const (
+	// clientName is the name the printed registration gives the server in Claude Code.
+	clientName = "whatsapp"
+
+	installErr   = "whatsapp-mcp http install: "
+	uninstallErr = "whatsapp-mcp http uninstall: "
+	headersErr   = "whatsapp-mcp http headers: "
+)
 
 func stateDirFlag() cli.Flag {
-	return &cli.StringFlag{Name: "state-dir", Usage: "where the token, the installed binary and serve.log live",
-		Value: transcribe.DefaultConfig().StateDir}
+	return &cli.StringFlag{Name: "state-dir", Usage: "where the token lives", Value: transcribe.DefaultConfig().StateDir}
 }
 
 func install(c *cli.Context) error {
-	addr, state := c.String("addr"), c.String("state-dir")
+	// The state directory is always the default: the job and the printed headers helper use it.
+	addr, state := c.String("addr"), transcribe.DefaultConfig().StateDir
 	if err := serve.CheckLoopback(addr); err != nil {
-		return cli.Exit("whatsapp-mcp http install: "+err.Error(), 1)
+		return cli.Exit(installErr+err.Error(), 1)
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return cli.Exit("whatsapp-mcp http install: "+err.Error(), 1)
+		return cli.Exit(installErr+err.Error(), 1)
 	}
 	exe, err := os.Executable()
 	if err == nil {
@@ -46,15 +53,15 @@ func install(c *cli.Context) error {
 		return cli.Exit("whatsapp-mcp http install: find this binary: "+err.Error(), 1)
 	}
 	if _, err := serve.LoadOrCreateToken(state); err != nil {
-		return cli.Exit("whatsapp-mcp http install: "+err.Error(), 1)
+		return cli.Exit(installErr+err.Error(), 1)
 	}
 	res, err := pkgsetup.InstallServeAgent(&pkgsetup.ServeAgent{
 		StateDir: state, Home: home, BinSrc: exe, Addr: addr,
 		BackupEvery: c.Duration("backup-every"),
-		Launchctl:   launchctl,
+		Launchctl:   func(args ...string) error { return launchctl(c.Context, args...) },
 	})
 	if err != nil {
-		return cli.Exit("whatsapp-mcp http install: "+err.Error(), 1)
+		return cli.Exit(installErr+err.Error(), 1)
 	}
 	printInstalled(c.App.Writer, &res, addr, state)
 	return nil
@@ -96,10 +103,10 @@ func shellQuote(s string) string {
 func uninstall(c *cli.Context) error {
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return cli.Exit("whatsapp-mcp http uninstall: "+err.Error(), 1)
+		return cli.Exit(uninstallErr+err.Error(), 1)
 	}
-	if err := pkgsetup.UninstallServeAgent(home, launchctl); err != nil {
-		return cli.Exit("whatsapp-mcp http uninstall: "+err.Error(), 1)
+	if err := pkgsetup.UninstallServeAgent(home, func(args ...string) error { return launchctl(c.Context, args...) }); err != nil {
+		return cli.Exit(uninstallErr+err.Error(), 1)
 	}
 	_, _ = fmt.Fprintf(c.App.Writer, "Unloaded %s and removed its job file. The installed binary and the token are kept.\n",
 		pkgsetup.ServeAgentLabel)
@@ -111,17 +118,17 @@ func uninstall(c *cli.Context) error {
 func headers(c *cli.Context) error {
 	tok, err := serve.ReadToken(c.String("state-dir"))
 	if errors.Is(err, fs.ErrNotExist) {
-		return cli.Exit("whatsapp-mcp http headers: no token yet; run `whatsapp-mcp http install` first", 1)
+		return cli.Exit(headersErr+"no token yet; run `whatsapp-mcp http install` first", 1)
 	}
 	if err != nil {
-		return cli.Exit("whatsapp-mcp http headers: "+err.Error(), 1)
+		return cli.Exit(headersErr+err.Error(), 1)
 	}
 	return json.NewEncoder(c.App.Writer).Encode(map[string]string{"Authorization": "Bearer " + tok})
 }
 
 // launchctl runs /bin/launchctl with args, putting its output in the error when it fails.
-func launchctl(args ...string) error {
-	out, err := exec.Command("/bin/launchctl", args...).CombinedOutput()
+func launchctl(ctx context.Context, args ...string) error {
+	out, err := exec.CommandContext(ctx, "/bin/launchctl", args...).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("launchctl %s: %s: %w", strings.Join(args, " "), strings.TrimSpace(string(out)), err)
 	}
@@ -138,8 +145,8 @@ func init() {
 		Subcommands: []*cli.Command{
 			{
 				Name:  "install",
-				Usage: "copy this binary to <state-dir>/bin, then install and load the LaunchAgent",
-				Flags: append(common.Flags(), stateDirFlag(),
+				Usage: "copy this binary to ~/Library/Application Support/whatsapp-mcp/bin, then install and load the LaunchAgent",
+				Flags: append(common.Flags(),
 					&cli.StringFlag{Name: "addr", Usage: "loopback host:port to serve on", Value: serve.DefaultHTTPAddr},
 					&cli.DurationFlag{Name: "backup-every", Usage: "also run the backup in the server this often (for example 1h); " +
 						"0, the default, leaves backups to the hourly job"},

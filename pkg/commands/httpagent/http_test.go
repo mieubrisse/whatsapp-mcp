@@ -1,7 +1,8 @@
-package http
+package httpagent
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os/exec"
 	"strings"
@@ -25,7 +26,8 @@ func TestPrintedRegistrationIsValid(t *testing.T) {
 		}
 	}
 	require.NotEmpty(t, line, out.String())
-	got, err := exec.Command("/bin/sh", "-c", "printf '%s\\n' "+strings.TrimPrefix(line, "claude mcp add-json --scope user whatsapp ")).Output()
+	arg := strings.TrimPrefix(line, "claude mcp add-json --scope user whatsapp ")
+	got, err := exec.CommandContext(context.Background(), "/bin/sh", "-c", "printf '%s\\n' "+arg).Output()
 	require.NoError(t, err)
 	var cfg map[string]string
 	require.NoError(t, json.Unmarshal(got, &cfg), string(got))
