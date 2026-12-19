@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.0](https://github.com/swade1987/whatsapp-mcp/compare/v1.0.1...v1.1.0) (2026-12-19)
+
+
+### Features
+
+* **backup:** optionally copy photos into a folder per chat ([#148](https://github.com/swade1987/whatsapp-mcp/issues/148)) ([1db41f6](https://github.com/swade1987/whatsapp-mcp/commit/1db41f60ae6984b2c64bc69383dd66b165904469))
+
 ## [1.0.1](https://github.com/swade1987/whatsapp-mcp/compare/v1.0.0...v1.0.1) (2026-12-12)
 
 
