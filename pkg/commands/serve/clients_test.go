@@ -2,13 +2,18 @@ package serve
 
 import (
 	"context"
+	"errors"
 	"io/fs"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -17,23 +22,48 @@ import (
 )
 
 const (
-	proxyHost   = "mac.example.ts.net:47613"
+	proxyHost   = "mac.example.ts.net:47614"
 	clientToken = "ClientTokenFor0ther1MachineXXXXXXXXXXXXXXXXXXXX"
 )
 
 func TestCheckAllowHost(t *testing.T) {
 	for in, want := range map[string]string{
-		"mac.example.ts.net:47613": "mac.example.ts.net:47613",
-		"Mac.Example.TS.net":       "mac.example.ts.net",
+		"mac.example.ts.net:47614": "mac.example.ts.net:47614",
+		" Mac.Example.TS.net:1 ":   "mac.example.ts.net:1",
 	} {
 		got, err := CheckAllowHost(in)
 		require.NoError(t, err, in)
 		require.Equal(t, want, got)
 	}
-	for _, bad := range []string{"", "http://mac.example:1", "mac.example/mcp", "user@mac.example", "mac example",
-		"localhost:47613", "a.localhost", "127.0.0.1:47613", "100.64.0.1:47613", "[::1]:1", "mac.example?x=1"} {
+	for _, bad := range []string{"", "mac.example.ts.net", ":47614", "mac.example:", "mac.example:0", "mac.example:99999",
+		"mac.example:+1", "mac.example:01", "mac:47614", "mac.example.:47614", "localhost.:1", "localhost:47614",
+		"a.localhost:1", "127.0.0.1:47614", "127.1:1", "2130706433:1", "0x7f000001:1", "100.64.0.1:47614", "[::1]:1",
+		"http://mac.example:1", "mac.example:1/mcp", "user@mac.example:1", "mac example:1", "mac.example:1?x=1", "-a.example:1"} {
 		_, err := CheckAllowHost(bad)
 		require.Error(t, err, bad)
+	}
+}
+
+func TestCheckProxy(t *testing.T) {
+	hosts, err := CheckProxy("--http", "127.0.0.1:47613", "--proxy-http", "", nil)
+	require.NoError(t, err)
+	require.Nil(t, hosts)
+	hosts, err = CheckProxy("--http", "127.0.0.1:47613", "--proxy-http", "127.0.0.1:47614", []string{"Mac.Example.ts.net:47614"})
+	require.NoError(t, err)
+	require.Equal(t, []string{"mac.example.ts.net:47614"}, hosts)
+	for name, tc := range map[string]struct {
+		proxy string
+		hosts []string
+		msg   string
+	}{
+		"no hosts":     {"127.0.0.1:47614", nil, "go together"},
+		"no port":      {"", []string{proxyHost}, "go together"},
+		"same port":    {"127.0.0.1:47613", []string{proxyHost}, "must differ"},
+		"not loopback": {"100.64.0.1:47614", []string{proxyHost}, "loopback"},
+		"bad host":     {"127.0.0.1:47614", []string{"localhost:47614"}, "loopback name"},
+	} {
+		_, err := CheckProxy("--http", "127.0.0.1:47613", "--proxy-http", tc.proxy, tc.hosts)
+		require.ErrorContains(t, err, tc.msg, name)
 	}
 }
 
@@ -76,78 +106,154 @@ func TestAddClientKeepsOnlyAPrivateHash(t *testing.T) {
 	require.ErrorIs(t, RemoveClient(dir, "box"), fs.ErrNotExist)
 }
 
-// newProxiedServer serves the fixture store as `serve --http --allow-host proxyHost` does, with one
-// client, "box", holding clientToken. It returns the URL and the state directory.
-func newProxiedServer(t *testing.T) (string, string) {
+// proxied is a server run as `serve --http --proxy-http --allow-host proxyHost` runs, with one client,
+// "box", holding clientToken, and a reverse proxy in front of the proxy listener that forwards the Host
+// its client sent, as `tailscale serve` does.
+type proxied struct {
+	main, proxy, tailnet string // URLs of the main listener, the proxy listener and the reverse proxy
+	state                string
+}
+
+func newProxiedServer(t *testing.T) *proxied {
 	t.Helper()
 	st, err := store.Open(storetest.Build(t))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = st.Close() })
 	state := t.TempDir()
 	require.NoError(t, AddClient(state, "box", clientToken))
-	ts := httptest.NewUnstartedServer(nil)
+	s := &Server{Store: st, Drafter: &fakeDrafter{}}
 	acc := &Access{Token: testToken, ProxyHosts: []string{proxyHost}, ClientsDir: ClientsDir(state)}
-	ts.Config.Handler = Handler(context.Background(), &Server{Store: st, Drafter: &fakeDrafter{}}, acc,
-		allowedHosts(ts.Listener.Addr()))
-	ts.Start()
-	t.Cleanup(ts.Close)
-	return ts.URL + "/mcp", state
+
+	main := httptest.NewUnstartedServer(nil)
+	main.Config.Handler = Handler(context.Background(), s, acc, allowedHosts(main.Listener.Addr()))
+	main.Start()
+	t.Cleanup(main.Close)
+	proxy := httptest.NewServer(ProxyHandler(context.Background(), s, acc))
+	t.Cleanup(proxy.Close)
+	target, err := url.Parse(proxy.URL)
+	require.NoError(t, err)
+	tailnet := httptest.NewServer(&httputil.ReverseProxy{Rewrite: func(r *httputil.ProxyRequest) {
+		r.SetURL(target)
+		r.Out.Host = r.In.Host // what tailscale serve does: the Host its client sent reaches the backend
+		r.SetXForwarded()
+	}})
+	t.Cleanup(tailnet.Close)
+	return &proxied{main: main.URL + "/mcp", proxy: proxy.URL + "/mcp", tailnet: tailnet.URL + "/mcp", state: state}
 }
 
-func viaProxy(tok string) func(*http.Request) {
+func withHost(host, tok string) func(*http.Request) {
 	return func(r *http.Request) {
-		r.Host = proxyHost
+		r.Host = host
 		r.Header.Set("Authorization", "Bearer "+tok)
 	}
 }
 
-func TestHTTPAdmitsClientTokenOnlyThroughProxyHost(t *testing.T) {
-	url, _ := newProxiedServer(t)
-	code, _ := post(t, url, viaProxy(clientToken))
+func viaProxy(tok string) func(*http.Request) { return withHost(proxyHost, tok) }
+
+func hostOf(t *testing.T, rawURL string) string {
+	t.Helper()
+	u, err := url.Parse(rawURL)
+	require.NoError(t, err)
+	return u.Host
+}
+
+func TestHTTPAdmitsClientTokenOnlyOnProxyListener(t *testing.T) {
+	p := newProxiedServer(t)
+	code, _ := post(t, p.tailnet, viaProxy(clientToken))
 	require.Equal(t, http.StatusOK, code, "the SDK's own Host check must not refuse the proxy host")
-	code, _ = post(t, url, func(r *http.Request) {
-		r.Host = strings.ToUpper(proxyHost)
-		r.Header.Set("Authorization", "Bearer "+clientToken)
-	})
+	code, _ = post(t, p.tailnet, withHost(strings.ToUpper(proxyHost), clientToken))
 	require.Equal(t, http.StatusOK, code, "Host is matched without regard to case")
+	code, _ = post(t, p.main, nil)
+	require.Equal(t, http.StatusOK, code, "the server's own token works on the main listener")
 
-	code, _ = post(t, url, nil)
-	require.Equal(t, http.StatusOK, code, "the server's own token still works on loopback")
+	code, _ = post(t, p.tailnet, viaProxy(testToken))
+	require.Equal(t, http.StatusUnauthorized, code, "the server's own token is refused on the proxy listener")
+	for _, h := range []string{hostOf(t, p.main), hostOf(t, p.proxy), "localhost:" + strings.Split(hostOf(t, p.main), ":")[1]} {
+		code, _ = post(t, p.tailnet, withHost(h, testToken))
+		require.Equal(t, http.StatusForbidden, code, "a proxied request naming loopback Host %s gets nothing", h)
+	}
+	code, _ = post(t, p.main, withHost(proxyHost, clientToken))
+	require.Equal(t, http.StatusForbidden, code, "the main listener never takes the proxy host")
+	code, _ = post(t, p.main, func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+clientToken) })
+	require.Equal(t, http.StatusUnauthorized, code, "a client token is refused on the main listener")
 
-	code, _ = post(t, url, viaProxy(testToken))
-	require.Equal(t, http.StatusUnauthorized, code, "the server's own token is refused on the proxy host")
-	code, _ = post(t, url, func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+clientToken) })
-	require.Equal(t, http.StatusUnauthorized, code, "a client token is refused on loopback")
-	code, _ = post(t, url, viaProxy(strings.Repeat("x", len(clientToken))))
+	code, _ = post(t, p.tailnet, viaProxy(strings.Repeat("x", len(clientToken))))
 	require.Equal(t, http.StatusUnauthorized, code)
-	code, _ = post(t, url, func(r *http.Request) { r.Host = "other.example.ts.net:47613" })
+	code, _ = post(t, p.tailnet, withHost("other.example.ts.net:47614", clientToken))
 	require.Equal(t, http.StatusForbidden, code)
-	code, _ = post(t, url, func(r *http.Request) {
+	code, _ = post(t, p.tailnet, func(r *http.Request) {
 		viaProxy(clientToken)(r)
 		r.Header.Set("Origin", "https://"+proxyHost)
 	})
-	require.Equal(t, http.StatusForbidden, code, "browsers are refused on the proxy host too")
+	require.Equal(t, http.StatusForbidden, code, "browsers are refused on the proxy listener too")
 }
 
 func TestHTTPClientChangesTakeEffectWithoutRestart(t *testing.T) {
-	url, state := newProxiedServer(t)
-	require.NoError(t, RemoveClient(state, "box"))
-	code, _ := post(t, url, viaProxy(clientToken))
+	p := newProxiedServer(t)
+	require.NoError(t, RemoveClient(p.state, "box"))
+	code, _ := post(t, p.tailnet, viaProxy(clientToken))
 	require.Equal(t, http.StatusUnauthorized, code)
-	require.NoError(t, AddClient(state, "box", clientToken))
-	code, _ = post(t, url, viaProxy(clientToken))
+	require.NoError(t, AddClient(p.state, "box", clientToken))
+	code, _ = post(t, p.tailnet, viaProxy(clientToken))
 	require.Equal(t, http.StatusOK, code)
 }
 
 func TestHTTPSkipsClientHashReadableByOthers(t *testing.T) {
-	url, state := newProxiedServer(t)
-	require.NoError(t, os.Chmod(filepath.Join(ClientsDir(state), "box.sha256"), 0o644))
-	code, _ := post(t, url, viaProxy(clientToken))
+	p := newProxiedServer(t)
+	require.NoError(t, os.Chmod(filepath.Join(ClientsDir(p.state), "box.sha256"), 0o644))
+	code, _ := post(t, p.tailnet, viaProxy(clientToken))
 	require.Equal(t, http.StatusUnauthorized, code)
+}
+
+func TestHTTPRefusesClientsDirOthersCanUse(t *testing.T) {
+	p := newProxiedServer(t)
+	require.NoError(t, os.Chmod(ClientsDir(p.state), 0o777)) //nolint:gosec // the mode under test
+	code, _ := post(t, p.tailnet, viaProxy(clientToken))
+	require.Equal(t, http.StatusUnauthorized, code)
+	require.ErrorContains(t, AddClient(p.state, "other", clientToken), "chmod 700")
+
+	require.NoError(t, os.Chmod(ClientsDir(p.state), 0o700))
+	moved := filepath.Join(t.TempDir(), "clients")
+	require.NoError(t, os.Rename(ClientsDir(p.state), moved))
+	require.NoError(t, os.Symlink(moved, ClientsDir(p.state)))
+	code, _ = post(t, p.tailnet, viaProxy(clientToken))
+	require.Equal(t, http.StatusUnauthorized, code, "a symlinked clients directory is refused")
 }
 
 func TestHTTPRefusesProxyHostWhenNoneAllowed(t *testing.T) {
 	url := newHTTPServer(t)
 	code, _ := post(t, url, viaProxy(clientToken))
 	require.Equal(t, http.StatusForbidden, code)
+}
+
+func TestServeHTTPServesBothListeners(t *testing.T) {
+	st, err := store.Open(storetest.Build(t))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	state := t.TempDir()
+	require.NoError(t, AddClient(state, "box", clientToken))
+	listen := func() net.Listener {
+		ln, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		return ln
+	}
+	ln, proxyLn := listen(), listen()
+	acc := &Access{Token: testToken, ProxyHosts: []string{proxyHost}, ClientsDir: ClientsDir(state)}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- ServeHTTP(ctx, &Server{Store: st, Drafter: &fakeDrafter{}}, ln, proxyLn, acc) }()
+
+	code, _ := post(t, "http://"+ln.Addr().String()+"/mcp", nil)
+	require.Equal(t, http.StatusOK, code)
+	code, _ = post(t, "http://"+proxyLn.Addr().String()+"/mcp", viaProxy(clientToken))
+	require.Equal(t, http.StatusOK, code)
+	code, _ = post(t, "http://"+proxyLn.Addr().String()+"/mcp", withHost(ln.Addr().String(), testToken))
+	require.Equal(t, http.StatusForbidden, code)
+	cancel()
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(10 * time.Second):
+		t.Fatal(errors.New("ServeHTTP did not stop"))
+	}
 }

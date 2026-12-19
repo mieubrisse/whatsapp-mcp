@@ -31,6 +31,9 @@ const (
 	uninstallErr = "whatsapp-mcp http uninstall: "
 	headersErr   = "whatsapp-mcp http headers: "
 	clientErr    = "whatsapp-mcp http client: "
+
+	// maxTokenInput is the most `http client add` reads from stdin; a longer token is refused, not cut.
+	maxTokenInput = 4096
 )
 
 func stateDirFlag() cli.Flag {
@@ -39,17 +42,13 @@ func stateDirFlag() cli.Flag {
 
 func install(c *cli.Context) error {
 	// The state directory is always the default: the job and the printed headers helper use it.
-	addr, state := c.String("addr"), transcribe.DefaultConfig().StateDir
-	if err := serve.CheckLoopback(addr); err != nil {
+	addr, proxyAddr, state := c.String("addr"), c.String("proxy-addr"), transcribe.DefaultConfig().StateDir
+	if err := serve.CheckLoopback("--addr", addr); err != nil {
 		return cli.Exit(installErr+err.Error(), 1)
 	}
-	var allowHosts []string
-	for _, h := range c.StringSlice("allow-host") {
-		h, err := serve.CheckAllowHost(h)
-		if err != nil {
-			return cli.Exit(installErr+err.Error(), 1)
-		}
-		allowHosts = append(allowHosts, h)
+	allowHosts, err := serve.CheckProxy("--addr", addr, "--proxy-addr", proxyAddr, c.StringSlice("allow-host"))
+	if err != nil {
+		return cli.Exit(installErr+err.Error(), 1)
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -67,16 +66,16 @@ func install(c *cli.Context) error {
 	}
 	res, err := pkgsetup.InstallServeAgent(&pkgsetup.ServeAgent{
 		StateDir: state, Home: home, BinSrc: exe, Addr: addr, InPlace: c.Bool("in-place"),
-		BackupEvery: c.Duration("backup-every"), AllowHosts: allowHosts,
+		BackupEvery: c.Duration("backup-every"), ProxyAddr: proxyAddr, AllowHosts: allowHosts,
 		Launchctl: func(args ...string) error { return launchctl(c.Context, args...) },
 	})
 	if err != nil {
 		return cli.Exit(installErr+err.Error(), 1)
 	}
 	printInstalled(c.App.Writer, &res, addr, state)
-	if len(allowHosts) > 0 {
-		_, _ = fmt.Fprintf(c.App.Writer, "\nAlso admitting requests a proxy forwards with Host %s, each with a client token of "+
-			"its own: give one with `whatsapp-mcp http client add <name>`.\n", strings.Join(allowHosts, " or "))
+	if proxyAddr != "" {
+		_, _ = fmt.Fprintf(c.App.Writer, "\nAlso serving a reverse proxy on http://%s/mcp, for requests with Host %s, each with "+
+			"a client token of its own: give one with `whatsapp-mcp http client add <name>`.\n", proxyAddr, strings.Join(allowHosts, " or "))
 	}
 	return nil
 }
@@ -156,14 +155,22 @@ func clientAdd(c *cli.Context) error {
 	if c.NArg() != 1 {
 		return cli.Exit(clientErr+"give one client name, and the token on stdin", 1)
 	}
-	tok, err := io.ReadAll(io.LimitReader(c.App.Reader, 4096))
+	if f, ok := c.App.Reader.(*os.File); ok {
+		if info, err := f.Stat(); err == nil && info.Mode()&os.ModeCharDevice != 0 {
+			return cli.Exit(clientErr+"pipe the token in on stdin, for example from your password manager's CLI", 1)
+		}
+	}
+	tok, err := io.ReadAll(io.LimitReader(c.App.Reader, maxTokenInput+1))
 	if err != nil {
 		return cli.Exit(clientErr+"read the token from stdin: "+err.Error(), 1)
+	}
+	if len(tok) > maxTokenInput {
+		return cli.Exit(fmt.Sprintf("%sthe token on stdin is longer than %d bytes", clientErr, maxTokenInput), 1)
 	}
 	if err := serve.AddClient(c.String("state-dir"), name, string(tok)); err != nil {
 		return cli.Exit(clientErr+err.Error(), 1)
 	}
-	_, _ = fmt.Fprintf(c.App.Writer, "Client %q can now connect through an --allow-host name with its token. "+
+	_, _ = fmt.Fprintf(c.App.Writer, "Client %q can now connect through the proxy listener with its token. "+
 		"Only the token's SHA-256 is kept, in %s.\n", name, serve.ClientsDir(c.String("state-dir")))
 	return nil
 }
@@ -220,17 +227,19 @@ func init() {
 						"directory; for a binary kept at a stable path, such as a pinned clone's build"},
 					&cli.DurationFlag{Name: "backup-every", Usage: "also run the backup in the server this often (for example 1h); " +
 						"0, the default, leaves backups to the hourly job"},
-					&cli.StringSliceFlag{Name: "allow-host", Usage: "also admit requests a reverse proxy on this Mac forwards with " +
-						"this Host (name[:port]), for clients with a token of their own; see `http client`. Repeatable"},
+					&cli.StringFlag{Name: "proxy-addr", Usage: "also listen on this second loopback host:port for a reverse proxy " +
+						"on this Mac, such as `tailscale serve`; it admits only client tokens (see `http client`). Needs --allow-host"},
+					&cli.StringSliceFlag{Name: "allow-host", Usage: "with --proxy-addr, a Host (name:port) the proxy forwards its " +
+						"clients' requests with. Repeatable"},
 				),
 				Action: install,
 			},
 			{
 				Name:  "client",
-				Usage: "manage the tokens of clients that reach the server through an --allow-host proxy",
+				Usage: "manage the tokens of clients that reach the server through a reverse proxy (install --proxy-addr)",
 				Description: "Each client, such as another machine on your tailnet, gets a token of its own. Only its SHA-256 " +
-					"is kept, in <state-dir>/" + serve.ClientsDirName + ", and it works only on a Host that --allow-host " +
-					"names. Changes take effect on the next request, with no restart.",
+					"is kept, in <state-dir>/" + serve.ClientsDirName + ", and it works only on the proxy listener. " +
+					"Changes take effect on the next request, with no restart.",
 				Subcommands: []*cli.Command{
 					{
 						Name: "add", Usage: "record the token on stdin as this client's (replacing any earlier one)",

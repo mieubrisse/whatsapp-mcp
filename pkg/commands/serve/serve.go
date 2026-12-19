@@ -77,17 +77,13 @@ func Execute(c *cli.Context) error {
 // without a grant macOS can hold the open while it asks the user, and nothing would be served until
 // they answered. Each tool call tries to open the data again until it can (see lazyStore).
 func executeHTTP(ctx context.Context, c *cli.Context) error {
-	addr, state := c.String("http"), c.String("state-dir")
-	if err := CheckLoopback(addr); err != nil {
+	addr, proxyAddr, state := c.String("http"), c.String("proxy-http"), c.String("state-dir")
+	if err := CheckLoopback("--http", addr); err != nil {
 		return cli.Exit("whatsapp-mcp serve: "+err.Error(), 1)
 	}
-	var proxyHosts []string
-	for _, h := range c.StringSlice("allow-host") {
-		h, err := CheckAllowHost(h)
-		if err != nil {
-			return cli.Exit("whatsapp-mcp serve: "+err.Error(), 1)
-		}
-		proxyHosts = append(proxyHosts, h)
+	proxyHosts, err := CheckProxy("--http", addr, "--proxy-http", proxyAddr, c.StringSlice("allow-host"))
+	if err != nil {
+		return cli.Exit("whatsapp-mcp serve: "+err.Error(), 1)
 	}
 	token, err := LoadOrCreateToken(state)
 	if err != nil {
@@ -98,6 +94,13 @@ func executeHTTP(ctx context.Context, c *cli.Context) error {
 		return fmt.Errorf("listen on %s: %w", addr, err)
 	}
 	defer func() { _ = ln.Close() }()
+	var proxyLn net.Listener
+	if proxyAddr != "" {
+		if proxyLn, err = (&net.ListenConfig{}).Listen(ctx, "tcp", proxyAddr); err != nil {
+			return fmt.Errorf("listen on %s: %w", proxyAddr, err)
+		}
+		defer func() { _ = proxyLn.Close() }()
+	}
 	tr, err := newTranscriber(state)
 	if err != nil {
 		return err
@@ -117,7 +120,7 @@ func executeHTTP(ctx context.Context, c *cli.Context) error {
 		})
 	}
 	acc := &Access{Token: token, ProxyHosts: proxyHosts, ClientsDir: ClientsDir(state)}
-	return ServeHTTP(ctx, s, ln, acc, lazy.Middleware())
+	return ServeHTTP(ctx, s, ln, proxyLn, acc, lazy.Middleware())
 }
 
 func newTranscriber(state string) (*transcribe.Transcriber, error) {
@@ -151,9 +154,11 @@ func init() {
 				Value: transcribe.DefaultConfig().StateDir},
 			&cli.StringFlag{Name: "http", Usage: "serve over streamable HTTP on this loopback host:port (for example " +
 				DefaultHTTPAddr + ") instead of stdio; every request must carry the bearer token"},
-			&cli.StringSliceFlag{Name: "allow-host", Usage: "with --http, also admit requests whose Host is this name[:port], " +
-				"as a reverse proxy on this Mac such as `tailscale serve` forwards them; they must carry a client token " +
-				"(`whatsapp-mcp http client add`), never the server's own. Repeatable"},
+			&cli.StringFlag{Name: "proxy-http", Usage: "with --http, also listen on this second loopback host:port for a " +
+				"reverse proxy on this Mac, such as `tailscale serve`, to forward other machines' requests to; it admits only " +
+				"client tokens (`whatsapp-mcp http client add`), never the server's own. Needs --allow-host"},
+			&cli.StringSliceFlag{Name: "allow-host", Usage: "with --proxy-http, a Host (name:port) the proxy forwards its " +
+				"clients' requests with, the only Hosts that listener admits. Repeatable"},
 			&cli.DurationFlag{Name: "backup-every", Usage: "with --http, also run the backup in this process this often " +
 				"(for example 1h); 0 means never"},
 			&cli.IntFlag{Name: "backup-max-transcriptions", Usage: "with --backup-every, most voice notes each backup " +

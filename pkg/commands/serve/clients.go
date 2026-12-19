@@ -8,11 +8,11 @@ import (
 	"fmt"
 	"io/fs"
 	"net"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -22,8 +22,9 @@ import (
 // Client tokens let a client that reaches the server through a reverse proxy on the same Mac, such as
 // `tailscale serve` for another machine on the user's tailnet, use a token of its own. The server keeps
 // only each token's SHA-256, one file per client in the state directory, so the Mac holds no copy of
-// another machine's token. A client token is admitted only on a Host that --allow-host names, and the
-// server's own token only on a loopback Host, so neither works on the other's route.
+// another machine's token. Client tokens are admitted only on the proxy listener (--proxy-http), and the
+// server's own token only on the main one (--http), so neither works on the other's port whatever Host a
+// request names.
 const (
 	// ClientsDirName is the directory, in the state directory, holding one <name>.sha256 file per client.
 	ClientsDirName = "http-clients"
@@ -39,23 +40,59 @@ var clientNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 // ClientsDir is where the client token hashes live in stateDir.
 func ClientsDir(stateDir string) string { return filepath.Join(stateDir, ClientsDirName) }
 
-// CheckAllowHost returns h, lower-cased, if it can be an --allow-host value: a DNS name with an optional
-// port, exactly as a proxy forwards it in the Host header. Loopback names and addresses are refused,
-// since those are allowed already and take the server's own token.
+// dnsNamePattern matches a lower-case DNS name of two or more labels whose last label starts with a
+// letter, so that no spelling of an IP address (127.1, 2130706433, 0x7f000001) passes, nor a trailing dot.
+var dnsNamePattern = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$`)
+
+// CheckAllowHost returns h, lower-cased, if it can be an --allow-host value: a DNS name and port, exactly
+// as a proxy forwards it in the Host header. IP addresses and loopback names are refused.
 func CheckAllowHost(h string) (string, error) {
 	h = strings.ToLower(strings.TrimSpace(h))
-	u, err := url.Parse("http://" + h)
-	if h == "" || err != nil || u.Host != h || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
-		return "", fmt.Errorf("--allow-host %q is not a host name with an optional port, such as mac.example.ts.net:47613", h)
+	bad := fmt.Errorf("--allow-host %q is not name:port, such as mac.example.ts.net:47614", h)
+	name, port, err := net.SplitHostPort(h)
+	if err != nil {
+		return "", bad
 	}
-	name := u.Hostname()
+	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 || strconv.Itoa(n) != port {
+		return "", bad
+	}
 	if ip := net.ParseIP(name); ip != nil {
 		return "", fmt.Errorf("--allow-host %q is an IP address; give the name the proxy is reached at", h)
 	}
 	if name == "localhost" || strings.HasSuffix(name, ".localhost") {
-		return "", fmt.Errorf("--allow-host %q is a loopback name, which is allowed already", h)
+		return "", fmt.Errorf("--allow-host %q is a loopback name; give the name the proxy is reached at", h)
+	}
+	if !dnsNamePattern.MatchString(name) {
+		return "", bad
 	}
 	return h, nil
+}
+
+// CheckProxy checks the proxy listener's address (proxyAddr, from option proxyFlag) against the main one
+// (addr, from addrFlag) and returns the --allow-host values, checked. The proxy address and the allowed
+// hosts go together: neither given means no proxy listener.
+func CheckProxy(addrFlag, addr, proxyFlag, proxyAddr string, allowHosts []string) ([]string, error) {
+	if proxyAddr == "" && len(allowHosts) == 0 {
+		return nil, nil
+	}
+	if proxyAddr == "" || len(allowHosts) == 0 {
+		return nil, fmt.Errorf("%s and --allow-host go together: the port the proxy forwards to, and the Host it forwards", proxyFlag)
+	}
+	if err := CheckLoopback(proxyFlag, proxyAddr); err != nil {
+		return nil, err
+	}
+	if proxyAddr == addr {
+		return nil, fmt.Errorf("%s %q must differ from %s, so each port takes only its own tokens", proxyFlag, proxyAddr, addrFlag)
+	}
+	var hosts []string
+	for _, h := range allowHosts {
+		h, err := CheckAllowHost(h)
+		if err != nil {
+			return nil, err
+		}
+		hosts = append(hosts, h)
+	}
+	return hosts, nil
 }
 
 // AddClient records the SHA-256 of token as client name's token, replacing an earlier one of that name,
@@ -79,6 +116,9 @@ func AddClient(stateDir, name, token string) error {
 	dir := ClientsDir(stateDir)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create %s: %w", dir, err)
+	}
+	if err := checkPrivateDir(dir); err != nil {
+		return err
 	}
 	sum := sha256.Sum256([]byte(token))
 	return writePrivate(filepath.Join(dir, name+clientHashSuffix), hex.EncodeToString(sum[:])+"\n")
@@ -120,11 +160,15 @@ func matchClient(dir, auth string) (string, bool) {
 		return "", false
 	}
 	sum := sha256.Sum256([]byte(tok))
+	if err := checkPrivateDir(dir); err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			zap.L().Warn("refused the HTTP client tokens", zap.Error(err))
+		}
+		return "", false
+	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		if !errors.Is(err, fs.ErrNotExist) {
-			zap.L().Warn("cannot read the HTTP client tokens", zap.String("dir", dir), zap.Error(err))
-		}
+		zap.L().Warn("cannot read the HTTP client tokens", zap.String("dir", dir), zap.Error(err))
 		return "", false
 	}
 	match := ""
@@ -143,6 +187,25 @@ func matchClient(dir, auth string) (string, bool) {
 		}
 	}
 	return match, match != ""
+}
+
+// checkPrivateDir refuses dir unless it is a real directory (not a symlink), owned by this user, that
+// no other user can read or write, so nobody else can add a client. A missing dir wraps fs.ErrNotExist.
+func checkPrivateDir(dir string) error {
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("%s is not a directory", dir)
+	}
+	if st, ok := info.Sys().(*syscall.Stat_t); !ok || int(st.Uid) != getuid() {
+		return fmt.Errorf("%s is not owned by you", dir)
+	}
+	if info.Mode().Perm()&0o077 != 0 {
+		return fmt.Errorf("%s can be used by other users (mode %v); run chmod 700 on it", dir, info.Mode().Perm())
+	}
+	return nil
 }
 
 // readClientHash reads a client's token hash, refusing a file that is a symlink, not regular, owned by

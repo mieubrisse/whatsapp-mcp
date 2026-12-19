@@ -12,7 +12,7 @@
 		<string>@ADDR@</string>
 		<string>--backup-every</string>
 		<string>@BACKUP_EVERY@</string>
-@ALLOW_HOST_ARGS@
+@PROXY_ARGS@
 	</array>
 	<key>LimitLoadToSessionType</key>
 	<string>Aqua</string>

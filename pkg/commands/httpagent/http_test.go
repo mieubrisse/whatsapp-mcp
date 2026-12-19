@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"os/exec"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/urfave/cli/v2"
 
+	"github.com/swade1987/whatsapp-mcp/pkg/commands/serve"
 	pkgsetup "github.com/swade1987/whatsapp-mcp/pkg/setup"
 )
 
@@ -55,4 +58,29 @@ func TestPrintedInPlaceInstallNamesTheBinaryWhereItIs(t *testing.T) {
 	require.Contains(t, s, "Removed "+stale)
 	require.Contains(t, s, `\"`+bin+`\" http headers`)
 	require.NotContains(t, s, "copied in")
+}
+
+// runClientAdd runs `client add --state-dir <state> box` with stdin and returns its error.
+func runClientAdd(t *testing.T, state string, stdin io.Reader) error {
+	t.Helper()
+	app := &cli.App{
+		Reader: stdin, Writer: io.Discard, ErrWriter: io.Discard,
+		ExitErrHandler: func(*cli.Context, error) {},
+		Commands:       []*cli.Command{{Name: "add", Flags: []cli.Flag{stateDirFlag()}, Action: clientAdd}},
+	}
+	return app.Run([]string{"whatsapp-mcp", "add", "--state-dir", state, "box"})
+}
+
+func TestClientAddRefusesLongInputInsteadOfCuttingIt(t *testing.T) {
+	state := t.TempDir()
+	err := runClientAdd(t, state, strings.NewReader(strings.Repeat("a", maxTokenInput+1)))
+	require.ErrorContains(t, err, "longer than")
+	names, err := serve.ListClients(state)
+	require.NoError(t, err)
+	require.Empty(t, names)
+
+	require.NoError(t, runClientAdd(t, state, strings.NewReader(strings.Repeat("a1", 20)+"\n")))
+	names, err = serve.ListClients(state)
+	require.NoError(t, err)
+	require.Equal(t, []string{"box"}, names)
 }

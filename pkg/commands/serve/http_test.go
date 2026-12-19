@@ -32,11 +32,11 @@ const (
 
 func TestCheckLoopback(t *testing.T) {
 	for _, ok := range []string{"127.0.0.1:47613", "127.0.0.2:1", "[::1]:8080"} {
-		require.NoError(t, CheckLoopback(ok), ok)
+		require.NoError(t, CheckLoopback("--http", ok), ok)
 	}
 	for _, bad := range []string{"0.0.0.0:47613", "[::]:1", "localhost:47613", "192.168.1.20:47613", ":47613",
 		"127.0.0.1", "example.com:80", ""} {
-		require.Error(t, CheckLoopback(bad), bad)
+		require.Error(t, CheckLoopback("--http", bad), bad)
 	}
 }
 
@@ -284,7 +284,7 @@ func TestServeHTTPStopsCleanly(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- ServeHTTP(ctx, &Server{Store: st, Drafter: &fakeDrafter{}}, ln, &Access{Token: testToken})
+		done <- ServeHTTP(ctx, &Server{Store: st, Drafter: &fakeDrafter{}}, ln, nil, &Access{Token: testToken})
 	}()
 	cs := connectHTTP(t, "http://"+ln.Addr().String()+"/mcp")
 	_, err = cs.ListTools(context.Background(), nil)
