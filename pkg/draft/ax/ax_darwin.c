@@ -704,3 +704,79 @@ int wa_press_archived_back(AXUIElementRef window) {
 	CFRelease(back);
 	return rc;
 }
+
+// Counts the elements below el whose AXIdentifier is ChatBar_SendButton,
+// keeping the first in *first (owned). It prunes as walk does: the message
+// list and the chat lists are not searched and buttons are not descended into,
+// but a target that is itself a button is still counted. Returns WA_OK, or the
+// fatal AXError that ended the search.
+static int count_send(AXUIElementRef el, int depth, int *visited, int *matches, AXUIElementRef *first) {
+	if (depth > kMaxDepth) {
+		return WA_OK;
+	}
+	CFArrayRef kids = NULL;
+	AXError err = copy_children(el, &kids);
+	if (err != kAXErrorSuccess) {
+		return is_fatal(err) ? err : WA_OK;
+	}
+	int rc = WA_OK;
+	CFIndex n = CFArrayGetCount(kids);
+	for (CFIndex i = 0; i < n && rc == WA_OK && *visited < kMaxNodes; i++) {
+		(*visited)++;
+		AXUIElementRef k = (AXUIElementRef)CFArrayGetValueAtIndex(kids, i);
+		CFStringRef id = NULL;
+		bool skip = false;
+		if ((err = copy_string_attr(k, CFSTR("AXIdentifier"), &id)) != kAXErrorSuccess) {
+			rc = err;
+		} else if (id != NULL && CFEqual(id, CFSTR("ChatBar_SendButton"))) {
+			if (*first == NULL) {
+				CFRetain(k);
+				*first = k;
+			}
+			(*matches)++;
+		} else if ((err = prune(k, id, &skip)) != kAXErrorSuccess) {
+			rc = err;
+		} else if (!skip) {
+			rc = count_send(k, depth + 1, visited, matches, first);
+		}
+		if (id != NULL) {
+			CFRelease(id);
+		}
+	}
+	CFRelease(kids);
+	return rc;
+}
+
+// Presses WhatsApp's send button: the one element in the window with the
+// identifier ChatBar_SendButton, which must have the button role and offer
+// AXPress. No other element is ever chosen: none found, two found, or one that
+// is not a pressable button returns WA_NOT_FOUND or WA_AMBIGUOUS, pressing
+// nothing. *pressed is set to 1 just before the press action is performed, so
+// the caller can tell an error that happened before it (nothing pressed) from
+// one returned by the press itself (it may have been pressed).
+int wa_press_send(AXUIElementRef window, int *pressed) {
+	*pressed = 0;
+	AXUIElementRef button = NULL;
+	int matches = 0;
+	int visited = 0;
+	int rc = count_send(window, 0, &visited, &matches, &button);
+	bool is_button = false;
+	bool pressable = false;
+	if (rc == WA_OK && matches == 0) {
+		rc = WA_NOT_FOUND;
+	} else if (rc == WA_OK && matches > 1) {
+		rc = WA_AMBIGUOUS;
+	} else if (rc == WA_OK && (rc = attr_equals(button, kAXRoleAttribute, kAXButtonRole, &is_button)) == kAXErrorSuccess &&
+	           (rc = has_press(button, &pressable)) == kAXErrorSuccess) {
+		if (!is_button || !pressable) {
+			rc = WA_NOT_FOUND;
+		} else {
+			*pressed = 1;
+			rc = AXUIElementPerformAction(button, kAXPressAction);
+		}
+	}
+	if (button != NULL) {
+		CFRelease(button);
+	}
+	return rc;
+}

@@ -27,12 +27,14 @@ func (a *App) PressArchived() error               { return toError(C.wa_press_ar
 func (a *App) ScrollRowIntoView(name string) error { return toError(C.wa_scroll_row(list, cs)) }
 func (a *App) SetComposerValue(text string) error  { return toError(C.wa_set_value(el, cs, n)) }
 func (a *App) PressArchivedBack() error           { return toError(C.wa_press_archived_back(w)) }
+func (a *App) PressSend() error                   { return toError(C.wa_press_send(w, &pressed)) }
 `
 	plantedH = `int wa_set_value(AXUIElementRef el, const char *utf8, long len);
 int wa_press_row(AXUIElementRef list, const char *description);
 int wa_scroll_row(AXUIElementRef list, const char *description);
 int wa_press_archived(AXUIElementRef list);
 int wa_press_archived_back(AXUIElementRef window);
+int wa_press_send(AXUIElementRef window, int *pressed);
 `
 )
 
@@ -40,7 +42,8 @@ var plantedC = inFunc("wa_set_value", "AXError err = AXUIElementSetAttributeValu
 	inFunc("wa_press_row", "rc = AXUIElementPerformAction(match, kAXPressAction);") +
 	inFunc("wa_scroll_row", "rc = AXUIElementPerformAction(match, WA_SCROLL_TO_VISIBLE_ACTION);") +
 	inFunc("wa_press_archived", "rc = AXUIElementPerformAction(target, kAXPressAction);") +
-	inFunc("wa_press_archived_back", "rc = AXUIElementPerformAction(back, kAXPressAction);")
+	inFunc("wa_press_archived_back", "rc = AXUIElementPerformAction(back, kAXPressAction);") +
+	inFunc("wa_press_send", "rc = AXUIElementPerformAction(button, kAXPressAction);")
 
 const (
 	axGo = "pkg/draft/ax/ax.go"
@@ -468,4 +471,86 @@ func TestArchivedBackReadsArePinned(t *testing.T) {
 		assert.NotEmpty(t, archivedBackViolations(replaceOnce(t, ok, c.from, c.to)), name)
 	}
 	assert.NotEmpty(t, archivedBackViolations(ok+ok), "two definitions")
+}
+
+// TestSendBinding: the send press is bound like the other presses. It is performed only in
+// wa_press_send, which only PressSend in ax.go calls, once; no other method may call, take or
+// redeclare PressSend; and removing any part of the binding is noticed.
+func TestSendBinding(t *testing.T) {
+	goEdit := func(from, to string) map[string]string {
+		f := planted()
+		f[axGo] = replaceOnce(t, f[axGo], from, to)
+		return f
+	}
+	cEdit := func(file, extra string) map[string]string {
+		f := planted()
+		f[file] += extra
+		return f
+	}
+	cases := map[string]map[string]string{
+		"the row press calling the send press": goEdit("C.wa_press_row(list, cs)", "C.wa_press_send(w, &pressed)"),
+		"the send press called twice": goEdit("return toError(C.wa_press_send(w, &pressed))",
+			"_ = C.wa_press_send(w, &pressed); return toError(C.wa_press_send(w, &pressed))"),
+		"the set calling PressSend": goEdit("{ return toError(C.wa_set_value(el, cs, n)) }",
+			"{ _ = C.wa_set_value(el, cs, n); return a.PressSend() }"),
+		"C calling the send press":       cEdit(axC, inFunc("helper", "return wa_press_send(window, &p);")),
+		"a press outside its function":   cEdit(axC, inFunc("count_send", "AXUIElementPerformAction(k, kAXPressAction);")),
+		"two presses in its function":    cEdit(axC, inFunc("wa_press_send", "AXUIElementPerformAction(button, kAXPressAction);")),
+		"a second prototype of the send": cEdit(axH, "int wa_press_send(AXUIElementRef window, int *pressed);\n"),
+	}
+	f := planted()
+	f["pkg/draft/draft.go"] = "package draft\n\ntype redirect struct{ UI }\n\n" +
+		"func (r redirect) PressSend() error { return r.UI.PressChatRow(\"x\") }\n"
+	cases["a wrapper redirecting the send press"] = f
+	for name, files := range cases {
+		assert.NotEmpty(t, allViolations(files), name)
+	}
+	for _, c := range []struct{ file, from, to string }{
+		{axC, "rc = AXUIElementPerformAction(button, kAXPressAction);", "rc = 0;"},
+		{axH, "int wa_press_send(AXUIElementRef window, int *pressed);\n", ""},
+		{axGo, "return toError(C.wa_press_send(w, &pressed))", "return nil"},
+	} {
+		f := planted()
+		f[c.file] = replaceOnce(t, f[c.file], c.from, c.to)
+		assert.NotEmpty(t, required(f), "%s: %q -> %q", c.file, c.from, c.to)
+	}
+}
+
+// TestSendButtonIsPinned: the send button is chosen by its identifier alone, and must be a
+// pressable button. Widening the choice, or pressing without the checks, is caught.
+func TestSendButtonIsPinned(t *testing.T) {
+	const ok = `static int count_send(AXUIElementRef el) {
+	if ((err = copy_string_attr(k, CFSTR("AXIdentifier"), &id)) != kAXErrorSuccess) {
+		return err;
+	} else if (id != NULL && CFEqual(id, CFSTR("ChatBar_SendButton"))) {
+		return 1;
+	}
+	return 0;
+}
+int wa_press_send(AXUIElementRef window, int *pressed) {
+	if (rc == WA_OK && (rc = attr_equals(button, kAXRoleAttribute, kAXButtonRole, &is_button)) == kAXErrorSuccess &&
+	           (rc = has_press(button, &pressable)) == kAXErrorSuccess) {
+		if (!is_button || !pressable) {
+			rc = WA_NOT_FOUND;
+		} else {
+			*pressed = 1;
+			rc = AXUIElementPerformAction(button, kAXPressAction);
+		}
+	}
+	return rc;
+}
+`
+	assert.Empty(t, sendButtonViolations(ok))
+	for name, c := range map[string]struct{ from, to string }{
+		"another identifier":     {`CFSTR("ChatBar_SendButton"))`, `CFSTR("ChatBar_VoiceButton"))`},
+		"a label instead":        {`CFEqual(id, CFSTR("ChatBar_SendButton"))`, `CFEqual(label, CFSTR("ChatBar_SendButton"))`},
+		"an extra literal":       {"return 0;\n}", "return attr_equals(k, kAXTitleAttribute, CFSTR(\"x\"), &yes);\n}"},
+		"no role check":          {"(rc = attr_equals(button, kAXRoleAttribute, kAXButtonRole, &is_button)) == kAXErrorSuccess &&", ""},
+		"no press check":         {"(rc = has_press(button, &pressable)) == kAXErrorSuccess", "true"},
+		"the checks ignored":     {"if (!is_button || !pressable) {", "if (false) {"},
+		"no record of the press": {"*pressed = 1;", ""},
+		"no count_send":          {"count_send(", "count_sends("},
+	} {
+		assert.NotEmpty(t, sendButtonViolations(replaceOnce(t, ok, c.from, c.to)), name)
+	}
 }

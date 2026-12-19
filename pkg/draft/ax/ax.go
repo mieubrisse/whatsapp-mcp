@@ -3,10 +3,11 @@
 // Package ax reads and drives the WhatsApp desktop app through the native
 // macOS Accessibility API (cgo). It is the low-level layer under the drafting
 // procedure: it finds elements by AXIdentifier, reads and sets attributes, and
-// presses elements. The only actions it ever performs are AXPress and, on a
-// chat-list row, AXScrollToVisible; it never synthesizes input and never
-// brings an app forward. Safety checks (which chat
-// is open, whether the message box is empty) belong to the caller.
+// presses elements. The only actions it ever performs are AXPress (on a chat
+// row, the Archived entry, the Archived list's Back button and the send
+// button) and, on a chat-list row, AXScrollToVisible; it never synthesizes
+// input and never brings an app forward. Safety checks (which chat is open,
+// whether the message box holds exactly the text to send) belong to the caller.
 //
 // Every function is safe to call from any goroutine: the Accessibility
 // and process APIs used are not tied to a thread, so no
@@ -57,8 +58,13 @@ var (
 	ErrNotTrusted = errors.New("ax: this process is not trusted for Accessibility")
 	ErrNoWindow   = errors.New("ax: WhatsApp has no window")
 	ErrNotFound   = errors.New("ax: element not found")
-	// ErrAmbiguous means more than one visible chat row has the requested name.
-	ErrAmbiguous = errors.New("ax: more than one chat row has that name")
+	// ErrAmbiguous means more than one element matches where exactly one must:
+	// two visible chat rows with the requested name, or two send buttons.
+	ErrAmbiguous = errors.New("ax: more than one element matches")
+	// ErrPressUncertain means the send button's press action was performed
+	// and returned an error: the message may or may not have been sent. Every
+	// other error from PressSend means nothing was pressed.
+	ErrPressUncertain = errors.New("ax: the send button press returned an error, so it may have been pressed")
 )
 
 // AXError is an Accessibility API error code (AXError) with no sentinel of its own.
@@ -354,4 +360,34 @@ func pickArchivedBack(items []barItem) int {
 		cs[i] = C.wa_bar_item{heading: C.bool(it.heading), labeled: C.bool(it.labeled), back: C.bool(it.back), pressable: C.bool(it.pressable)}
 	}
 	return int(C.wa_pick_archived_back(&cs[0], C.long(len(cs))))
+}
+
+// PressSend presses WhatsApp's send button (see wa_press_send): the one
+// element in the window whose identifier is ChatBar_SendButton, provided it is
+// a button that offers AXPress. Unverified: the identifier comes from a
+// third-party project, not from a measurement of WhatsApp, so a live probe
+// must confirm it (docs/safety.md). It returns ErrNotFound if there is no such
+// button, ErrAmbiguous if there are two, and either way presses nothing. An
+// error wrapping ErrPressUncertain means the press was performed and failed,
+// so the message may have been sent; any other error means it was not pressed.
+//
+// The caller must first confirm the open chat and that the message box holds
+// exactly the text to send.
+func (a *App) PressSend() error {
+	w, err := a.window()
+	if err != nil {
+		return err
+	}
+	defer C.wa_release(w)
+	var pressed C.int
+	err = toError(C.wa_press_send(w, &pressed)) //nolint:gocritic // cgo pointer-check false positive
+	switch {
+	case err == nil:
+		return nil
+	case pressed != 0:
+		return fmt.Errorf("%w: %w", ErrPressUncertain, err)
+	case errors.Is(err, ErrNotFound):
+		return fmt.Errorf("%w: send button", ErrNotFound)
+	}
+	return err
 }
