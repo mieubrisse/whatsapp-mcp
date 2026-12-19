@@ -168,6 +168,8 @@ macOS does not give these permissions to `whatsapp-mcp` itself. When an app star
 | Cursor | Cursor | Cursor |
 | Another MCP client | The app that runs the client | That app's name |
 
+If you [serve over HTTP from a LaunchAgent](#serving-over-http-from-a-launchagent), this table does not apply: no client app starts the server, so you grant both permissions to the LaunchAgent's own copy of `whatsapp-mcp` instead, and your terminal and client apps need neither.
+
 The hourly backup is the exception. A launchd job does not run inside any of these apps, so it gets Full Disk Access of its own, through a small launcher program in the state directory, `whatsapp-mcp-backup`. It does not need Accessibility, because it never drafts. [The backup guide](backup.md#granting-full-disk-access-to-the-launcher) walks through that grant, and [the design decisions page](design.md#the-backup-launcher-and-full-disk-access) explains why the launcher exists.
 
 Setup's list of next steps names the right app for each client it configured. For Claude Code it also checks the terminal you ran it in and lists a grant only if that terminal is missing one. It cannot check Claude Desktop or Cursor from a terminal, so it lists their grants whenever it added or changed their entry.
@@ -198,11 +200,67 @@ The client entries above pass no options, and a standard install needs none. The
 |---|---|---|
 | `--state-dir <dir>` | `~/Library/Application Support/whatsapp-mcp` | Where the server finds the Whisper model (`models/ggml-large-v3-turbo.bin`) and keeps the transcript cache and the draft lock. Setup always puts the model in the default directory, and the hourly backup always uses it, so if you change this, move the model into `<dir>/models/` yourself. The backup stays in the default directory. |
 | `--container-dir <dir>` | `~/Library/Group Containers/group.net.whatsapp.WhatsApp.shared` | Where to read WhatsApp's database from. |
+| `--http <host:port>` | none (stdio) | Serve over streamable HTTP on this loopback address instead of stdio. Every request must carry the bearer token. See [Serving over HTTP from a LaunchAgent](#serving-over-http-from-a-launchagent). |
+| `--backup-every <duration>` | `0` (never) | With `--http`, also run the backup inside the server this often, for example `1h`. |
+| `--backup-max-transcriptions <n>` | `0` | With `--backup-every`, the most voice notes each of those backups transcribes. The default transcribes none in the background. |
 | `--log-level <level>`, `-l <level>` | `info` | How much the server logs: `debug`, `info`, `warn` or `error`. The `LOGLEVEL` environment variable sets the same thing. |
 
 Options go after `serve` in the client's arguments, for example `"args": ["serve", "--log-level", "debug"]`, or `-- /opt/homebrew/bin/whatsapp-mcp serve --log-level debug` with `claude mcp add`. When you run setup again, it keeps arguments that start with `serve`. The one exception is a Claude Code entry with extra arguments that runs a different whatsapp-mcp path, for example after you move from `make install` to Homebrew: setup leaves that entry alone and prints the commands to update it by hand. To set `LOGLEVEL` instead, add it like `PATH` in [Setting PATH and other environment variables](#setting-path-and-other-environment-variables).
 
 The server writes its logs to stderr as JSON lines, never to stdout, which carries the MCP protocol. Your client decides where stderr goes. Claude Desktop writes it to `~/Library/Logs/Claude/mcp-server-whatsapp.log`. In Claude Code, the `/mcp` command shows whether the server is connected. [The troubleshooting guide](troubleshooting.md#where-errors-appear) explains what to look for.
+
+Serving over HTTP from a LaunchAgent
+------------------------------------
+
+By default each MCP client starts its own `whatsapp-mcp serve` over stdio, so the client's app must hold Full Disk Access and Accessibility, and every other program that app runs, such as every agent session in a terminal, holds them too. Instead, you can run one server as a LaunchAgent in your login session and have clients connect to it over local HTTP. Then only the server's own binary holds the two permissions.
+
+### Turn it on
+
+```console
+whatsapp-mcp http install
+```
+
+This copies the `whatsapp-mcp` you ran to `~/Library/Application Support/whatsapp-mcp/bin/whatsapp-mcp`, creates the bearer token, writes `~/Library/LaunchAgents/com.swade1987.whatsapp-mcp.serve.plist`, and loads it with `launchctl bootstrap gui/<your uid>`. The job runs `serve --http 127.0.0.1:47613` in your login (Aqua) session, which Accessibility needs, starts at login, and is restarted if it exits. It prints the binary's path and the command to register the server. Options:
+
+| Option | Default | What it does |
+|---|---|---|
+| `--addr <host:port>` | `127.0.0.1:47613` | Where to listen. Only a loopback IP address is accepted. |
+| `--backup-every <duration>` | `0` (never) | Also run the backup inside the server this often, for example `1h`. Background transcription stays off. With it on you can remove the hourly job, whose launcher then no longer needs its own grant. |
+
+The copy lives outside Homebrew, so `brew upgrade` never replaces it. To move to a new build, run `whatsapp-mcp http install` again from that build.
+
+### Grant the permissions to the installed binary
+
+In System Settings > Privacy & Security, add `~/Library/Application Support/whatsapp-mcp/bin/whatsapp-mcp` to Full Disk Access and to Accessibility (in the file dialog, press Cmd-Shift-G and paste the path). The server does not open WhatsApp's data until the first tool call, so the first `list_chats` may bring up a macOS prompt that names `whatsapp-mcp` and asks to access data from other apps. The call waits until you answer it.
+
+A grant belongs to one build. Go signs the binary ad hoc, so the grant is tied to that exact file's contents, and every build has different contents. Running `http install` again from the same build keeps the grants and says so; from a new build it says the binary was copied in and must be granted again.
+
+### Register the server with Claude Code
+
+Remove any stdio registration of the same name first, then add the HTTP one. Claude Code runs the `headersHelper` command each time it connects and sends the header it prints, so the token never appears in Claude Code's configuration:
+
+```console
+claude mcp remove whatsapp --scope user
+claude mcp add-json --scope user whatsapp '{"type":"http","url":"http://127.0.0.1:47613/mcp","headersHelper":"\"/Users/<you>/Library/Application Support/whatsapp-mcp/bin/whatsapp-mcp\" http headers"}'
+```
+
+`http install` prints this command with your own path filled in. `whatsapp-mcp http headers` prints `{"Authorization":"Bearer <token>"}`. Register at user scope: Claude Code runs a project-scoped helper only after you trust that project. Any client that can send a fixed header can use the server the same way.
+
+### What protects the server
+
+- It listens only on a loopback address, so other machines cannot reach it.
+- Every request must carry `Authorization: Bearer <token>`. The token is 32 random bytes, created on first run in `~/Library/Application Support/whatsapp-mcp/http-token` with mode 0600. A token file that other users can read, or that is a symlink, is refused; delete it and run the server again to make a new one.
+- A request that carries an `Origin` or `Sec-Fetch-Site` header, which web browsers add, is refused, as is one whose `Host` is not the server's own address or `localhost` with its port. A web page you visit therefore cannot use the server, even through DNS rebinding.
+
+The token does not stop a program running as your user: such a program can read the token file. Without the server, it would also need Full Disk Access to read WhatsApp's data. Run the server only if you accept that.
+
+### Turn it off
+
+```console
+whatsapp-mcp http uninstall
+```
+
+This unloads the job and removes its plist. The installed binary and the token stay, so installing again keeps the grants. Remove the binary from the two permission lists, then delete `~/Library/Application Support/whatsapp-mcp/bin` and `http-token` if you are done with it.
 
 Where state lives
 -----------------
@@ -221,12 +279,16 @@ whatsapp-mcp keeps its own files in one directory, `~/Library/Application Suppor
 | `backup-snapshot.sqlite` | backup | A complete copy of the backup for off-site backup tools, replaced after each run that worked. It sits beside the backup, named after it, wherever `--backup-file` puts it. See [the backup guide](backup.md#what-the-backup-is-for). |
 | `backup.log` | backup job | The hourly job's output. |
 | `whatsapp-mcp-backup` | setup | The launcher the hourly job runs, which holds its Full Disk Access grant. |
+| `bin/whatsapp-mcp` | `http install` | Only if you serve over HTTP: the copy the LaunchAgent runs, which holds its Full Disk Access and Accessibility grants. |
+| `http-token` | `http install` or `serve --http` | Only if you serve over HTTP: the bearer token clients send (mode 0600). |
+| `serve.log` | the HTTP LaunchAgent | Only if you serve over HTTP: the server's log. |
 
 Outside that directory, whatsapp-mcp changes only these files:
 
 | File | Written by | What it is |
 |---|---|---|
 | `~/Library/LaunchAgents/com.swade1987.whatsapp-mcp.backup.plist` | setup | The hourly backup job. |
+| `~/Library/LaunchAgents/com.swade1987.whatsapp-mcp.serve.plist` | `http install` | Only if you serve over HTTP: the job that runs the server. |
 | `~/Library/Application Support/Claude/claude_desktop_config.json` and its `.bak` | setup | Claude Desktop's configuration and its backup copy. |
 | `~/.cursor/mcp.json` and its `.bak` | setup | Cursor's configuration and its backup copy. |
 | The photos folder, `~/Pictures/WhatsApp` by default | backup, only while `backup-photos` exists | Copies of your photos, one folder per chat. It is outside the state directory, and deleting the state directory does not delete it. See [the backup guide](backup.md#photos). |

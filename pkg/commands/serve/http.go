@@ -1,0 +1,207 @@
+package serve
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"go.uber.org/zap"
+)
+
+const (
+	// DefaultHTTPAddr is the address the LaunchAgent serves on unless told otherwise.
+	DefaultHTTPAddr = "127.0.0.1:47613"
+
+	// TokenFile is the name, in the state directory, of the file holding the bearer token HTTP clients send.
+	TokenFile = "http-token"
+
+	tokenBytes      = 32 // 256 bits, hex-encoded in the file
+	shutdownTimeout = 5 * time.Second
+	headerTimeout   = 10 * time.Second
+)
+
+// TokenPath is where the bearer token for `serve --http` lives in stateDir.
+func TokenPath(stateDir string) string { return filepath.Join(stateDir, TokenFile) }
+
+// CheckLoopback accepts a host:port whose host is a loopback IP address (127.0.0.0/8 or ::1) and
+// refuses anything else, including names such as localhost, which a resolver could point elsewhere.
+func CheckLoopback(addr string) error {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return fmt.Errorf("--http %q is not host:port: %w", addr, err)
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || !ip.IsLoopback() {
+		return fmt.Errorf("--http %q: the host must be a loopback IP address such as 127.0.0.1, "+
+			"because anything that can reach the port can read your WhatsApp chats", addr)
+	}
+	if port == "" {
+		return fmt.Errorf("--http %q has no port", addr)
+	}
+	return nil
+}
+
+// LoadOrCreateToken returns the bearer token in stateDir, creating it (mode 0600) if it does not exist.
+// stateDir is created with mode 0700 if missing. An existing token file that is a symlink, is not a
+// regular file, can be read by other users, or does not hold a token is refused rather than repaired,
+// because any of those means something other than whatsapp-mcp wrote it.
+func LoadOrCreateToken(stateDir string) (string, error) {
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		return "", fmt.Errorf("create %s: %w", stateDir, err)
+	}
+	path := TokenPath(stateDir)
+	tok, err := readToken(path)
+	if err == nil {
+		return tok, nil
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return "", err
+	}
+	raw := make([]byte, tokenBytes)
+	if _, err := rand.Read(raw); err != nil {
+		return "", fmt.Errorf("generate HTTP token: %w", err)
+	}
+	tok = hex.EncodeToString(raw)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if errors.Is(err, fs.ErrExist) {
+		return readToken(path) // another process created it first
+	}
+	if err != nil {
+		return "", fmt.Errorf("create %s: %w", path, err)
+	}
+	if _, err := f.WriteString(tok + "\n"); err != nil {
+		_ = f.Close()
+		_ = os.Remove(path)
+		return "", fmt.Errorf("write %s: %w", path, err)
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(path)
+		return "", fmt.Errorf("write %s: %w", path, err)
+	}
+	return tok, nil
+}
+
+// ReadToken returns the bearer token in stateDir without creating one. A missing file wraps fs.ErrNotExist.
+func ReadToken(stateDir string) (string, error) { return readToken(TokenPath(stateDir)) }
+
+// readToken reads and checks the token file at path. A missing file wraps fs.ErrNotExist.
+func readToken(path string) (string, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("%s is not a regular file; remove it and run whatsapp-mcp again to make a new token", path)
+	}
+	if info.Mode().Perm()&0o077 != 0 {
+		return "", fmt.Errorf("%s can be read by other users (mode %v); remove it and run whatsapp-mcp again to make a new token",
+			path, info.Mode().Perm())
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("read %s: %w", path, err)
+	}
+	tok := strings.TrimSpace(string(b))
+	if _, err := hex.DecodeString(tok); err != nil || len(tok) != 2*tokenBytes {
+		return "", fmt.Errorf("%s does not hold a whatsapp-mcp token; remove it and run whatsapp-mcp again to make a new one", path)
+	}
+	return tok, nil
+}
+
+// allowedHosts lists the Host header values a request to a server listening on addr may carry: the
+// address itself and localhost with the same port. Anything else is a DNS rebinding attempt or a
+// misdirected request.
+func allowedHosts(addr net.Addr) []string {
+	_, port, err := net.SplitHostPort(addr.String())
+	if err != nil {
+		return []string{strings.ToLower(addr.String())}
+	}
+	return []string{
+		strings.ToLower(addr.String()),
+		"localhost:" + port,
+		"127.0.0.1:" + port,
+		"[::1]:" + port,
+	}
+}
+
+// guard admits a request only if it carries no sign of coming from a web browser, names an allowed
+// host, and presents the bearer token. A web page can make the browser send requests to 127.0.0.1,
+// but browsers always add an Origin or Sec-Fetch-Site header to them, and cannot learn the token.
+// Responses never echo the token or say how close a guess was.
+func guard(next http.Handler, token string, hosts []string) http.Handler {
+	want := []byte("Bearer " + token)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Origin") != "" || r.Header.Get("Sec-Fetch-Site") != "" {
+			http.Error(w, "requests from web browsers are refused", http.StatusForbidden)
+			return
+		}
+		if !hostAllowed(r.Host, hosts) {
+			http.Error(w, "host not allowed", http.StatusForbidden)
+			return
+		}
+		got := []byte(r.Header.Get("Authorization"))
+		if subtle.ConstantTimeCompare(got, want) != 1 {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="whatsapp-mcp"`)
+			http.Error(w, "missing or wrong bearer token", http.StatusUnauthorized)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func hostAllowed(host string, hosts []string) bool {
+	host = strings.ToLower(host)
+	for _, h := range hosts {
+		if host == h {
+			return true
+		}
+	}
+	return false
+}
+
+// Handler returns the HTTP handler for s: MCP over streamable HTTP, behind guard. The MCP session is
+// stateless, so a client keeps working when the server restarts (a LaunchAgent restarting it, say).
+func Handler(ctx context.Context, s *Server, token string, hosts []string, mw ...mcp.Middleware) http.Handler {
+	srv := s.New()
+	srv.AddReceivingMiddleware(append([]mcp.Middleware{cancelWith(ctx)}, mw...)...)
+	h := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv },
+		&mcp.StreamableHTTPOptions{Stateless: true})
+	return guard(h, token, hosts)
+}
+
+// ServeHTTP serves s on ln until ctx ends, which is a clean stop. mw runs on each MCP request after
+// the request is admitted.
+func ServeHTTP(ctx context.Context, s *Server, ln net.Listener, token string, mw ...mcp.Middleware) error {
+	hs := &http.Server{
+		Handler:           Handler(ctx, s, token, allowedHosts(ln.Addr()), mw...),
+		ReadHeaderTimeout: headerTimeout,
+	}
+	errc := make(chan error, 1)
+	go func() { errc <- hs.Serve(ln) }()
+	zap.L().Info("serving MCP over HTTP", zap.String("addr", ln.Addr().String()))
+	select {
+	case err := <-errc:
+		return err
+	case <-ctx.Done():
+	}
+	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownTimeout)
+	defer cancel()
+	if err := hs.Shutdown(sctx); err != nil {
+		_ = hs.Close()
+	}
+	if err := <-errc; !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}

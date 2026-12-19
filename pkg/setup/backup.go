@@ -61,7 +61,7 @@ func InstallBackupAgent(
 		if err != nil && installed {
 			// A launcher that never ran has no grant to lose; removing it keeps the next run's signal.
 			// launchd may have loaded the job even though bootstrap reported a failure, so unload it first.
-			_ = launchctl("bootout", agentTarget())
+			_ = launchctl("bootout", agentTarget(BackupAgentLabel))
 			_ = os.Remove(path)
 			_ = os.Remove(plistPath)
 			installed = false
@@ -78,7 +78,7 @@ func InstallBackupAgent(
 	if err := replaceFile(plistPath, bytes.NewReader(plist), 0o644); err != nil {
 		return "", installed, fmt.Errorf("write %s: %w", plistPath, err)
 	}
-	if err := load(launchctl, plistPath); err != nil {
+	if err := load(launchctl, BackupAgentLabel, plistPath); err != nil {
 		if installed {
 			return "", installed, fmt.Errorf("%w; the launcher and job file were removed so nothing is half-installed, run setup again", err)
 		}
@@ -88,9 +88,9 @@ func InstallBackupAgent(
 	return path, installed, nil
 }
 
-// load reloads the job at plistPath, retrying bootstrap once after bootstrapRetryDelay.
-func load(launchctl func(args ...string) error, plistPath string) error {
-	_ = launchctl("bootout", agentTarget()) // fails when the job is not loaded, which is fine
+// load reloads the job labelled label at plistPath, retrying bootstrap once after bootstrapRetryDelay.
+func load(launchctl func(args ...string) error, label, plistPath string) error {
+	_ = launchctl("bootout", agentTarget(label)) // fails when the job is not loaded, which is fine
 	err := launchctl("bootstrap", guiDomain(), plistPath)
 	if err != nil {
 		time.Sleep(bootstrapRetryDelay)
@@ -105,8 +105,8 @@ func load(launchctl func(args ...string) error, plistPath string) error {
 // guiDomain is the launchd domain of the current user's login session.
 func guiDomain() string { return fmt.Sprintf("gui/%d", os.Getuid()) }
 
-// agentTarget is the backup job's service target in guiDomain, as bootout takes it.
-func agentTarget() string { return guiDomain() + "/" + BackupAgentLabel }
+// agentTarget is the service target of the job labelled label in guiDomain, as bootout takes it.
+func agentTarget(label string) string { return guiDomain() + "/" + label }
 
 // copyLauncher copies src to dst (mode 0700) through a temporary file in dst's directory.
 func copyLauncher(src, dst string) error {
@@ -123,20 +123,29 @@ func copyLauncher(src, dst string) error {
 
 // renderBackupPlist fills in the job template, escaping each value for XML, and checks the result parses.
 func renderBackupPlist(launcher, home, logPath string) ([]byte, error) {
-	esc := func(s string) string {
+	return renderPlist(launchd.BackupPlist, "@LAUNCHER@", launcher, "@HOME@", home, "@LOG@", logPath)
+}
+
+// renderPlist replaces each placeholder in template with its value, given as pairs, escaping the
+// value for XML, and checks the result parses.
+func renderPlist(template string, pairs ...string) ([]byte, error) {
+	esc := make([]string, len(pairs))
+	for i, s := range pairs {
+		if i%2 == 0 {
+			esc[i] = s
+			continue
+		}
 		var b strings.Builder
 		_ = xml.EscapeText(&b, []byte(s)) // writing to a strings.Builder cannot fail
-		return b.String()
+		esc[i] = b.String()
 	}
-	out := []byte(strings.NewReplacer(
-		"@LAUNCHER@", esc(launcher), "@HOME@", esc(home), "@LOG@", esc(logPath),
-	).Replace(launchd.BackupPlist))
+	out := []byte(strings.NewReplacer(esc...).Replace(template))
 	dec := xml.NewDecoder(bytes.NewReader(out))
 	for {
 		if _, err := dec.Token(); errors.Is(err, io.EOF) {
 			return out, nil
 		} else if err != nil {
-			return nil, fmt.Errorf("rendered backup job is not valid XML: %w", err)
+			return nil, fmt.Errorf("rendered launchd job is not valid XML: %w", err)
 		}
 	}
 }

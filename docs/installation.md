@@ -13,6 +13,8 @@ At a glance
 5. Quit the app that runs your MCP client completely, and open it again.
 6. Ask your assistant to list your most recent WhatsApp chats.
 
+If you would rather not give your terminal or client app these permissions, you can run the server as a LaunchAgent that clients reach over local HTTP, and grant them to its own binary instead. See [the configuration guide](configuration.md#serving-over-http-from-a-launchagent).
+
 Your assistant cannot use whatsapp-mcp until steps 3 and 5 are done, and every hourly backup fails until step 4 is. Setup prints steps 3 to 5 at the end as its **What to do next** list, and [Grant the macOS permissions](#grant-the-macos-permissions) gives them in the same words.
 
 What you need

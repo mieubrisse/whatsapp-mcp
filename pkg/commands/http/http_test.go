@@ -1,0 +1,42 @@
+package http
+
+import (
+	"bytes"
+	"encoding/json"
+	"os/exec"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	pkgsetup "github.com/swade1987/whatsapp-mcp/pkg/setup"
+)
+
+// TestPrintedRegistrationIsValid runs the printed `claude mcp add-json` line through a shell, with
+// echo in place of claude, and checks the JSON argument it would receive.
+func TestPrintedRegistrationIsValid(t *testing.T) {
+	var out bytes.Buffer
+	bin := "/Users/someone/Library/Application Support/whatsapp-mcp/bin/whatsapp-mcp"
+	printInstalled(&out, &pkgsetup.ServeAgentResult{Bin: bin, Plist: "/p", BinCopied: true}, "127.0.0.1:47613", "/s")
+	var line string
+	for _, l := range strings.Split(out.String(), "\n") {
+		if strings.Contains(l, "claude mcp add-json") {
+			line = strings.TrimSpace(l)
+		}
+	}
+	require.NotEmpty(t, line, out.String())
+	got, err := exec.Command("/bin/sh", "-c", "printf '%s\\n' "+strings.TrimPrefix(line, "claude mcp add-json --scope user whatsapp ")).Output()
+	require.NoError(t, err)
+	var cfg map[string]string
+	require.NoError(t, json.Unmarshal(got, &cfg), string(got))
+	require.Equal(t, map[string]string{
+		"type":          "http",
+		"url":           "http://127.0.0.1:47613/mcp",
+		"headersHelper": `"` + bin + `" http headers`,
+	}, cfg)
+	require.Contains(t, out.String(), "Full Disk Access: "+bin)
+}
+
+func TestHelperCommandQuotesOddPaths(t *testing.T) {
+	require.Equal(t, `'/a/$b'\''/c' http headers`, helperCommand(`/a/$b'/c`))
+}

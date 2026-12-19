@@ -127,3 +127,20 @@ The backup's other choices follow from its purpose, which is to keep what WhatsA
 - **No query tool.** The backup is a plain SQLite file with a documented schema ([the backup guide](backup.md)), which any SQLite client, or an AI assistant with shell access, can query directly.
 - **Media is referenced, not copied, except photos you opt into.** The backup records each media file's path and type. Copying every photo and video would multiply its size, so only photos can be copied, only when you turn that on, and as APFS clones that share the original's storage. Photos are small next to video, and they are what people most often want to browse. The copies go in a plain folder per chat, not into `backup.sqlite`, so the database stays small and Finder can open them. See [the backup guide](backup.md#photos).
 - **A LaunchAgent, not a daemon.** WhatsApp's data belongs to your login session, so the job runs in it.
+
+Serving over HTTP from a LaunchAgent
+------------------------------------
+
+Over stdio the server inherits its client app's permissions, so that app (a terminal, an editor, Claude Desktop) needs Full Disk Access and Accessibility, and so does every other program it runs, such as each agent session in a terminal.
+
+**Decision:** offer `serve --http`, run by a LaunchAgent from a copy of the binary kept in the state directory. *Measured:* run this way, the first open of WhatsApp's data brought up a macOS prompt naming `whatsapp-mcp` itself, not any parent app, so the grant lands on that binary alone. Clients connect over loopback HTTP and present a bearer token.
+
+| Option | Why not |
+|---|---|
+| Keep granting the client app | Every program the app runs gets the permissions too. |
+| The backup launcher's pattern: a stable launcher that spawns `serve` | It would keep the grant across rebuilds, but the launcher takes no input by design, and serving needs an address and options. It is worth revisiting if re-granting after each upgrade becomes a burden. |
+| **Copy the binary to the state directory and run it as a LaunchAgent** (chosen) | Each new build must be granted again, because the binary is signed ad hoc ([see the backup launcher](#the-backup-launcher-and-full-disk-access)). A Homebrew upgrade does not touch the copy, so this happens only when you reinstall on purpose. |
+
+The job is a LaunchAgent limited to the Aqua session, because Accessibility works only in a login session with a window server. The MCP session is stateless, so clients survive the job restarting. The server opens WhatsApp's data at the first tool call rather than at startup, because macOS can hold that open while it asks the user, and nothing would be served meanwhile.
+
+A server on 127.0.0.1 is reachable by every local program and, through DNS rebinding or a cross-site request, by web pages. So the server refuses requests that carry browser headers (`Origin`, `Sec-Fetch-Site`) or a foreign `Host`, and requires a bearer token stored mode 0600. The token cannot stop a program running as you, which can read the file; such a program could not read WhatsApp's data directly without Full Disk Access. Keeping the token where only the server can read it, such as the Keychain with an access list, is possible future work.

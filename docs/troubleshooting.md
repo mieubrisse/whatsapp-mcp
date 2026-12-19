@@ -290,6 +290,39 @@ Other errors
 
 Rarer errors, from drafting, reading or the backup, name the step that failed and the underlying reason, for example `could not read the chat list: ...; try again`. Try once more. If the same error comes back, open a bug report with the full message.
 
+Serving over HTTP
+-----------------
+
+These apply only if you [serve over HTTP from a LaunchAgent](configuration.md#serving-over-http-from-a-launchagent). The server's log is `~/Library/Application Support/whatsapp-mcp/serve.log`, and `launchctl print gui/$(id -u)/com.swade1987.whatsapp-mcp.serve` shows whether the job is running.
+
+### `401 missing or wrong bearer token`
+
+The request had no `Authorization: Bearer <token>` header, or the wrong token. Check that the client is registered with the `headersHelper` from `whatsapp-mcp http install`, and that `whatsapp-mcp http headers` prints a header. If you deleted `http-token`, the server made a new one when it next started; a client that cached the old header must reconnect (in Claude Code, `/mcp`).
+
+### `403 requests from web browsers are refused` or `403 host not allowed`
+
+The request carried an `Origin` or `Sec-Fetch-Site` header, which browsers add, or a `Host` other than the server's own address. Connect with an MCP client, not a browser, and use the address `http install` printed.
+
+### `cannot read WhatsApp's data: macOS Full Disk Access is missing. Grant it to <path> ...`
+
+A tool call found the server's binary has no Full Disk Access. Grant it to the path in the message, which is `~/Library/Application Support/whatsapp-mcp/bin/whatsapp-mcp` for the LaunchAgent. The server picks the grant up on the next call, without a restart. If you granted it before and then ran `http install` from a new build, grant it again: the grant belonged to the old build.
+
+### A tool call hangs, and macOS asks whether `whatsapp-mcp` may access data from other apps
+
+The first tool call opens WhatsApp's data, and macOS holds that open while it asks. Answer the prompt, or grant Full Disk Access as above, and the call goes on.
+
+### `whatsapp-mcp http headers: no token yet; run whatsapp-mcp http install first`
+
+The token is made by `http install`, or by the server on its first start. Run `whatsapp-mcp http install`.
+
+### `--http "<addr>": the host must be a loopback IP address such as 127.0.0.1`
+
+The server only listens on loopback addresses, so nothing outside your Mac can reach it. Names such as `localhost` are refused too, because a resolver could point them elsewhere.
+
+### `launchctl bootstrap ... failed twice: ... Bootstrap failed: 5: Input/output error`
+
+The previous copy of the job was still stopping. Wait half a minute and run `whatsapp-mcp http install` again.
+
 Collecting information for a bug report
 ---------------------------------------
 
