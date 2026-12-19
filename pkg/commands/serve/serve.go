@@ -105,6 +105,7 @@ func executeHTTP(ctx context.Context, c *cli.Context) error {
 			StateDir:          state,
 			MaxTranscriptions: c.Int("backup-max-transcriptions"),
 			Version:           common.AppVersion.Summary,
+			GrantHolder:       executablePath(),
 		})
 	}
 	return ServeHTTP(ctx, s, ln, token, lazy.Middleware())

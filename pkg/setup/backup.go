@@ -88,7 +88,7 @@ func InstallBackupAgent(
 	return path, installed, nil
 }
 
-// load reloads the job labelled label at plistPath, retrying bootstrap once after bootstrapRetryDelay.
+// load reloads the job labeled label at plistPath, retrying bootstrap once after bootstrapRetryDelay.
 func load(launchctl func(args ...string) error, label, plistPath string) error {
 	_ = launchctl("bootout", agentTarget(label)) // fails when the job is not loaded, which is fine
 	err := launchctl("bootstrap", guiDomain(), plistPath)
@@ -105,7 +105,7 @@ func load(launchctl func(args ...string) error, label, plistPath string) error {
 // guiDomain is the launchd domain of the current user's login session.
 func guiDomain() string { return fmt.Sprintf("gui/%d", os.Getuid()) }
 
-// agentTarget is the service target of the job labelled label in guiDomain, as bootout takes it.
+// agentTarget is the service target of the job labeled label in guiDomain, as bootout takes it.
 func agentTarget(label string) string { return guiDomain() + "/" + label }
 
 // copyLauncher copies src to dst (mode 0700) through a temporary file in dst's directory.

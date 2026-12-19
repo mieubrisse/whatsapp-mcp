@@ -238,7 +238,7 @@ whatsapp-mcp reads one directory it does not own and writes to one it does, plus
 
 **The photos folder, only if you turn on photo copying:** `~/Pictures/WhatsApp` unless you chose another with `--photos-dir`. It is outside the state directory. Folders are mode 0700 and photos mode 0600. See [the backup guide](backup.md#photos).
 
-**The launchd jobs:** `~/Library/LaunchAgents/com.swade1987.whatsapp-mcp.backup.plist`, and, only when serving over HTTP, `~/Library/LaunchAgents/com.swade1987.whatsapp-mcp.serve.plist`.
+**The launchd jobs:** `~/Library/LaunchAgents/com.swade1987.whatsapp-mcp.backup.plist`, and, only when serving over HTTP, `~/Library/LaunchAgents/com.mieubrisse.whatsapp-mcp.serve.plist`.
 
 **Temporary files:** each transcription writes a WAV file to a fresh directory under the system temporary directory and removes it when done.
 

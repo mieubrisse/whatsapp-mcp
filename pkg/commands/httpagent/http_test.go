@@ -27,7 +27,8 @@ func TestPrintedRegistrationIsValid(t *testing.T) {
 	}
 	require.NotEmpty(t, line, out.String())
 	arg := strings.TrimPrefix(line, "claude mcp add-json --scope user whatsapp ")
-	got, err := exec.CommandContext(context.Background(), "/bin/sh", "-c", "printf '%s\\n' "+arg).Output()
+	// Running the printed line through a shell is the point of the test.
+	got, err := exec.CommandContext(context.Background(), "/bin/sh", "-c", "printf '%s\\n' "+arg).Output() //nolint:gosec // see above
 	require.NoError(t, err)
 	var cfg map[string]string
 	require.NoError(t, json.Unmarshal(got, &cfg), string(got))

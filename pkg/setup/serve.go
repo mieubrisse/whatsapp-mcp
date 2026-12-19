@@ -12,8 +12,13 @@ import (
 	"github.com/swade1987/whatsapp-mcp/launchd"
 )
 
-// ServeAgentLabel is the launchd label of the job that runs `serve --http` in the login session.
-const ServeAgentLabel = "com.swade1987.whatsapp-mcp.serve"
+const (
+	// ServeAgentLabel is the launchd label of the job that runs `serve --http` in the login session.
+	ServeAgentLabel = "com.mieubrisse.whatsapp-mcp.serve"
+	// legacyServeAgentLabel is the label earlier builds of this fork used. Installing unloads a job
+	// still loaded under it and removes its plist, so two servers never compete for the port.
+	legacyServeAgentLabel = "com.swade1987.whatsapp-mcp.serve"
+)
 
 // ServeAgent says how to install the HTTP server job.
 type ServeAgent struct {
@@ -74,10 +79,23 @@ func InstallServeAgent(a *ServeAgent) (ServeAgentResult, error) {
 	if err := replaceFile(res.Plist, bytes.NewReader(plist), 0o644); err != nil {
 		return res, fmt.Errorf("write %s: %w", res.Plist, err)
 	}
+	if err := removeLegacyServeAgent(a.Home, a.Launchctl); err != nil {
+		return res, err
+	}
 	if err := load(a.Launchctl, ServeAgentLabel, res.Plist); err != nil {
 		return res, err
 	}
 	return res, nil
+}
+
+// removeLegacyServeAgent unloads the job under its old label, if loaded, and removes its plist.
+func removeLegacyServeAgent(home string, launchctl func(args ...string) error) error {
+	_ = launchctl("bootout", agentTarget(legacyServeAgentLabel)) // fails when the job is not loaded, which is fine
+	p := filepath.Join(home, "Library", "LaunchAgents", legacyServeAgentLabel+".plist")
+	if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("remove the old job file %s: %w", p, err)
+	}
+	return nil
 }
 
 // UninstallServeAgent unloads the job and removes its definition. The installed binary and the
@@ -87,7 +105,7 @@ func UninstallServeAgent(home string, launchctl func(args ...string) error) erro
 	if err := os.Remove(ServePlistPath(home)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	return nil
+	return removeLegacyServeAgent(home, launchctl)
 }
 
 // sameContents reports whether dst exists and holds exactly src's bytes.

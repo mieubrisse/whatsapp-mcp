@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<key>Label</key>
-	<string>com.swade1987.whatsapp-mcp.serve</string>
+	<string>com.mieubrisse.whatsapp-mcp.serve</string>
 	<key>ProgramArguments</key>
 	<array>
 		<string>@BIN@</string>

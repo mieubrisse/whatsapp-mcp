@@ -143,7 +143,7 @@ Drafting
 | `WhatsApp has no window open: ask the user to open a WhatsApp window (Window menu, or its Dock icon), then try again` | Open a WhatsApp window. It can stay behind other windows. |
 | `WhatsApp isn't showing its chat list (it may be locked or on another screen); open or unlock it and ask again` | Unlock WhatsApp if you use Lock App, and go back to the main chat list. |
 | `WhatsApp is the frontmost app and the Mac was used <n> s ago, so the user may be using it; try again in a few minutes` | You were using WhatsApp in the last 3 minutes. Switch to another app, or wait, then ask again. See [the limitations page](limitations.md#not-while-you-are-using-whatsapp). |
-| `the frontmost app cannot be determined (it may be WhatsApp) and the Mac was used <n> s ago, ...` | Same as above: macOS did not say which app is in front, so drafting assumes it may be WhatsApp. Try again in a few minutes. |
+| `the frontmost app cannot be determined (it may be WhatsApp) and the Mac was used <n> s ago, ...` | Same as above: macOS did not say which app is in front, so drafting assumes it may be WhatsApp. Try again in a few minutes. Before this was fixed, macOS 26 always gave this refusal, because `lsappinfo` there prints the bundle id in a form whatsapp-mcp did not recognize; update whatsapp-mcp if you see it whatever app is in front. |
 | `... and the Mac's idle time cannot be read (<reason>), so the user may be using WhatsApp; try again later` | whatsapp-mcp could not read how long the Mac has been idle from `/usr/sbin/ioreg`. Switch away from WhatsApp so the idle check is not needed, then try again. |
 | `another draft has been in progress for over 30s; try again shortly` | Another draft, possibly from another MCP client session, held the draft lock for 30 seconds. Try again. |
 
@@ -186,7 +186,7 @@ Start with `launchctl print gui/$(id -u)/com.swade1987.whatsapp-mcp.backup` and 
 
 ### `cannot read WhatsApp's data: macOS Full Disk Access is missing. ...`
 
-See [The backup fails: Full Disk Access](#the-backup-fails-full-disk-access) above.
+See [The backup fails: Full Disk Access](#the-backup-fails-full-disk-access) above. If the backup runs inside an HTTP server (`--backup-every`), the message names that server's binary instead of the launcher, and the grant goes to it.
 
 ### `whatsapp-mcp-backup: target <path> not found. ...`
 
@@ -293,7 +293,7 @@ Rarer errors, from drafting, reading or the backup, name the step that failed an
 Serving over HTTP
 -----------------
 
-These apply only if you [serve over HTTP from a LaunchAgent](configuration.md#serving-over-http-from-a-launchagent). The server's log is `~/Library/Application Support/whatsapp-mcp/serve.log`, and `launchctl print gui/$(id -u)/com.swade1987.whatsapp-mcp.serve` shows whether the job is running.
+These apply only if you [serve over HTTP from a LaunchAgent](configuration.md#serving-over-http-from-a-launchagent). The server's log is `~/Library/Application Support/whatsapp-mcp/serve.log`, and `launchctl print gui/$(id -u)/com.mieubrisse.whatsapp-mcp.serve` shows whether the job is running.
 
 ### `401 missing or wrong bearer token`
 

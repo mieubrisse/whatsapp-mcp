@@ -79,10 +79,15 @@ func explainOpen(err error) error {
 	if !errors.Is(err, fs.ErrPermission) {
 		return err
 	}
-	exe, xerr := os.Executable()
-	if xerr != nil {
-		exe = "the whatsapp-mcp binary this server runs"
-	}
 	return fmt.Errorf("cannot read WhatsApp's data: macOS Full Disk Access is missing. Grant it to %s in System Settings > "+
-		"Privacy & Security > Full Disk Access; this server will pick it up without a restart: %w", exe, err)
+		"Privacy & Security > Full Disk Access; this server will pick it up without a restart: %w", executablePath(), err)
+}
+
+// executablePath is the binary this process runs, which is what holds its Full Disk Access grant.
+func executablePath() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return "the whatsapp-mcp binary this server runs"
+	}
+	return exe
 }

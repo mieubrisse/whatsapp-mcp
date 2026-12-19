@@ -46,7 +46,23 @@ func TestInstallServeAgentCopiesBinaryAndLoadsJob(t *testing.T) {
 		require.Contains(t, string(plist), want)
 	}
 	target := fmt.Sprintf("gui/%d", os.Getuid())
-	require.Equal(t, [][]string{{bootout, target + "/" + ServeAgentLabel}, {"bootstrap", target, res.Plist}}, f.calls)
+	require.Equal(t, [][]string{
+		{bootout, target + "/" + legacyServeAgentLabel},
+		{bootout, target + "/" + ServeAgentLabel},
+		{"bootstrap", target, res.Plist},
+	}, f.calls)
+}
+
+func TestInstallServeAgentRemovesLegacyLabel(t *testing.T) {
+	f := newBackupFixture(t)
+	legacy := filepath.Join(f.home, "Library", "LaunchAgents", legacyServeAgentLabel+".plist")
+	require.NoError(t, os.MkdirAll(filepath.Dir(legacy), 0o755))
+	require.NoError(t, os.WriteFile(legacy, []byte("<plist/>"), 0o600))
+	_, err := InstallServeAgent(newServeAgent(t, f))
+	require.NoError(t, err)
+	_, err = os.Stat(legacy)
+	require.True(t, os.IsNotExist(err), "the old job file is removed")
+	require.Contains(t, f.calls, []string{bootout, fmt.Sprintf("gui/%d/%s", os.Getuid(), legacyServeAgentLabel)})
 }
 
 func TestInstallServeAgentKeepsIdenticalBinary(t *testing.T) {
@@ -101,7 +117,8 @@ func TestUninstallServeAgent(t *testing.T) {
 	require.True(t, os.IsNotExist(err))
 	_, err = os.Stat(res.Bin)
 	require.NoError(t, err, "the binary holding the grants is kept")
-	require.Len(t, f.calls, 1)
+	require.Len(t, f.calls, 2)
 	require.True(t, strings.HasSuffix(f.calls[0][1], ServeAgentLabel))
+	require.True(t, strings.HasSuffix(f.calls[1][1], legacyServeAgentLabel))
 	require.NoError(t, UninstallServeAgent(f.home, f.launchctl), "uninstalling twice is fine")
 }

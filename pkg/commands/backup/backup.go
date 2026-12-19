@@ -23,6 +23,9 @@ type Config struct {
 	MaxTranscriptions                  int    // 0 disables transcription
 	PhotosDir                          string // "" copies no photos
 	Version                            string
+	// GrantHolder is the program that needs Full Disk Access for this backup, named when it is
+	// missing; "" means the hourly job's launcher in StateDir.
+	GrantHolder string
 }
 
 // LauncherPath is where `make backup-agent` installs the launcher; named in the permission error.
@@ -49,7 +52,7 @@ func Backup(ctx context.Context, cfg *Config) (pkgbackup.Report, error) {
 
 	st, err := store.Open(cfg.ContainerDir)
 	if err != nil {
-		err = openFailure(err, cfg.StateDir)
+		err = openFailure(err, cfg)
 		if rerr := b.RecordFailure(cfg.Version, err); rerr != nil {
 			return pkgbackup.Report{}, errors.Join(err, rerr)
 		}
@@ -78,11 +81,15 @@ func Backup(ctx context.Context, cfg *Config) (pkgbackup.Report, error) {
 	return rep, nil
 }
 
-func openFailure(err error, stateDir string) error {
+func openFailure(err error, cfg *Config) error {
 	if errors.Is(err, fs.ErrPermission) {
-		return fmt.Errorf("cannot read WhatsApp's data: macOS Full Disk Access is missing. Grant it to %s (the hourly job) "+
+		holder := LauncherPath(cfg.StateDir) + " (the hourly job)"
+		if cfg.GrantHolder != "" {
+			holder = cfg.GrantHolder
+		}
+		return fmt.Errorf("cannot read WhatsApp's data: macOS Full Disk Access is missing. Grant it to %s "+
 			"in System Settings > Privacy & Security > Full Disk Access, or run the backup from an app that has it: %w",
-			LauncherPath(stateDir), err)
+			holder, err)
 	}
 	return fmt.Errorf("open WhatsApp's data: %w", err)
 }

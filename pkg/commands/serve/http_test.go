@@ -87,7 +87,7 @@ func TestTokenRefusedWhenSymlinkOrGarbage(t *testing.T) {
 }
 
 // newHTTPServer serves the fixture store over HTTP with testToken, on a real loopback listener.
-func newHTTPServer(t *testing.T) (*httptest.Server, string) {
+func newHTTPServer(t *testing.T) string {
 	t.Helper()
 	st, err := store.Open(storetest.Build(t))
 	require.NoError(t, err)
@@ -97,10 +97,11 @@ func newHTTPServer(t *testing.T) (*httptest.Server, string) {
 		allowedHosts(ts.Listener.Addr()))
 	ts.Start()
 	t.Cleanup(ts.Close)
-	return ts, ts.URL + "/mcp"
+	return ts.URL + "/mcp"
 }
 
-func post(t *testing.T, url string, set func(*http.Request)) *http.Response {
+// post sends an initialize request, changed by set, and returns the status and headers of the response.
+func post(t *testing.T, url string, set func(*http.Request)) (int, http.Header) {
 	t.Helper()
 	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, url, strings.NewReader(initializeBody))
 	require.NoError(t, err)
@@ -112,21 +113,23 @@ func post(t *testing.T, url string, set func(*http.Request)) *http.Response {
 	}
 	resp, err := http.DefaultClient.Do(req)
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = resp.Body.Close() })
-	return resp
+	defer func() { _ = resp.Body.Close() }()
+	return resp.StatusCode, resp.Header
 }
 
 func TestHTTPAdmitsTokenHolder(t *testing.T) {
-	_, url := newHTTPServer(t)
-	require.Equal(t, http.StatusOK, post(t, url, nil).StatusCode)
-	require.Equal(t, http.StatusOK, post(t, url, func(r *http.Request) {
+	url := newHTTPServer(t)
+	code, _ := post(t, url, nil)
+	require.Equal(t, http.StatusOK, code)
+	code, _ = post(t, url, func(r *http.Request) {
 		_, port, _ := net.SplitHostPort(r.URL.Host)
 		r.Host = "localhost:" + port
-	}).StatusCode)
+	})
+	require.Equal(t, http.StatusOK, code)
 }
 
 func TestHTTPRejectsMissingOrWrongToken(t *testing.T) {
-	_, url := newHTTPServer(t)
+	url := newHTTPServer(t)
 	for name, set := range map[string]func(*http.Request){
 		"missing":       func(r *http.Request) { r.Header.Del("Authorization") },
 		"wrong":         func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+strings.Repeat("0", 64)) },
@@ -135,28 +138,30 @@ func TestHTTPRejectsMissingOrWrongToken(t *testing.T) {
 		"basic":         func(r *http.Request) { r.SetBasicAuth("user", testToken) },
 		"lowercase key": func(r *http.Request) { r.Header.Set("Authorization", "bearer "+testToken) },
 	} {
-		resp := post(t, url, set)
-		require.Equal(t, http.StatusUnauthorized, resp.StatusCode, name)
-		require.NotEmpty(t, resp.Header.Get("WWW-Authenticate"), name)
+		code, header := post(t, url, set)
+		require.Equal(t, http.StatusUnauthorized, code, name)
+		require.NotEmpty(t, header.Get("WWW-Authenticate"), name)
 	}
 }
 
 func TestHTTPRejectsBrowserRequests(t *testing.T) {
-	_, url := newHTTPServer(t)
+	url := newHTTPServer(t)
 	for name, set := range map[string]func(*http.Request){
 		"origin":         func(r *http.Request) { r.Header.Set("Origin", "https://evil.example") },
 		"local origin":   func(r *http.Request) { r.Header.Set("Origin", "http://"+r.URL.Host) },
 		"null origin":    func(r *http.Request) { r.Header.Set("Origin", "null") },
 		"sec-fetch-site": func(r *http.Request) { r.Header.Set("Sec-Fetch-Site", "same-origin") },
 	} {
-		require.Equal(t, http.StatusForbidden, post(t, url, set).StatusCode, name)
+		code, _ := post(t, url, set)
+		require.Equal(t, http.StatusForbidden, code, name)
 	}
 }
 
 func TestHTTPRejectsForeignHost(t *testing.T) {
-	_, url := newHTTPServer(t)
+	url := newHTTPServer(t)
 	for _, host := range []string{"evil.example", "evil.example:80", "localhost:1", "127.0.0.1"} {
-		require.Equal(t, http.StatusForbidden, post(t, url, func(r *http.Request) { r.Host = host }).StatusCode, host)
+		code, _ := post(t, url, func(r *http.Request) { r.Host = host })
+		require.Equal(t, http.StatusForbidden, code, host)
 	}
 }
 
@@ -172,14 +177,14 @@ func connectHTTP(t *testing.T, url string) *mcp.ClientSession {
 	t.Helper()
 	tr := &mcp.StreamableClientTransport{Endpoint: url, DisableStandaloneSSE: true,
 		HTTPClient: &http.Client{Transport: bearer{http.DefaultTransport}}}
-	cs, err := mcp.NewClient(&mcp.Implementation{Name: "test"}, nil).Connect(context.Background(), tr, nil)
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: testClient}, nil).Connect(context.Background(), tr, nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = cs.Close() })
 	return cs
 }
 
 func TestHTTPServesTools(t *testing.T) {
-	_, url := newHTTPServer(t)
+	url := newHTTPServer(t)
 	cs := connectHTTP(t, url)
 	res, err := cs.ListTools(context.Background(), nil)
 	require.NoError(t, err)

@@ -220,7 +220,7 @@ By default each MCP client starts its own `whatsapp-mcp serve` over stdio, so th
 whatsapp-mcp http install
 ```
 
-This copies the `whatsapp-mcp` you ran to `~/Library/Application Support/whatsapp-mcp/bin/whatsapp-mcp`, creates the bearer token, writes `~/Library/LaunchAgents/com.swade1987.whatsapp-mcp.serve.plist`, and loads it with `launchctl bootstrap gui/<your uid>`. The job runs `serve --http 127.0.0.1:47613` in your login (Aqua) session, which Accessibility needs, starts at login, and is restarted if it exits. It prints the binary's path and the command to register the server. Options:
+This copies the `whatsapp-mcp` you ran to `~/Library/Application Support/whatsapp-mcp/bin/whatsapp-mcp`, creates the bearer token, writes `~/Library/LaunchAgents/com.mieubrisse.whatsapp-mcp.serve.plist`, and loads it with `launchctl bootstrap gui/<your uid>`. The job runs `serve --http 127.0.0.1:47613` in your login (Aqua) session, which Accessibility needs, starts at login, and is restarted if it exits. It prints the binary's path and the command to register the server. If an earlier build installed the job under its old label, `com.swade1987.whatsapp-mcp.serve`, install unloads that job and removes its plist. Options:
 
 | Option | Default | What it does |
 |---|---|---|
@@ -288,7 +288,7 @@ Outside that directory, whatsapp-mcp changes only these files:
 | File | Written by | What it is |
 |---|---|---|
 | `~/Library/LaunchAgents/com.swade1987.whatsapp-mcp.backup.plist` | setup | The hourly backup job. |
-| `~/Library/LaunchAgents/com.swade1987.whatsapp-mcp.serve.plist` | `http install` | Only if you serve over HTTP: the job that runs the server. |
+| `~/Library/LaunchAgents/com.mieubrisse.whatsapp-mcp.serve.plist` | `http install` | Only if you serve over HTTP: the job that runs the server. |
 | `~/Library/Application Support/Claude/claude_desktop_config.json` and its `.bak` | setup | Claude Desktop's configuration and its backup copy. |
 | `~/.cursor/mcp.json` and its `.bak` | setup | Cursor's configuration and its backup copy. |
 | The photos folder, `~/Pictures/WhatsApp` by default | backup, only while `backup-photos` exists | Copies of your photos, one folder per chat. It is outside the state directory, and deleting the state directory does not delete it. See [the backup guide](backup.md#photos). |
