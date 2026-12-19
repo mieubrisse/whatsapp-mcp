@@ -85,7 +85,9 @@ const (
 // Reasons shown with a draft.
 const (
 	reasonInUse = "the user is using WhatsApp; the draft is placed once they are not"
-	reasonBox   = "a message box holds text that may be the user's or an earlier draft (in this chat, or in the chat " +
+	reasonFront = "placing it would open another chat while WhatsApp is, or just was, the frontmost app; the draft is " +
+		"placed once WhatsApp has been in the background for a few seconds"
+	reasonBox = "a message box holds text that may be the user's or an earlier draft (in this chat, or in the chat " +
 		"open in WhatsApp); the draft is placed once it is sent or cleared"
 	reasonBusy       = "another draft is being placed; this one follows"
 	reasonEarlier    = "waiting for an earlier draft in this chat to be sent or cleared"
@@ -94,6 +96,7 @@ const (
 		"ask the user to check the chat before sending anything. "
 	reasonCleared   = "canceled; the server emptied the message box"
 	reasonNotOurs   = "canceled; the message box no longer held exactly the draft, so it was left alone"
+	reasonCanceled  = "canceled before it was placed"
 	reasonUpdateNot = "the update was not placed; the earlier text was left in the message box, unless opening the chat cleared it: "
 )
 
@@ -120,10 +123,13 @@ const queueBusyTimeout = "5000" // milliseconds
 
 // Status is what an assistant sees of a draft.
 type Status struct {
-	ID         int64
-	ChatID     int64
-	ChatName   string
-	Text       string
+	ID       int64
+	ChatID   int64
+	ChatName string
+	Text     string
+	// PlacedText is the text this server last placed in the message box, ""
+	// if none. It differs from Text while an update is queued.
+	PlacedText string
 	State      State
 	Reason     string
 	QueuedAt   time.Time
@@ -165,6 +171,9 @@ type Queue struct {
 	drafter  func() (*Drafter, error)
 	now      func() time.Time
 	active   activity
+	// lockWait is how long a call waits for another placement; lockWait,
+	// except in tests.
+	lockWait time.Duration
 
 	sampleMu   sync.Mutex
 	lastSample time.Time
@@ -175,6 +184,12 @@ type Queue struct {
 func OpenQueue(stateDir string, env *Env, drafter func() (*Drafter, error)) (*Queue, error) {
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		return nil, fmt.Errorf("create state dir: %w", err)
+	}
+	// MkdirAll leaves an existing directory's mode alone. SQLite creates the
+	// queue's -journal file with the umask's mode, and it holds draft text, so
+	// the directory itself must keep others out.
+	if err := os.Chmod(stateDir, 0o700); err != nil {
+		return nil, fmt.Errorf("make state dir private: %w", err)
 	}
 	path := filepath.Join(stateDir, "drafts.sqlite")
 	// SQLite creates the file with the umask's mode; create it first so it
@@ -202,6 +217,7 @@ func OpenQueue(stateDir string, env *Env, drafter func() (*Drafter, error)) (*Qu
 		env:      *env,
 		drafter:  drafter,
 		now:      time.Now,
+		lockWait: lockWait,
 	}, nil
 }
 
@@ -225,6 +241,8 @@ func waitsInWorker(err error) bool {
 // waitReason is the reason shown for a draft that waits after err.
 func waitReason(err error) string {
 	switch {
+	case errors.Is(err, errNavigationWaits):
+		return reasonFront
 	case errors.Is(err, ErrInUse):
 		return reasonInUse
 	case errors.Is(err, ErrBoxHasText):
@@ -253,7 +271,8 @@ func retryAfter(waited time.Duration) time.Duration {
 // from the time WhatsApp has been in use or the draft has waited, whichever
 // is longer; for a placed draft, from the time since it was placed.
 func (q *Queue) status(e *entry) Status {
-	s := Status{ID: e.id, ChatID: e.chatID, ChatName: e.chatName, Text: e.text, State: e.state, Reason: e.reason,
+	s := Status{ID: e.id, ChatID: e.chatID, ChatName: e.chatName, Text: e.text, PlacedText: e.placedText, State: e.state,
+		Reason:   e.reason,
 		QueuedAt: e.queuedAt, PlacedAt: e.placedAt, ResolvedAt: e.resolvedAt}
 	now := q.now()
 	switch e.state {
@@ -313,8 +332,11 @@ func (q *Queue) remove(id int64, states ...State) error {
 	return nil
 }
 
+// setReason sets the reason shown for a draft that is still queued. A draft
+// that has moved on (placed, failed, canceled) keeps its own reason, which may
+// be a warning to check the chat.
 func (q *Queue) setReason(ctx context.Context, id int64, reason string) error {
-	_, err := q.db.ExecContext(ctx, `UPDATE drafts SET reason = ? WHERE id = ?`, reason, id)
+	_, err := q.db.ExecContext(ctx, `UPDATE drafts SET reason = ? WHERE id = ? AND state = ?`, reason, id, StateQueued)
 	return err
 }
 

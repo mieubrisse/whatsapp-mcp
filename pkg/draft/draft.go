@@ -18,8 +18,10 @@
 //     phone number, otherwise by pressing its row (after the Archived entry,
 //     for an archived chat, then going back to the main chat list; and after
 //     scrolling the list to bring the row on screen, then scrolling it back).
-//     Either way, refuse first if the chat has a saved draft or one that
-//     cannot be read.
+//     Never while WhatsApp is, or may be, frontmost, or was within
+//     saveSettle (mayNavigate): the draft waits instead. Either way, refuse
+//     first if the chat has a saved draft or one that cannot be read, on
+//     either of two reads savedDraftRecheck apart.
 //  6. Wait for the title to match; on timeout, stop without touching the box.
 //  7. Refuse if the message box is not empty, or stops being empty within
 //     the settle window (a saved draft restored a moment after opening).
@@ -73,6 +75,16 @@ type Env struct {
 	// draft is set, so a saved draft WhatsApp restores a moment after the
 	// chat opens is seen rather than overwritten.
 	Settle time.Duration
+	// SaveSettle is how long WhatsApp must have been out of the foreground
+	// before drafting opens another chat; saveSettle when zero.
+	SaveSettle time.Duration
+	// SavedRecheck is the gap between the two reads of a chat's saved draft
+	// before drafting opens it; savedDraftRecheck when zero.
+	SavedRecheck time.Duration
+	// front records when WhatsApp was last seen frontmost. It is shared by
+	// every copy of the Env; nil means it is not known, and no other chat is
+	// ever opened.
+	front *foreground
 }
 
 // chats is the part of *store.Store drafting reads. The last two are used
@@ -136,7 +148,10 @@ func DefaultEnv() Env {
 		IdleThreshold: recentUseWindow,
 		// Unmeasured: how late WhatsApp's restore can land is not known, so
 		// the window is generous; a draft is not latency-sensitive.
-		Settle: 500 * time.Millisecond,
+		Settle:       500 * time.Millisecond,
+		SaveSettle:   saveSettle,
+		SavedRecheck: savedDraftRecheck,
+		front:        newForeground(time.Now),
 	}
 }
 
@@ -315,13 +330,9 @@ func (d *Drafter) notInUse() error { return d.env.notInUse() }
 // notInUse is Drafter.notInUse for an Env alone, so the queue can watch for
 // WhatsApp being in use without a store. The error wraps ErrInUse.
 func (e *Env) notInUse() error {
-	front := e.Frontmost()
-	if front != ax.BundleID && front != "" {
+	which := e.inFront()
+	if which == "" {
 		return nil
-	}
-	which := "WhatsApp is the frontmost app"
-	if front == "" {
-		which = "the frontmost app cannot be determined (it may be WhatsApp)"
 	}
 	idle, err := e.IdleSeconds()
 	if err != nil {
@@ -344,6 +355,10 @@ func (d *Drafter) navigate(ctx context.Context, ui UI, chat *store.Chat, rep *re
 		return false, nil // already open: the live message box is checked below
 	case err != nil && !errors.Is(err, ax.ErrNotFound): // ErrNotFound: no chat is open
 		return false, uiError("read the open chat's title", err)
+	}
+	// Another chat must be opened: never while WhatsApp is, or just was, in front.
+	if err := d.env.mayNavigate(); err != nil {
+		return false, err
 	}
 
 	phone, err := d.chats.PhoneNumber(ctx, chat.ID)
@@ -376,6 +391,10 @@ func (d *Drafter) openByLink(ctx context.Context, ui UI, chat *store.Chat, phone
 			"and opening chat %q by link could erase it. Ask the user to send or clear it, or to open the chat themselves, "+
 			"then try again", chat.Name))
 	}
+	// The saved draft's two reads took a while: check again just before opening.
+	if err := d.mayChangeView(); err != nil {
+		return err
+	}
 	if err := d.env.OpenLink(phone); err != nil {
 		return fmt.Errorf("open chat %q: %w", chat.Name, err)
 	}
@@ -386,8 +405,30 @@ func (d *Drafter) openByLink(ctx context.Context, ui UI, chat *store.Chat, phone
 // cannot be read: it may be the user's own text. why says what opening the chat
 // would do to it. When replacing, it refuses unless the saved draft is exactly
 // the text this server placed: that is the one text it may open the chat over.
+//
+// WhatsApp may write a chat's saved draft some time after the user leaves the
+// chat, so one read that passes is not trusted: the saved draft is read again
+// savedDraftRecheck later, and if it no longer reads the same the draft waits
+// (ErrBoxHasText), whether it is new or a replacement.
 func (d *Drafter) refuseSavedDraft(ctx context.Context, chat *store.Chat, why string, rep *replacement) error {
 	saved, err := d.chats.SavedDraft(ctx, chat.ID)
+	if err := d.checkSavedDraft(chat, saved, err, why, rep); err != nil {
+		return err
+	}
+	if err := sleep(ctx, d.env.savedRecheck()); err != nil {
+		return err
+	}
+	again, err := d.chats.SavedDraft(ctx, chat.ID)
+	if err != nil || again != saved {
+		return mark(ErrBoxHasText, fmt.Errorf("chat %q's saved draft read differently %s later, so the user may still be "+
+			"writing it; it was left as is, and the draft waits until it reads the same twice", chat.Name, d.env.savedRecheck()))
+	}
+	return nil
+}
+
+// checkSavedDraft is one read of refuseSavedDraft: saved and err are what
+// reading the chat's saved draft returned.
+func (d *Drafter) checkSavedDraft(chat *store.Chat, saved string, err error, why string, rep *replacement) error {
 	if rep != nil {
 		if err == nil && saved == rep.old {
 			return nil
@@ -413,30 +454,20 @@ func (d *Drafter) openByRow(ctx context.Context, ui UI, chat *store.Chat, rep *r
 		"WhatsApp restores it into the message box when the chat opens, and a draft placed then could overwrite it", rep); err != nil {
 		return err
 	}
+	// The saved draft's two reads took a while: check again before changing the view.
+	if err := d.mayChangeView(); err != nil {
+		return err
+	}
 	row, err := findRow(ui, chat.Name)
 	if err != nil {
 		return err
 	}
 	if row == "" && chat.Archived {
-		if err := ui.PressArchived(); err != nil {
-			if errors.Is(err, ax.ErrNotFound) {
-				return mark(ErrCannotPlace, fmt.Errorf("chat %q is archived and WhatsApp's Archived entry is not visible; "+
-					"ask the user to open Archived or unarchive the chat, then try again", chat.Name))
-			}
-			return uiError("open the archived chats", err)
-		}
-		// Go back to the main chat list once the row is pressed, or
-		// straight away if it is not found, unless the user has come to
-		// WhatsApp meanwhile (the rule scrolling back follows). Best effort:
-		// the title and message box checks that follow the press cover
-		// anything it changes, and a failure only leaves the Archived list
-		// showing.
-		defer func() {
-			if d.notInUse() == nil {
-				_ = ui.PressArchivedBack()
-			}
-		}()
-		row, err = d.pollRow(ctx, ui, chat.Name)
+		var back func()
+		row, back, err = d.openArchived(ctx, ui, chat)
+		// Back to the main chat list once the row is pressed, or straight
+		// away if it is not found.
+		defer back()
 		if err != nil {
 			return err
 		}
@@ -454,6 +485,10 @@ func (d *Drafter) openByRow(ctx context.Context, ui UI, chat *store.Chat, rep *r
 	if row == "" {
 		return notVisible(chat.Name)
 	}
+	// Scrolling may have taken a while: check again just before the press.
+	if err := d.mayChangeView(); err != nil {
+		return err
+	}
 	if err := ui.PressChatRow(row); err != nil {
 		switch {
 		case errors.Is(err, ax.ErrNotFound):
@@ -464,6 +499,32 @@ func (d *Drafter) openByRow(ctx context.Context, ui UI, chat *store.Chat, rep *r
 		return uiError("open the chat", err)
 	}
 	return nil
+}
+
+// openArchived opens the Archived list and waits for the chat's row in it.
+//
+// It returns the row ("" if not found) and back, which goes back to the main
+// chat list from a list this opened, and does nothing otherwise; back must be
+// called, after the row is pressed. back is skipped if the user has come to
+// WhatsApp meanwhile (the rule scrolling back follows). It is best effort: the
+// title and message box checks that follow the press cover anything it
+// changes, and a failure only leaves the Archived list showing.
+func (d *Drafter) openArchived(ctx context.Context, ui UI, chat *store.Chat) (row string, back func(), err error) {
+	back = func() {}
+	if err := ui.PressArchived(); err != nil {
+		if errors.Is(err, ax.ErrNotFound) {
+			return "", back, mark(ErrCannotPlace, fmt.Errorf("chat %q is archived and WhatsApp's Archived entry is not visible; "+
+				"ask the user to open Archived or unarchive the chat, then try again", chat.Name))
+		}
+		return "", back, uiError("open the archived chats", err)
+	}
+	back = func() {
+		if d.mayChangeView() == nil {
+			_ = ui.PressArchivedBack()
+		}
+	}
+	row, err = d.pollRow(ctx, ui, chat.Name)
+	return row, back, err
 }
 
 // findRow returns the visible row whose name matches, "" if none does, or an
@@ -497,7 +558,7 @@ func matchRow(rows []string, name string) (string, error) {
 // should move the list on by about a row, and reads the rows again. It stops when
 // the row shows, when the list stops moving (its end, or a WhatsApp that
 // ignores the request), after maxScrollSteps, or when the user may be using
-// WhatsApp. It never presses anything.
+// WhatsApp or mayNavigate refuses. It never presses anything.
 //
 // It returns the row ("" if not found) and back, which scrolls the list back
 // to where it was; back must be called, after the row is pressed.
@@ -512,7 +573,7 @@ func (d *Drafter) scrollToRow(ctx context.Context, ui UI, name string) (row stri
 	}
 	anchor := rows[0]
 	for steps := 0; steps < maxScrollSteps; steps++ {
-		if err := d.notInUse(); err != nil {
+		if err := d.mayChangeView(); err != nil {
 			// The user may be in WhatsApp: no more scrolling, back included.
 			return "", func() {}, err
 		}
@@ -545,11 +606,11 @@ func (d *Drafter) scrollToRow(ctx context.Context, ui UI, name string) (row stri
 // scroll the first row on screen fully into view. It is best effort: the draft
 // does not depend on it, so it stops quietly at the first failure, when the
 // list stops moving, after steps more scrolls than it took to get here, or
-// when the user may be using WhatsApp.
+// when the user may be using WhatsApp or mayNavigate refuses.
 func (d *Drafter) scrollBack(ctx context.Context, ui UI, anchor string, steps int) {
 	rows, err := ui.VisibleChatRows()
 	for i := 0; i < 2*steps && err == nil && len(rows) > 0 && rows[0] != anchor; i++ {
-		if d.notInUse() != nil || ui.ScrollRowIntoView(rows[0]) != nil {
+		if d.mayChangeView() != nil || ui.ScrollRowIntoView(rows[0]) != nil {
 			return
 		}
 		rows, err = d.waitForRows(ctx, ui, rows)

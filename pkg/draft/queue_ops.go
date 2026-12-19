@@ -28,7 +28,7 @@ func (q *Queue) Submit(ctx context.Context, chatID int64, text string) (Status, 
 		return Status{}, err
 	}
 	zap.L().Info("draft queued", zap.Int64("draft_id", id), zap.Int64("chat_id", chat.ID))
-	unlock, err := acquire(ctx, q.lockPath, lockWait, q.env.PollEvery, "draft placement")
+	unlock, err := acquire(ctx, q.lockPath, q.lockWait, q.env.PollEvery, "draft placement")
 	switch {
 	case errors.Is(err, ErrBusy):
 		if err := q.setReason(ctx, id, reasonBusy); err != nil {
@@ -78,7 +78,10 @@ func (q *Queue) Update(ctx context.Context, id int64, text string) (Status, erro
 		return Status{}, errors.New("nothing to draft: the text is empty; to withdraw a draft, use cancel_draft")
 	}
 	d, derr := q.drafter() // before the lock: opening the store can wait on a permission prompt
-	unlock, err := acquire(ctx, q.lockPath, lockWait, q.env.PollEvery, "draft placement")
+	unlock, err := acquire(ctx, q.lockPath, q.lockWait, q.env.PollEvery, "draft placement")
+	if errors.Is(err, ErrBusy) {
+		return q.updateUnlocked(ctx, id, text)
+	}
 	if err != nil {
 		return Status{}, err
 	}
@@ -87,19 +90,8 @@ func (q *Queue) Update(ctx context.Context, id int64, text string) (Status, erro
 	if err != nil {
 		return Status{}, err
 	}
-	switch e.state {
-	case StateQueued:
-		// Queued, or a placed draft whose update is queued: only the text
-		// wanted changes, and the draft keeps its place.
-		if _, err := q.db.ExecContext(ctx, `UPDATE drafts SET text = ? WHERE id = ?`, text, id); err != nil {
-			return Status{}, fmt.Errorf("update draft %d: %w", id, err)
-		}
-		zap.L().Info("draft updated", zap.Int64("draft_id", id), zap.String("state", string(e.state)))
-		return q.Status(ctx, id)
-	case StatePlaced:
-	default:
-		return Status{}, fmt.Errorf("draft %d is %s, so it can no longer be changed; create a new draft with draft_message "+
-			"if one is still wanted", id, q.status(e).State)
+	if e.state != StatePlaced {
+		return q.updateNotPlaced(ctx, e, text)
 	}
 	if derr != nil {
 		return Status{}, derr
@@ -127,6 +119,23 @@ func (q *Queue) Update(ctx context.Context, id int64, text string) (Status, erro
 	return q.Status(ctx, id)
 }
 
+// updateNotPlaced is Update, with the lock held, for a draft that is not
+// placed: a queued draft (or a placed draft whose update is queued) has only
+// the text wanted changed, and keeps its place; any other is refused.
+func (q *Queue) updateNotPlaced(ctx context.Context, e *entry, text string) (Status, error) {
+	switch e.state {
+	case statePlacing:
+		return Status{}, interrupted(e.id)
+	case StateQueued:
+		if _, err := q.db.ExecContext(ctx, `UPDATE drafts SET text = ? WHERE id = ?`, text, e.id); err != nil {
+			return Status{}, fmt.Errorf("update draft %d: %w", e.id, err)
+		}
+		zap.L().Info("draft updated", zap.Int64("draft_id", e.id), zap.String("state", string(e.state)))
+		return q.Status(ctx, e.id)
+	}
+	return Status{}, finishedNoChange(e.id, e.state)
+}
+
 // sentAlready resolves e as sent, and reports so, if the user sent its placed
 // text since it was placed.
 func (q *Queue) sentAlready(ctx context.Context, d *Drafter, e *entry) (bool, error) {
@@ -149,7 +158,10 @@ func (q *Queue) sentAlready(ctx context.Context, d *Drafter, e *entry) (bool, er
 // canceled. If the user is using WhatsApp, the box is emptied later.
 func (q *Queue) Cancel(ctx context.Context, id int64) (Status, error) {
 	d, derr := q.drafter() // before the lock: opening the store can wait on a permission prompt
-	unlock, err := acquire(ctx, q.lockPath, lockWait, q.env.PollEvery, "draft placement")
+	unlock, err := acquire(ctx, q.lockPath, q.lockWait, q.env.PollEvery, "draft placement")
+	if errors.Is(err, ErrBusy) {
+		return q.cancelUnlocked(ctx, id)
+	}
 	if err != nil {
 		return Status{}, err
 	}
@@ -158,15 +170,8 @@ func (q *Queue) Cancel(ctx context.Context, id int64) (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
-	switch {
-	case e.state == StateQueued && e.placedText == "":
-		if err := q.resolve(ctx, e, StateCanceled, "canceled before it was placed"); err != nil {
-			return Status{}, err
-		}
-		return q.Status(ctx, id)
-	case e.state == StatePlaced || e.state == StateQueued:
-	default:
-		return Status{}, fmt.Errorf("draft %d is %s; only a queued or placed draft can be canceled", id, q.status(e).State)
+	if e.placedText == "" || (e.state != StatePlaced && e.state != StateQueued) {
+		return q.cancelNotPlaced(ctx, e)
 	}
 	// In the message box, perhaps with an update queued.
 	if derr != nil {
@@ -186,6 +191,96 @@ func (q *Queue) Cancel(ctx context.Context, id int64) (Status, error) {
 		return Status{}, err
 	}
 	return q.Status(ctx, id)
+}
+
+// cancelNotPlaced is Cancel, with the lock held, for a draft whose text is
+// in no message box: a queued draft never placed is canceled; any other is
+// refused.
+func (q *Queue) cancelNotPlaced(ctx context.Context, e *entry) (Status, error) {
+	switch e.state {
+	case statePlacing:
+		return Status{}, interrupted(e.id)
+	case StateQueued:
+		if err := q.resolve(ctx, e, StateCanceled, reasonCanceled); err != nil {
+			return Status{}, err
+		}
+		return q.Status(ctx, e.id)
+	}
+	return Status{}, notCancelable(e.id, e.state)
+}
+
+// interrupted explains a draft found mid-placement while holding the lock that
+// every placement takes: the server placing it stopped, and the queue is
+// about to mark it failed, so it is never set twice.
+func interrupted(id int64) error {
+	return fmt.Errorf("draft %d was being placed when a server stopped, so its text may be in the message box; the queue "+
+		"is recovering it and marks it failed within about %.0f s. Check it with draft_status shortly; it cannot be changed "+
+		"or canceled, and the user should check the chat before sending anything", id, queueTick.Seconds()*2)
+}
+
+// finishedNoChange refuses to change a draft that is finished.
+func finishedNoChange(id int64, s State) error {
+	return fmt.Errorf("draft %d is %s, so it can no longer be changed; create a new draft with draft_message "+
+		"if one is still wanted", id, s)
+}
+
+// notCancelable refuses to cancel a draft that is finished.
+func notCancelable(id int64, s State) error {
+	return fmt.Errorf("draft %d is %s; only a queued or placed draft can be canceled", id, s)
+}
+
+// updateUnlocked is Update when the placement lock stayed busy: it changes
+// the wanted text of a draft that is still queued, which needs no message
+// box, in one conditional write. A placement marks the draft placing before
+// it reads the text to place (attempt), so this can never change text being
+// placed. Any other draft needs the lock: the caller is told to try again.
+func (q *Queue) updateUnlocked(ctx context.Context, id int64, text string) (Status, error) {
+	res, err := q.db.ExecContext(ctx, `UPDATE drafts SET text = ? WHERE id = ? AND state = ?`, text, id, StateQueued)
+	if err != nil {
+		return Status{}, fmt.Errorf("update draft %d: %w", id, err)
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return Status{}, errors.Join(err, q.busyError(ctx, id, "changed"))
+	}
+	zap.L().Info("draft updated", zap.Int64("draft_id", id), zap.String("state", string(StateQueued)), zap.Bool("locked", false))
+	return q.Status(ctx, id)
+}
+
+// cancelUnlocked is Cancel when the placement lock stayed busy: it cancels a
+// draft that is still queued and was never placed, which needs no message
+// box, in one conditional write. Any other draft needs the lock.
+func (q *Queue) cancelUnlocked(ctx context.Context, id int64) (Status, error) {
+	res, err := q.db.ExecContext(ctx, `UPDATE drafts SET state = ?, reason = ?, resolved_at = ?
+		WHERE id = ? AND state = ? AND placed_text = ''`, StateCanceled, reasonCanceled, millis(q.now()), id, StateQueued)
+	if err != nil {
+		return Status{}, fmt.Errorf("cancel draft %d: %w", id, err)
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return Status{}, errors.Join(err, q.busyError(ctx, id, "canceled"))
+	}
+	zap.L().Info("draft resolved", zap.Int64("draft_id", id), zap.String("state", string(StateCanceled)), zap.Bool("locked", false))
+	return q.Status(ctx, id)
+}
+
+// busyError says why draft id was not changed while another placement held
+// the lock: it is finished, or changing it needs the message box.
+func (q *Queue) busyError(ctx context.Context, id int64, what string) error {
+	e, err := q.get(ctx, id)
+	if err != nil {
+		return err
+	}
+	switch e.state {
+	case StateQueued, statePlacing, StatePlaced:
+	default:
+		if what == "canceled" {
+			return notCancelable(id, e.state)
+		}
+		return finishedNoChange(id, e.state)
+	}
+	retry := int(retryAfter(q.lockWait).Seconds())
+	return mark(ErrBusy, fmt.Errorf("draft %d was not %s: it is in, or being put in, the message box, and another draft "+
+		"placement has been in progress for over %s. Nothing changed; try again in %d s (retry_after_s: %d)",
+		id, what, q.lockWait, retry, retry))
 }
 
 // clearBox empties the message box of e, a canceled draft, if it still holds
@@ -224,9 +319,24 @@ func (q *Queue) attempt(ctx context.Context, d *Drafter, e *entry, atCall bool) 
 		werr := mark(ErrBusy, fmt.Errorf("read chat %d's newest message: %w", e.chatID, err))
 		return errors.Join(werr, q.setReason(ctx, e.id, "waiting to read the chat: "+err.Error()))
 	}
-	if _, err := q.db.ExecContext(ctx, `UPDATE drafts SET state = ?, reason = '' WHERE id = ?`, statePlacing, e.id); err != nil {
+	// Only a draft still queued is placed. Update and Cancel may change a
+	// queued draft without the lock (updateUnlocked, cancelUnlocked), so the
+	// text is read only once the draft is marked placing, when nothing else
+	// writes it.
+	res, err := q.db.ExecContext(ctx, `UPDATE drafts SET state = ?, reason = '' WHERE id = ? AND state = ?`,
+		statePlacing, e.id, StateQueued)
+	if err != nil {
 		return fmt.Errorf("mark draft %d as being placed: %w", e.id, err)
 	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return err // canceled meanwhile: nothing to place
+	}
+	cur, err := q.get(ctx, e.id)
+	if err != nil {
+		return errors.Join(err, q.requeue(context.WithoutCancel(ctx), e.id, "the draft could not be read; it is tried again",
+			e.attempts))
+	}
+	e.text, e.placedText, e.state = cur.text, cur.placedText, statePlacing
 	var placeErr error
 	if e.placedText != "" {
 		_, placeErr = d.Replace(ctx, e.chatID, e.placedText, e.text)

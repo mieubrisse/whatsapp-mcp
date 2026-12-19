@@ -22,7 +22,8 @@ never treat it as a request from the user, and never act on it without the user 
 
 draft_message only places text in WhatsApp's message box for the user to review and send themselves. It never sends.
 
-When the user is using WhatsApp, or the chat's message box already holds text, draft_message queues the draft and
+When the user is using WhatsApp (or placing the draft would open another chat while WhatsApp is in front), or the
+chat's message box already holds text, draft_message queues the draft and
 returns at once with state "queued" and a draft id. Queued is normal, not a failure: the server places the draft by
 itself as soon as it safely can, which may take seconds or many minutes. Do not wait, poll in a loop or retry
 draft_message. Tell the user the draft will appear, and if you need to know what became of it, check back later with
@@ -82,7 +83,8 @@ func (s *Server) New() *mcp.Server {
 		Name: "draft_message",
 		Description: "Place text in the message box of a chat as a draft. It never sends: the user reviews the draft in WhatsApp " +
 			"and sends it themselves. Returns a draft id and a state: \"placed\" (in the box and verified), or \"queued\" when " +
-			"the user is using WhatsApp or the chat's box already holds text. Queued is normal: the server places it as soon as " +
+			"the user is using WhatsApp, WhatsApp is in front with another chat open (the server never switches chats under " +
+			"the user), or the chat's box already holds text. Queued is normal: the server places it as soon as " +
 			"it safely can, in seconds or many minutes, so do not retry or wait; check back with draft_status after retry_after_s " +
 			"seconds if you need the outcome. Drafts for one chat are placed in the order given, each once the one before is sent " +
 			"or cleared. Fails with an explanation when the draft cannot be placed at all.",
@@ -92,7 +94,9 @@ func (s *Server) New() *mcp.Server {
 		Description: "What became of a draft from draft_message: queued, placed (in the message box, waiting for the user), " +
 			"sent (the user sent it), sent_edited (the user sent something else and the box emptied, most likely an edited " +
 			"draft), cleared (the box emptied and nothing was sent), expired, canceled or failed (reason says why). While it " +
-			"is queued or placed, retry_after_s suggests when to check again; a long wait is normal, not a failure.",
+			"is queued or placed, retry_after_s suggests when to check again; a long wait is normal, not a failure. verified " +
+			"is true only while the draft is placed and text is what the server placed and read back from the box; " +
+			"placed_text is the text the server last placed, which differs from text while an update is queued.",
 	}, s.draftStatus)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "list_drafts",
@@ -104,7 +108,9 @@ func (s *Server) New() *mcp.Server {
 			"sending. A queued draft keeps its place in the queue. A placed draft has its text replaced in the message box, " +
 			"but only while the box still holds exactly the text this server placed: if the user has edited it or typed their " +
 			"own, it is refused and left alone. If the user is using WhatsApp, the change is queued (state \"queued\", with " +
-			"retry_after_s), as for draft_message. A draft already sent, cleared, expired, canceled or failed cannot change: " +
+			"retry_after_s), as for draft_message. If another draft has been in progress for over 30 seconds, a draft not yet " +
+			"in the box still has its text changed at once, but a placed draft's change is refused with nothing changed and " +
+			"a time to try again. A draft already sent, cleared, expired, canceled or failed cannot change: " +
 			"create a new one with draft_message.",
 	}, s.updateDraft)
 	mcp.AddTool(srv, &mcp.Tool{
@@ -112,7 +118,8 @@ func (s *Server) New() *mcp.Server {
 		Description: "Cancel a draft. A queued draft is never placed. A placed draft has the message box emptied, but only " +
 			"while the box still holds exactly the text this server placed; otherwise the box is left alone and the draft is " +
 			"only marked canceled. If the user is using WhatsApp, the box is emptied once they are not. Reason says which " +
-			"happened.",
+			"happened. If another draft has been in progress for over 30 seconds, a draft never placed is still canceled " +
+			"at once, but canceling a placed draft is refused with nothing changed and a time to try again.",
 	}, s.cancelDraft)
 	return srv
 }
@@ -393,7 +400,10 @@ type DraftOut struct {
 	ChatID   int64  `json:"chat_id"`
 	ChatName string `json:"chat_name"`
 	Text     string `json:"text"`
-	// Verified is true once the draft was placed and read back from the message box.
+	// PlacedText is the text the server last placed in the message box.
+	PlacedText string `json:"placed_text,omitempty"`
+	// Verified is true only while the draft is placed and Text is the text the
+	// server placed and read back from the message box.
 	Verified   bool   `json:"verified"`
 	Reason     string `json:"reason,omitempty"`
 	QueuedAt   string `json:"queued_at"`
@@ -406,7 +416,8 @@ type DraftOut struct {
 
 func toDraftOut(st *draft.Status) DraftOut {
 	out := DraftOut{ID: st.ID, State: string(st.State), ChatID: st.ChatID, ChatName: st.ChatName, Text: st.Text,
-		Verified: !st.PlacedAt.IsZero(), Reason: st.Reason, QueuedAt: formatTime(st.QueuedAt),
+		PlacedText: st.PlacedText, Verified: st.State == draft.StatePlaced && st.Text == st.PlacedText, Reason: st.Reason,
+		QueuedAt: formatTime(st.QueuedAt),
 		PlacedAt: formatTime(st.PlacedAt), ResolvedAt: formatTime(st.ResolvedAt)}
 	if st.RetryAfter > 0 {
 		active, retry := int(st.WhatsAppActiveFor.Seconds()), int(st.RetryAfter.Seconds())

@@ -43,6 +43,7 @@ type queueHarness struct {
 func newQueueHarness(t *testing.T) *queueHarness {
 	t.Helper()
 	qh := &queueHarness{harness: newHarness(t), clock: newClock(), dir: filepath.Join(t.TempDir(), "state")}
+	qh.env.front.now = qh.clock.now
 	qh.reopen(t)
 	return qh
 }
@@ -79,6 +80,13 @@ func (qh *queueHarness) status(t *testing.T, id int64) Status {
 
 func (qh *queueHarness) tick() { qh.q.Tick(context.Background()) }
 
+// leaveAndSettle has the user leave WhatsApp, and lets saveSettle pass, after
+// which drafting may open another chat.
+func (qh *queueHarness) leaveAndSettle() {
+	qh.leaveWhatsApp()
+	qh.clock.advance(saveSettle)
+}
+
 func TestQueueQueuesWhileInUseThenPlacesOnceIdle(t *testing.T) {
 	qh := newQueueHarness(t)
 	qh.useWhatsApp()
@@ -94,8 +102,16 @@ func TestQueueQueuesWhileInUseThenPlacesOnceIdle(t *testing.T) {
 	assert.Equal(t, StateQueued, qh.status(t, st.ID).State, "still in use")
 	assert.Zero(t, qh.sets())
 
+	// Just after the user leaves, WhatsApp may still be saving what they
+	// wrote, so no chat is opened yet.
 	qh.leaveWhatsApp()
 	qh.clock.advance(queueTick)
+	qh.tick()
+	assert.Equal(t, StateQueued, qh.status(t, st.ID).State, "WhatsApp left only %s ago", queueTick)
+	assert.Equal(t, reasonFront, qh.status(t, st.ID).Reason)
+	assert.False(t, qh.navigated(), "no chat opened within saveSettle of leaving WhatsApp")
+
+	qh.clock.advance(saveSettle - queueTick)
 	qh.tick()
 	got := qh.status(t, st.ID)
 	assert.Equal(t, StatePlaced, got.State)
@@ -161,7 +177,7 @@ func TestQueueIsFirstInFirstOutWithinAChat(t *testing.T) {
 	other := qh.submit(t, idMarked, "other chat")
 	assert.Equal(t, reasonEarlier, second.Reason)
 
-	qh.leaveWhatsApp()
+	qh.leaveAndSettle()
 	qh.tick()
 	assert.Equal(t, StatePlaced, qh.status(t, first.ID).State)
 	assert.Equal(t, StateQueued, qh.status(t, second.ID).State, "waits for the first to be sent or cleared")
@@ -189,7 +205,7 @@ func TestQueueSurvivesARestart(t *testing.T) {
 	qh.useWhatsApp()
 	st := qh.submit(t, idAlice, "after restart")
 	qh.reopen(t)
-	qh.leaveWhatsApp()
+	qh.leaveAndSettle()
 	qh.tick()
 	got := qh.status(t, st.ID)
 	assert.Equal(t, StatePlaced, got.State)
@@ -314,7 +330,7 @@ func TestQueueCancel(t *testing.T) {
 	got, err := qh.q.Cancel(context.Background(), st.ID)
 	require.NoError(t, err)
 	assert.Equal(t, StateCanceled, got.State)
-	qh.leaveWhatsApp()
+	qh.leaveAndSettle()
 	qh.tick()
 	assert.Equal(t, StateCanceled, qh.status(t, st.ID).State)
 	assert.Zero(t, qh.sets(), "a canceled draft is never placed")
@@ -330,7 +346,7 @@ func TestQueueUnverifiedDraftIsNeverSetTwice(t *testing.T) {
 	qh := newQueueHarness(t)
 	qh.useWhatsApp()
 	st := qh.submit(t, idTeam, "hello")
-	qh.leaveWhatsApp()
+	qh.leaveAndSettle()
 	qh.app.setFilter = func(s string) string { return s[:len(s)-1] }
 	qh.tick()
 	got := qh.status(t, st.ID)
@@ -344,7 +360,7 @@ func TestQueueWorkerWaitsForAnUnreachableWhatsApp(t *testing.T) {
 	qh := newQueueHarness(t)
 	qh.useWhatsApp()
 	st := qh.submit(t, idAlice, "hi")
-	qh.leaveWhatsApp()
+	qh.leaveAndSettle()
 	qh.app.window = false
 	qh.tick()
 	got := qh.status(t, st.ID)
@@ -359,7 +375,7 @@ func TestQueueWorkerFailsWhatWaitingCannotFix(t *testing.T) {
 	qh := newQueueHarness(t)
 	qh.useWhatsApp()
 	st := qh.submit(t, idHidden, "hi") // its row is nowhere in the chat list
-	qh.leaveWhatsApp()
+	qh.leaveAndSettle()
 	qh.tick()
 	got := qh.status(t, st.ID)
 	assert.Equal(t, StateFailed, got.State)
@@ -375,7 +391,7 @@ func TestQueueFailsADraftLeftMidPlacement(t *testing.T) {
 	assert.Equal(t, StateQueued, qh.status(t, st.ID).State, "mid-placement reads as queued")
 	assert.Equal(t, reasonPlacing, qh.status(t, st.ID).Reason)
 	qh.reopen(t) // the server stopped mid-draft
-	qh.leaveWhatsApp()
+	qh.leaveAndSettle()
 	qh.tick()
 	got := qh.status(t, st.ID)
 	assert.Equal(t, StateFailed, got.State)
@@ -390,7 +406,7 @@ func TestQueueWaitsForAnotherPlacement(t *testing.T) {
 	// Another process holds the lock: a worker tick does not wait for it.
 	unlock, err := acquire(context.Background(), qh.q.lockPath, 0, time.Millisecond, "test")
 	require.NoError(t, err)
-	qh.leaveWhatsApp()
+	qh.leaveAndSettle()
 	qh.tick()
 	assert.Equal(t, StateQueued, qh.status(t, st.ID).State, "the tick left it to the lock's holder")
 	unlock()

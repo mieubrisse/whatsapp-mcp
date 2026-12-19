@@ -350,6 +350,9 @@ type fakeChats struct {
 	drafts map[int64]string
 	dErrs  map[int64]error
 	msgs   []fakeMsg // every chat's messages, in ID order
+	// afterSaved runs after each SavedDraft read, to model WhatsApp writing a
+	// saved draft late.
+	afterSaved func(f *fakeChats, id int64)
 }
 
 // fakeMsg is one message in fakeChats.
@@ -410,7 +413,11 @@ func (f *fakeChats) PhoneNumber(_ context.Context, id int64) (string, error) {
 }
 
 func (f *fakeChats) SavedDraft(_ context.Context, id int64) (string, error) {
-	return f.drafts[id], f.dErrs[id]
+	saved, err := f.drafts[id], f.dErrs[id]
+	if f.afterSaved != nil {
+		f.afterSaved(f, id)
+	}
+	return saved, err
 }
 
 type harness struct {
@@ -474,6 +481,11 @@ func newHarness(t *testing.T) *harness {
 		Timeout:       200 * time.Millisecond,
 		IdleThreshold: 3 * time.Minute,
 		Settle:        50 * time.Millisecond,
+		SaveSettle:    saveSettle,
+		SavedRecheck:  time.Millisecond,
+		// Never seen in front, so other chats can be opened; the queue
+		// harness runs this record on its own clock.
+		front: &foreground{now: time.Now},
 	}
 	h.d = &Drafter{chats: h.chats, env: *h.env}
 	return h
@@ -556,13 +568,28 @@ func TestRefusesWhenIdleUnreadableAndFrontmost(t *testing.T) {
 	assert.False(t, h.navigated())
 }
 
-func TestProceedsWhenFrontmostButIdle(t *testing.T) {
-	h := newHarness(t)
-	h.front = ax.BundleID
-	h.idle = 600
-	out, err := h.draft(idAlice, "x")
-	require.NoError(t, err)
-	assert.True(t, out.Verified)
+// TestFrontmostButIdlePlacesOnlyInTheOpenChat: with WhatsApp in front and the Mac idle past the
+// idle window, a draft for the chat already open is placed, and one for any other chat waits:
+// no chat is ever switched under a user who may be reading or watching something in WhatsApp.
+func TestFrontmostButIdlePlacesOnlyInTheOpenChat(t *testing.T) {
+	for _, front := range []string{ax.BundleID, ""} { // "": cannot be determined, may be WhatsApp
+		h := newHarness(t)
+		h.front, h.idle = front, 600
+		h.app.title = nameAlice
+		out, err := h.draft(idAlice, "x")
+		require.NoError(t, err, "front %q", front)
+		assert.True(t, out.Verified)
+		assert.False(t, h.navigated())
+
+		h = newHarness(t)
+		h.front, h.idle = front, 600
+		_, err = h.draft(idAlice, "x")
+		require.ErrorIs(t, err, ErrInUse, "front %q", front)
+		require.ErrorIs(t, err, errNavigationWaits)
+		assert.Contains(t, err.Error(), "would open another chat")
+		assert.False(t, h.navigated(), "front %q: navigated while WhatsApp is in front", front)
+		assert.False(t, h.app.called(opSet))
+	}
 }
 
 func TestUnknownFrontmostTreatedAsWhatsApp(t *testing.T) {
@@ -573,13 +600,6 @@ func TestUnknownFrontmostTreatedAsWhatsApp(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "try again")
 	assert.False(t, h.navigated())
-
-	h = newHarness(t)
-	h.front = ""
-	h.idle = 600
-	out, err := h.draft(idAlice, "x")
-	require.NoError(t, err)
-	assert.True(t, out.Verified)
 }
 
 func TestRefusesWhenSavedDraftExists(t *testing.T) {

@@ -46,7 +46,7 @@ Drafting refuses when WhatsApp has no window, because opening a chat would bring
 
 ### Not while you are using WhatsApp
 
-When WhatsApp is the frontmost app and you have used the keyboard or mouse in the last 20 seconds, drafting does not switch chats under you: the draft is queued and placed once you stop, which can take seconds or many minutes. It works at once while you use other apps. See [Queued drafts](safety.md#queued-drafts).
+While WhatsApp is the frontmost app, drafting never switches chats under you, however long you have been idle: a draft for another chat is queued and placed once WhatsApp is in the background, and for 10 seconds after, while WhatsApp may still be saving what you left in a chat. A draft for the chat already open is placed once you have not used the Mac for 20 seconds. Either wait can take seconds or many minutes. It works at once while you use other apps. See [Queued drafts](safety.md#queued-drafts).
 
 ### Changing a placed draft needs its exact text
 

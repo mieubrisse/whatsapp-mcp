@@ -59,7 +59,7 @@ func TestQueueCancelPlacedWhileInUseEmptiesTheBoxLater(t *testing.T) {
 	next := qh.submit(t, idAlice, "next")
 	assert.Equal(t, reasonEarlier, next.Reason)
 
-	qh.leaveWhatsApp()
+	qh.leaveAndSettle()
 	qh.tick()
 	assert.Equal(t, reasonCleared, qh.status(t, id).Reason)
 	assert.Equal(t, StatePlaced, qh.status(t, next.ID).State, "placed once the box was emptied")
@@ -87,7 +87,7 @@ func TestQueueUpdateQueuedKeepsItsPlace(t *testing.T) {
 	assert.Equal(t, "first, revised", got.Text)
 	assert.Equal(t, first.QueuedAt, got.QueuedAt)
 
-	qh.leaveWhatsApp()
+	qh.leaveAndSettle()
 	qh.tick()
 	assert.Equal(t, StatePlaced, qh.status(t, first.ID).State, "still placed first")
 	assert.Equal(t, StateQueued, qh.status(t, second.ID).State)
@@ -137,7 +137,7 @@ func TestQueueUpdatePlacedWhileInUseIsQueued(t *testing.T) {
 	assert.Equal(t, minRetryAfter, got.RetryAfter)
 	assert.Equal(t, "v1", qh.app.composers[nameAlice])
 
-	qh.leaveWhatsApp()
+	qh.leaveAndSettle()
 	qh.tick()
 	assert.Equal(t, StatePlaced, qh.status(t, id).State)
 	assert.Equal(t, "v2", qh.app.composers[nameAlice])
@@ -170,7 +170,7 @@ func TestQueueUpdateQueuedReplacementGivesUpOnTheUsersText(t *testing.T) {
 	_, err := qh.q.Update(context.Background(), id, "v2")
 	require.NoError(t, err)
 	qh.app.composers[nameAlice] = "v1, edited by the user"
-	qh.leaveWhatsApp()
+	qh.leaveAndSettle()
 	qh.tick()
 	got := qh.status(t, id)
 	assert.Equal(t, StatePlaced, got.State)
@@ -195,7 +195,7 @@ func TestQueueRetriesAFailureThatMayPass(t *testing.T) {
 	qh := newQueueHarness(t)
 	qh.useWhatsApp()
 	st := qh.submit(t, idAlice, "hi")
-	qh.leaveWhatsApp()
+	qh.leaveAndSettle()
 	qh.app.linkTitle["447700900001"] = nameElse // WhatsApp does not open the chat this time
 	qh.tick()
 	got := qh.status(t, st.ID)
@@ -211,7 +211,7 @@ func TestQueueGivesUpAfterMaxAttempts(t *testing.T) {
 	qh := newQueueHarness(t)
 	qh.useWhatsApp()
 	st := qh.submit(t, idAlice, "hi")
-	qh.leaveWhatsApp()
+	qh.leaveAndSettle()
 	qh.app.linkTitle["447700900001"] = nameElse
 	for range maxPlaceAttempts {
 		qh.app.title = nameSomebody
@@ -266,7 +266,7 @@ func TestReplaceRequiresExactlyTheServersText(t *testing.T) {
 				h.chats.drafts[idTeam] = tc.saved
 				h.app.restore[nameTeam] = tc.saved // WhatsApp restores it on opening the chat
 			}
-			_, err := h.replace(idTeam, "old", "new")
+			_, err := h.replace(idTeam, "new")
 			if tc.wantErr != nil {
 				require.ErrorIs(t, err, tc.wantErr)
 				assert.False(t, h.app.called(opSet))
@@ -283,17 +283,17 @@ func TestReplaceKeepsEveryOtherCheck(t *testing.T) {
 	h.app.title = nameTeam
 	h.app.composers[nameTeam] = "old"
 	h.useWhatsApp()
-	_, err := h.replace(idTeam, "old", "new")
+	_, err := h.replace(idTeam, "new")
 	require.ErrorIs(t, err, ErrInUse)
 	h.leaveWhatsApp()
-	_, err = h.replace(idTwinA, "old", "new")
+	_, err = h.replace(idTwinA, "new")
 	require.ErrorIs(t, err, ErrCannotPlace)
 	assert.Equal(t, "old", h.app.composers[nameTeam])
 	assert.False(t, h.app.called(opSet))
 }
 
-// replace runs one Replace with the harness's current environment.
-func (h *harness) replace(id int64, old, text string) (Outcome, error) {
+// replace runs one Replace of oldText with the harness's current environment.
+func (h *harness) replace(id int64, text string) (Outcome, error) {
 	h.d.env = *h.env
-	return h.d.Replace(context.Background(), id, old, text)
+	return h.d.Replace(context.Background(), id, oldText, text)
 }

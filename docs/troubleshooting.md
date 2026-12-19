@@ -132,6 +132,7 @@ When the only problem is one that waiting fixes, you see no error: the draft is 
 | What you see | What to do |
 |---|---|
 | state `queued`, reason `the user is using WhatsApp; ...` | Nothing: it is placed once WhatsApp is not frontmost, or you have not touched the Mac for 20 seconds. |
+| state `queued`, reason `placing it would open another chat while WhatsApp is, or just was, the frontmost app; ...` | Nothing: it is placed once WhatsApp has been in the background for 10 seconds. whatsapp-mcp never switches chats while WhatsApp is in front. |
 | state `queued`, reason `a message box holds text ...` | Send or clear the text in that chat's message box, or in the chat open in WhatsApp. It may be an earlier draft. |
 | state `queued`, reason `waiting for an earlier draft in this chat to be sent or cleared` | Send or clear the earlier draft in that chat. |
 | state `queued`, reason `waiting for WhatsApp: ...` | The rest of the reason is one of the WhatsApp messages below. Fix that, and the draft is placed. |
@@ -166,6 +167,8 @@ When the only problem is one that waiting fixes, you see no error: the draft is 
 | `the frontmost app cannot be determined (it may be WhatsApp) and the Mac was used <n> s ago, ...` | *Queued.* Same as above: macOS did not say which app is in front, so drafting assumes it may be WhatsApp. Before this was fixed, macOS 26 always gave this refusal, because `lsappinfo` there prints the bundle id in a form whatsapp-mcp did not recognize; update whatsapp-mcp if you see it whatever app is in front. |
 | `... and the Mac's idle time cannot be read (<reason>), so the user may be using WhatsApp; try again later` | *Queued.* whatsapp-mcp could not read how long the Mac has been idle from `/usr/sbin/ioreg`. Switch away from WhatsApp so the idle check is not needed, then try again. |
 | `another draft has been in progress for over 30s; try again shortly` | *Queued.* Another draft, possibly from another MCP client session or the queue, held the draft lock for 30 seconds. |
+| `draft <n> was not changed: it is in, or being put in, the message box, and another draft placement has been in progress for over 30s. ...` (or `was not canceled`) | From `update_draft` or `cancel_draft`. Nothing changed; call it again after `retry_after_s`. |
+| `draft <n> was being placed when a server stopped, ...` | From `update_draft` or `cancel_draft`. A server stopped mid-placement; within a few seconds the draft is marked `failed`. Check the chat before sending anything. |
 
 ### The chat you are drafting into
 
@@ -174,6 +177,7 @@ When the only problem is one that waiting fixes, you see no error: the draft is 
 | `chat "<name>" has an unsent draft; opening it by link would erase it. ...` | *Queued.* The chat already has a saved draft, which may be yours. Send or clear it in WhatsApp, or open the chat yourself, then ask again. |
 | `chat "<name>" has an unsent draft; WhatsApp restores it into the message box when the chat opens, and a draft placed then could overwrite it. ...` | Same as above, for a chat opened from the chat list. |
 | `chat "<name>" has an unsent draft (saved draft exists but its text is unreadable); ...` | WhatsApp has a saved draft for the chat that whatsapp-mcp cannot read, so it treats it as yours. Open the chat in WhatsApp and send or clear it. |
+| `chat "<name>"'s saved draft read differently 2s later, so the user may still be writing it; ...` | *Queued.* WhatsApp changed the chat's saved draft between two reads. It is tried again; if it settles with your text in it, send or clear it. |
 | `the message box of the chat open in WhatsApp has text, which may be the user's, and opening chat "<name>" by link could erase it. ...` | *Queued.* The chat currently open in WhatsApp has text in its box. Send or clear it first. |
 | `chat "<name>" is not visible in WhatsApp's chat list; open or pin it and ask again` | Groups, and chats WhatsApp has no phone number for, can only be opened from rows on screen. Drafting scrolls the chat list to look for the row, but gives up at the end of the list or after 1,500 scrolls (about 3,000 rows). Open or pin the chat, then ask again. See [the limitations page](limitations.md#chats-far-down-the-chat-list). |
 | `more than one visible chat in WhatsApp's list is named "<name>"; refusing rather than guessing. Ask the user to draft it themselves` | Two rows on screen have the same name. Draft it yourself, or rename one. |

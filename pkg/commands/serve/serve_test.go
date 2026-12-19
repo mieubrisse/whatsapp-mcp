@@ -54,10 +54,10 @@ func (f *fakeDrafts) Submit(_ context.Context, id int64, text string) (draft.Sta
 		return draft.Status{}, f.err
 	}
 	now := time.Now()
-	f.last = draft.Status{ID: int64(f.calls), ChatID: id, ChatName: nameAlice, Text: text, State: draft.StatePlaced,
+	f.last = draft.Status{ID: int64(f.calls), ChatID: id, ChatName: nameAlice, Text: text, PlacedText: text, State: draft.StatePlaced,
 		QueuedAt: now, PlacedAt: now, WhatsAppActiveFor: 0, RetryAfter: time.Minute}
 	if f.queue {
-		f.last.State, f.last.PlacedAt, f.last.Reason = draft.StateQueued, time.Time{}, "the user is using WhatsApp"
+		f.last.State, f.last.PlacedAt, f.last.PlacedText, f.last.Reason = draft.StateQueued, time.Time{}, "", "the user is using WhatsApp"
 		f.last.WhatsAppActiveFor, f.last.RetryAfter = 95*time.Second, 95*time.Second
 	}
 	return f.last, nil
@@ -242,6 +242,30 @@ func TestDraftMessageSuccess(t *testing.T) {
 	require.False(t, res.IsError, text(res))
 	assert.Contains(t, text(res), `"verified":true`)
 	assert.Equal(t, 1, d.calls)
+}
+
+// TestVerifiedMeansTheCurrentTextIsInTheBox: verified is true only for a placed draft whose text
+// is the text the server placed; a queued, failed or expired update, or a finished draft, is not.
+func TestVerifiedMeansTheCurrentTextIsInTheBox(t *testing.T) {
+	const v1, v2 = "v1", "v2"
+	now := time.Now()
+	cases := map[string]struct {
+		st   draft.Status
+		want bool
+	}{
+		"placed":               {draft.Status{State: draft.StatePlaced, Text: v1, PlacedText: v1, PlacedAt: now}, true},
+		"update queued":        {draft.Status{State: draft.StateQueued, Text: v2, PlacedText: v1, PlacedAt: now}, false},
+		"placed, text differs": {draft.Status{State: draft.StatePlaced, Text: v2, PlacedText: v1, PlacedAt: now}, false},
+		"update failed":        {draft.Status{State: draft.StateFailed, Text: v2, PlacedText: v1, PlacedAt: now}, false},
+		"update expired":       {draft.Status{State: draft.StateExpired, Text: v2, PlacedText: v1, PlacedAt: now}, false},
+		"sent":                 {draft.Status{State: draft.StateSent, Text: v1, PlacedText: v1, PlacedAt: now}, false},
+		"never placed":         {draft.Status{State: draft.StateQueued, Text: v1}, false},
+	}
+	for name, tc := range cases {
+		out := toDraftOut(&tc.st)
+		assert.Equal(t, tc.want, out.Verified, name)
+		assert.Equal(t, tc.st.PlacedText, out.PlacedText, name)
+	}
 }
 
 func TestDraftMessageQueued(t *testing.T) {

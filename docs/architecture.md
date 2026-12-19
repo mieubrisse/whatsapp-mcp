@@ -112,15 +112,21 @@ sequenceDiagram
     D->>W: Read the open chat's title
     alt The chat is already open
         Note over D: No navigation (the live message box is checked below)
-    else The chat has a phone number
-        D->>DB: Does the chat have a saved, unsent draft?
-        Note over D: Refuse if it has one, or one that cannot be read (the link would erase it)
+    else Another chat must be opened
+        D->>M: Which app is frontmost? (lsappinfo)
+        Note over D: Refuse (queue) if WhatsApp is, or may be, frontmost, however idle the Mac is, or was within the last 10 seconds (mayNavigate)
+    end
+    alt The chat has a phone number, and is not open
+        D->>DB: Does the chat have a saved, unsent draft? (read twice, 2 seconds apart)
+        Note over D: Refuse if it has one, or one that cannot be read (the link would erase it); queue if the two reads differ
         D->>W: Read the open chat's message box
         Note over D: Refuse if it holds text (the link could erase it)
+        Note over D: Repeat the frontmost, idle and mayNavigate checks
         D->>M: open -g whatsapp://send?phone=DIGITS (opens the chat in the background)
-    else No phone number (groups and some contacts)
-        D->>DB: Does the chat have a saved, unsent draft?
-        Note over D: Refuse if it has one, or one that cannot be read
+    else No phone number (groups and some contacts), and not open
+        D->>DB: Does the chat have a saved, unsent draft? (read twice, 2 seconds apart)
+        Note over D: Refuse if it has one, or one that cannot be read; queue if the two reads differ
+        Note over D: Repeat the frontmost, idle and mayNavigate checks
         D->>W: Read the visible chat-list rows
         Note over D: Refuse if two visible rows have the chat's name
         opt Row not visible and the chat is archived
@@ -129,17 +135,18 @@ sequenceDiagram
         end
         opt Row still not visible
             loop Up to 1,500 times, until the row shows or the list stops moving
-                Note over D: Stop if WhatsApp is frontmost and the Mac was used in the last 20 seconds
+                Note over D: Stop if WhatsApp is frontmost, or was in the last 10 seconds
                 D->>W: Scroll the last visible row fully into view (AXScrollToVisible), read the rows again
             end
         end
         Note over D: Refuse if the row is still not visible
+        Note over D: Repeat the frontmost, idle and mayNavigate checks
         D->>W: Press the chat's row
         opt The list was scrolled
             D->>W: Scroll it back until the row first on screen before is first again
         end
         opt The Archived list was opened above
-            D->>W: Press the Archived list's Back button (best effort, also when the row was not found; skipped if the user is in WhatsApp)
+            D->>W: Press the Archived list's Back button (best effort, also when the row was not found; skipped if WhatsApp is in front)
         end
     end
     loop Up to 5 seconds
@@ -160,13 +167,13 @@ sequenceDiagram
     D->>W: Re-read the title
     Note over D: Fail, and warn the draft may be in the wrong chat, if WhatsApp switched chats
     D->>L: Release the lock
-    D-->>C: id, state: placed, chat_id, chat_name, text, verified: true
+    D-->>C: id, state: placed, chat_id, chat_name, text, placed_text, verified: true
 ```
 
 A few things the diagram compresses:
 
 - **The lock is a file lock** (`flock`) on `draft.lock` in the state directory, so it serialises drafts across every `serve` process on your Mac, not only within one. Each MCP client session usually starts its own server process, and two drafts at once would race the single WhatsApp window.
-- **The frontmost app is read from LaunchServices** (`/usr/bin/lsappinfo`) in a fresh process each time. If it cannot be determined, the code treats it as possibly WhatsApp. Idle time is `HIDIdleTime` from `/usr/sbin/ioreg`, which counts keyboard and mouse input to the whole Mac.
+- **The frontmost app is read from LaunchServices** (`/usr/bin/lsappinfo`) in a fresh process each time. If it cannot be determined, the code treats it as possibly WhatsApp. Each read that finds WhatsApp (or cannot tell) is recorded, in memory shared by the server's tool calls and its queue worker, as the last time WhatsApp was seen in front; `mayNavigate` (`pkg/draft/foreground.go`) opens no other chat within 10 seconds of it. A server counts WhatsApp as seen in front when it starts. Idle time is `HIDIdleTime` from `/usr/sbin/ioreg`, which counts keyboard and mouse input to the whole Mac.
 - **Names are compared exactly**, after stripping the invisible left-to-right and right-to-left marks WhatsApp puts in some labels and the surrounding spaces.
 - **The link is `open -g`**, which opens the chat without bringing WhatsApp forward. It only works for one-to-one chats with a known phone number. Everything else is opened by pressing its row in the chat list, which only exposes the rows currently on screen, so drafting scrolls the list to bring a row into view. See [the limitations page](limitations.md#chats-far-down-the-chat-list).
 
@@ -181,7 +188,9 @@ A worker in each `serve` process looks at the queue every 5 seconds. One process
 2. Expires drafts queued for over 24 hours, and stops watching drafts placed over 72 hours ago with no outcome (`expired`; such a draft may still be in the box).
 3. Decides the outcome of each placed draft (below).
 4. Empties the message box of each canceled draft that is still to be emptied, if you are not using WhatsApp.
-5. Places what it can, oldest first, through `Draft` (or `Replace`, for an update to a placed draft) in `pkg/draft/draft.go`: only the oldest queued draft of each chat, and only in a chat with no draft placed or box still to be emptied. It stops at the first one that finds you using WhatsApp. A refusal that waiting fixes leaves the draft queued; so does WhatsApp not running, having no window, being locked, or Accessibility not being granted. A refusal waiting cannot fix (`ErrCannotPlace`), or a draft that was set but did not verify, marks it `failed` with the error as its reason. Any other refusal, made before anything was set, is tried again on later passes, three tries in all, then marks it `failed`. An update that fails leaves the earlier text in the box, and the draft `placed` with its earlier text.
+5. Places what it can, oldest first, through `Draft` (or `Replace`, for an update to a placed draft) in `pkg/draft/draft.go`: only the oldest queued draft of each chat, and only in a chat with no draft placed or box still to be emptied. It stops at the first one that finds you using WhatsApp; one that waits only because it would open another chat while WhatsApp is in front, or just was, is passed over, so a draft for the chat already open is still placed. A placement marks the draft `placing` before it reads the text to place. A refusal that waiting fixes leaves the draft queued; so does WhatsApp not running, having no window, being locked, or Accessibility not being granted. A refusal waiting cannot fix (`ErrCannotPlace`), or a draft that was set but did not verify, marks it `failed` with the error as its reason. Any other refusal, made before anything was set, is tried again on later passes, three tries in all, then marks it `failed`. An update that fails leaves the earlier text in the box, and the draft `placed` with its earlier text.
+
+`update_draft` and `cancel_draft` wait up to 30 seconds for `draft-queue.lock`. If it is still held, a draft that is only queued (not in any message box) is changed or canceled anyway, by one database write that applies only while the draft is still `queued`; anything else is refused with nothing changed and a time to try again.
 
 The worker stops with the server: on shutdown it finishes or abandons the draft in hand (a draft stopped before its text was set goes back to the queue), and the server waits up to 10 seconds for it before closing the queue.
 

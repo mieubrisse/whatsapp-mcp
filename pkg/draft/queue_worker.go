@@ -198,7 +198,8 @@ func (q *Queue) clearCanceled(ctx context.Context, d *Drafter) error {
 }
 
 // placeQueued tries the oldest queued draft of each chat that has no draft
-// placed, oldest first, until one finds WhatsApp in use.
+// placed, oldest first, until one finds WhatsApp in use. A draft that waits
+// only because it would open another chat (mayNavigate) is passed over.
 func (q *Queue) placeQueued(ctx context.Context, d *Drafter) error {
 	held, err := q.list(ctx, `state IN (?, ?) OR clear_pending = 1`, StatePlaced, statePlacing)
 	if err != nil {
@@ -225,7 +226,9 @@ func (q *Queue) placeQueued(ctx context.Context, d *Drafter) error {
 			return q.setReason(ctx, e.id, reasonInUse)
 		}
 		err := q.attempt(ctx, d, e, false)
-		if ctx.Err() != nil || errors.Is(err, ErrInUse) {
+		// A draft that waits only to open another chat does not hold up one
+		// for the chat already open; one that finds the user in WhatsApp does.
+		if ctx.Err() != nil || (errors.Is(err, ErrInUse) && !errors.Is(err, errNavigationWaits)) {
 			return nil
 		}
 	}
