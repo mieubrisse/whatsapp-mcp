@@ -28,7 +28,15 @@ Update the documentation in the same pull request
 
 Most of what a user knows about this project comes from `docs/`, so a change that alters what a user sees is not finished until the page that describes it says the new thing. Before you open the pull request, search `docs/` and `README.md` for the names your change touches (the tool, the column, the flag, the error message) and read every hit. Do not trust your memory of which pages mention it.
 
-Where things are described:
+A search only finds pages that already mention your change, so it misses the pages where a reader would expect to hear about it for the first time. Three kinds of people read these docs, and a change a user can see must reach each of them:
+
+- **Someone seeing the repository for the first time** reads `README.md` and decides in a minute what this is. A new capability, or a change to what the project will or will not do, belongs there in a sentence.
+- **Someone deciding whether to use it** reads the README, [docs/use-cases.md](docs/use-cases.md), [docs/faq.md](docs/faq.md) and [docs/limitations.md](docs/limitations.md), asking what it does for them and whether it is safe. Check whether a question they would ask now has a different answer.
+- **Someone installing it, or who just has,** reads [docs/installation.md](docs/installation.md), [docs/configuration.md](docs/configuration.md) and [docs/troubleshooting.md](docs/troubleshooting.md), asking how to turn it on, whether it worked, and what to do when it did not. A new option needs a way to turn it on, a way to check it worked, and a troubleshooting entry for each new warning or error a user can see.
+
+Read those pages as each reader before you open the pull request. Keep the detail in one page and point to it from the others, rather than repeating it.
+
+The table below lists where each area is described in detail:
 
 | If you change | Check |
 |---|---|
