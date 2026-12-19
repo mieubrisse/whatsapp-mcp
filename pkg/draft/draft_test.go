@@ -38,6 +38,7 @@ const (
 	nameTwin     = "Twin"
 	nameTeam     = "Team"
 	nameSomebody = "Somebody"
+	nameElse     = "Somebody Else"
 	nameOldGroup = "Old Group"
 	nameHidden   = "Hidden Group"
 )
@@ -621,7 +622,7 @@ func TestRefusesDuplicateNames(t *testing.T) {
 
 func TestTitleTimeoutLeavesComposerAlone(t *testing.T) {
 	h := newHarness(t)
-	h.app.linkTitle["447700900001"] = "Somebody Else" // the link opens the wrong chat
+	h.app.linkTitle["447700900001"] = nameElse // the link opens the wrong chat
 	_, err := h.draft(idAlice, "x")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "did not open")

@@ -139,6 +139,11 @@ When the only problem is one that waiting fixes, you see no error: the draft is 
 | state `failed`, reason `the server stopped while placing this draft ...` | Check the chat before sending anything: the text may be in its message box. |
 | state `failed`, any other reason | The reason is one of the refusals below. Fix it and ask for the draft again. |
 | state `expired` | It was not placed within 24 hours, or nothing happened to it within 72 hours of being placed. Ask for it again if it is still wanted. |
+| state `queued`, reason `try <n> of 3 failed, and it is tried again: ...` | WhatsApp did not cooperate on one try, for example it did not open the chat in time. Nothing was set. It is tried again; after three tries it fails with the reason. |
+| `update_draft` fails with `... no longer holds exactly the draft this server placed ...` | You edited the draft, typed your own text, or sent or cleared it. Your text is left alone. Edit the draft yourself, or clear it and ask for a new draft. |
+| `update_draft` fails with `draft <id> is <state>, so it can no longer be changed ...` | The draft was sent, cleared, expired, canceled or failed. Ask for a new draft. |
+| state `canceled`, reason `... the message box no longer held exactly the draft, so it was left alone` | `cancel_draft` did not empty the box, because its text was no longer exactly the draft. Clear it yourself if you do not want it. |
+| state `canceled`, reason `canceled; the server empties the message box once it safely can ...` | It is emptied once you stop using WhatsApp, if it still holds exactly the draft. |
 
 ### Before WhatsApp is touched
 

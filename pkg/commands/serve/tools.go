@@ -26,7 +26,8 @@ When the user is using WhatsApp, or the chat's message box already holds text, d
 returns at once with state "queued" and a draft id. Queued is normal, not a failure: the server places the draft by
 itself as soon as it safely can, which may take seconds or many minutes. Do not wait, poll in a loop or retry
 draft_message. Tell the user the draft will appear, and if you need to know what became of it, check back later with
-draft_status, no sooner than retry_after_s seconds.`
+draft_status, no sooner than retry_after_s seconds. To change a draft the user asked you to revise, use update_draft
+on its id rather than drafting again; to withdraw one, cancel_draft.`
 
 const (
 	defaultChatLimit    = 30
@@ -39,6 +40,7 @@ type Drafts interface {
 	Submit(ctx context.Context, chatID int64, text string) (draft.Status, error)
 	Status(ctx context.Context, id int64) (draft.Status, error)
 	List(ctx context.Context) ([]draft.Status, error)
+	Update(ctx context.Context, id int64, text string) (draft.Status, error)
 	Cancel(ctx context.Context, id int64) (draft.Status, error)
 }
 
@@ -54,7 +56,7 @@ type Server struct {
 	Drafts Drafts
 }
 
-// New builds the MCP server with its eight tools.
+// New builds the MCP server with its nine tools.
 func (s *Server) New() *mcp.Server {
 	srv := mcp.NewServer(&mcp.Implementation{Name: "whatsapp-mcp", Version: "v1"},
 		&mcp.ServerOptions{Instructions: instructions})
@@ -97,9 +99,20 @@ func (s *Server) New() *mcp.Server {
 		Description: "List drafts still queued or placed, and those finished in the last 24 hours, oldest first, with their states.",
 	}, s.listDrafts)
 	mcp.AddTool(srv, &mcp.Tool{
+		Name: "update_draft",
+		Description: "Change the text of a draft from draft_message, for example when the user asks for a revision before " +
+			"sending. A queued draft keeps its place in the queue. A placed draft has its text replaced in the message box, " +
+			"but only while the box still holds exactly the text this server placed: if the user has edited it or typed their " +
+			"own, it is refused and left alone. If the user is using WhatsApp, the change is queued (state \"queued\", with " +
+			"retry_after_s), as for draft_message. A draft already sent, cleared, expired, canceled or failed cannot change: " +
+			"create a new one with draft_message.",
+	}, s.updateDraft)
+	mcp.AddTool(srv, &mcp.Tool{
 		Name: "cancel_draft",
-		Description: "Cancel a draft that is still queued, so it is never placed. It never touches WhatsApp: a draft already " +
-			"placed is in the message box, and only the user can clear it.",
+		Description: "Cancel a draft. A queued draft is never placed. A placed draft has the message box emptied, but only " +
+			"while the box still holds exactly the text this server placed; otherwise the box is left alone and the draft is " +
+			"only marked canceled. If the user is using WhatsApp, the box is emptied once they are not. Reason says which " +
+			"happened.",
 	}, s.cancelDraft)
 	return srv
 }
@@ -425,6 +438,20 @@ func (s *Server) draftStatus(ctx context.Context, _ *mcp.CallToolRequest, in Dra
 
 func (s *Server) cancelDraft(ctx context.Context, _ *mcp.CallToolRequest, in DraftIDIn) (*mcp.CallToolResult, DraftOut, error) {
 	st, err := s.Drafts.Cancel(ctx, in.ID)
+	if err != nil {
+		return nil, DraftOut{}, err
+	}
+	return nil, toDraftOut(&st), nil
+}
+
+// UpdateDraftIn is the input of update_draft.
+type UpdateDraftIn struct {
+	ID   int64  `json:"id" jsonschema:"the draft id draft_message returned"`
+	Text string `json:"text" jsonschema:"the new draft text; the user reviews and sends it themselves"`
+}
+
+func (s *Server) updateDraft(ctx context.Context, _ *mcp.CallToolRequest, in UpdateDraftIn) (*mcp.CallToolResult, DraftOut, error) {
+	st, err := s.Drafts.Update(ctx, in.ID, in.Text)
 	if err != nil {
 		return nil, DraftOut{}, err
 	}

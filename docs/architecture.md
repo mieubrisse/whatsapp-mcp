@@ -58,7 +58,7 @@ flowchart LR
 
 | Component | What it does |
 |---|---|
-| `pkg/commands/serve` | Defines the eight MCP tools (`list_chats`, `read_chat`, `search_messages`, `find_contact`, `draft_message`, `draft_status`, `list_drafts`, `cancel_draft`) and the instructions the server sends to the client. See `tools.go`. It also runs the draft queue's worker. |
+| `pkg/commands/serve` | Defines the nine MCP tools (`list_chats`, `read_chat`, `search_messages`, `find_contact`, `draft_message`, `draft_status`, `list_drafts`, `update_draft`, `cancel_draft`) and the instructions the server sends to the client. See `tools.go`. It also runs the draft queue's worker. |
 | `pkg/store` | Opens WhatsApp's `ChatStorage.sqlite` and `ContactsV2.sqlite` read-only and answers every query. `list_chats` and `find_contact` show only the chats WhatsApp's own chat list shows (status sessions and broadcasts are left out). |
 | `pkg/transcribe` | Turns voice notes into text with ffmpeg and whisper.cpp on your Mac, and caches each transcript so a note is transcribed once. |
 | `pkg/draft` | The drafting procedure: every refusal check, the cross-process lock, navigation, and read-back verification. |
@@ -160,7 +160,7 @@ sequenceDiagram
     D->>W: Re-read the title
     Note over D: Fail, and warn the draft may be in the wrong chat, if WhatsApp switched chats
     D->>L: Release the lock
-    D-->>C: chat_id, chat_name, text, verified: true
+    D-->>C: id, state: placed, chat_id, chat_name, text, verified: true
 ```
 
 A few things the diagram compresses:
@@ -175,22 +175,23 @@ The draft queue
 
 `draft_message` never makes the assistant wait for you to stop using WhatsApp. It records every draft in `drafts.sqlite` in the state directory, gives it an id, and tries to place it at once, unless an earlier draft for the same chat is still queued or placed. If the attempt is refused only because you are using WhatsApp, because a message box holds text, or because another draft is in progress, the draft stays queued and `draft_message` returns at once with state `queued`. Any other refusal is returned as an error and nothing is queued. The code is `pkg/draft/queue.go`.
 
-A worker in each `serve` process looks at the queue every 5 seconds. One process at a time does the work, under `draft-queue.lock`, which `draft_message` and `cancel_draft` also take, so a draft is never placed twice. Each pass:
+A worker in each `serve` process looks at the queue every 5 seconds. One process at a time does the work, under `draft-queue.lock`, which `draft_message`, `update_draft` and `cancel_draft` also take, so a draft is never placed twice. The code is split across `queue.go`, `queue_ops.go` and `queue_worker.go`. Each pass:
 
 1. Marks `failed` any draft left mid-placement by a server that stopped. Its text may be in a message box, so it is never placed again.
 2. Expires drafts queued for over 24 hours, and stops watching drafts placed over 72 hours ago with no outcome (`expired`; such a draft may still be in the box).
 3. Decides the outcome of each placed draft (below).
-4. Places what it can, oldest first, through `Draft` in `pkg/draft/draft.go`: only the oldest queued draft of each chat, and only in a chat with no draft placed. It stops at the first one that finds you using WhatsApp. A refusal that waiting fixes leaves the draft queued; so does WhatsApp not running, having no window, being locked, or Accessibility not being granted. Any other refusal, or a draft that was set but did not verify, marks it `failed` with the error as its reason.
+4. Empties the message box of each canceled draft that is still to be emptied, if you are not using WhatsApp.
+5. Places what it can, oldest first, through `Draft` (or `Replace`, for an update to a placed draft) in `pkg/draft/draft.go`: only the oldest queued draft of each chat, and only in a chat with no draft placed or box still to be emptied. It stops at the first one that finds you using WhatsApp. A refusal that waiting fixes leaves the draft queued; so does WhatsApp not running, having no window, being locked, or Accessibility not being granted. A refusal waiting cannot fix (`ErrCannotPlace`), or a draft that was set but did not verify, marks it `failed` with the error as its reason. Any other refusal, made before anything was set, is tried again on later passes, three tries in all, then marks it `failed`. An update that fails leaves the earlier text in the box, and the draft `placed` with its earlier text.
 
 The worker stops with the server: on shutdown it finishes or abandons the draft in hand (a draft stopped before its text was set goes back to the queue), and the server waits up to 10 seconds for it before closing the queue.
 
 ### Lifecycle and outcomes
 
-A draft moves `queued` → `placed` → `sent`, `sent_edited`, `cleared` or `expired`. A queued draft can also end `expired`, `canceled` (by `cancel_draft`) or `failed`.
+A draft moves `queued` → `placed` → `sent`, `sent_edited`, `cleared` or `expired`. It can also end `canceled` (by `cancel_draft`) or `failed`. `update_draft` on a placed draft puts it back to `queued` until its new text is placed, or straight back to `placed` with the new text when that can happen at once; [the safety model](safety.md#changing-a-placed-draft) gives the rules for changing or emptying a box the server wrote to.
 
 When it places a draft, the server records the chat's highest message id (`ZWAMESSAGE.Z_PK`). After that, each pass:
 
-- **`sent`**: a message you sent in that chat (`ZISFROMME`), with an id above the recorded one, has the draft's text, ignoring surrounding spaces.
+- **`sent`**: a message you sent in that chat (`ZISFROMME`), with an id above the recorded one, has the text the server last placed, ignoring surrounding spaces.
 - Otherwise it reads the chat's message box: the live box through Accessibility when that chat is the one open in WhatsApp, else the draft WhatsApp saved for the chat (`ZSAVEDINPUT`). When the box has read empty for 15 seconds in a row (WhatsApp may save a chat's draft a moment after you leave it):
   - **`sent_edited`**: you sent at least one message in the chat since the draft was placed, with other text, most likely the draft after you edited it;
   - **`cleared`**: you sent nothing.

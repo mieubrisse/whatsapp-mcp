@@ -48,6 +48,10 @@ Drafting refuses when WhatsApp has no window, because opening a chat would bring
 
 When WhatsApp is the frontmost app and you have used the keyboard or mouse in the last 20 seconds, drafting does not switch chats under you: the draft is queued and placed once you stop, which can take seconds or many minutes. It works at once while you use other apps. See [Queued drafts](safety.md#queued-drafts).
 
+### Changing a placed draft needs its exact text
+
+`update_draft` and `cancel_draft` change or empty a placed draft's message box only while it holds exactly the text the server placed. Once you have touched it, even to add a space, they leave it alone, and you edit or clear it yourself. Changing a draft in a chat that is not open relies on WhatsApp's saved copy of it; whether WhatsApp saves a draft placed through Accessibility has not been measured on real WhatsApp.
+
 ### Whether a draft was sent is inferred
 
 `draft_status` reports whether you sent a placed draft by watching WhatsApp's database and the chat's message box. Clearing a draft and sending something unrelated looks the same as sending an edited draft, and some cases have not been measured on real WhatsApp. See [the draft queue](architecture.md#lifecycle-and-outcomes).

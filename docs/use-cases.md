@@ -106,10 +106,14 @@ Did I send the draft to Sam?
 ```
 
 ```text
+Change the draft to Sam: say 7:30, not 7.
+```
+
+```text
 Which drafts are still waiting? Cancel the one to the Five-a-side group.
 ```
 
-These use `draft_status`, `list_drafts` and `cancel_draft`. A draft is `queued`, `placed` (in the message box), then `sent`, `sent_edited`, `cleared` or `expired`. `cancel_draft` removes a draft only while it is queued; it never touches WhatsApp. See [the draft queue](architecture.md#the-draft-queue).
+These use `draft_status`, `list_drafts`, `update_draft` and `cancel_draft`. A draft is `queued`, `placed` (in the message box), then `sent`, `sent_edited`, `cleared` or `expired`. `update_draft` and `cancel_draft` change or empty a placed draft's message box only while it still holds exactly the text the server put there, so anything you typed is left alone. See [the draft queue](architecture.md#the-draft-queue).
 
 Working with the hourly backup
 ------------------------------

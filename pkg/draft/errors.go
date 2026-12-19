@@ -22,6 +22,13 @@ var (
 	// draft did not verify. The text may be in a message box, so the draft
 	// must never be placed again.
 	ErrUnverified = errors.New("the draft was set but did not verify")
+	// ErrNotOurs: replacing a placed draft, the message box (or the chat's
+	// saved draft) no longer holds exactly the text this server placed, so
+	// it is left alone.
+	ErrNotOurs = errors.New("the message box no longer holds this server's draft")
+	// ErrCannotPlace: the draft cannot be placed in this chat however long it
+	// waits (no such chat, a name that cannot identify it, no row to press).
+	ErrCannotPlace = errors.New("the draft cannot be placed in this chat")
 )
 
 // classified is an error that also belongs to a class, without changing its

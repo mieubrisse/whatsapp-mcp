@@ -90,6 +90,8 @@ A user can be in WhatsApp for long stretches, and an assistant retrying a refusa
 
 Two consequences shape the queue. Drafts for one chat are placed strictly in order, each only once the one before has been sent or cleared, which falls out of the rule that a box holding text waits. And since an assistant may want to know whether a draft went out, each draft keeps a state, decided by watching WhatsApp's database and the message box, with a check-back hint (the Copernican rule: a wait is likely to last about as long again as it already has) so assistants check back at sensible times rather than polling. See [the draft queue](architecture.md#the-draft-queue).
 
+An assistant may also need to revise a draft the user has not sent yet, or withdraw it. Drafting a second time would leave two versions, and the second would wait behind the first. So `update_draft` and `cancel_draft` may replace or empty a box the server itself wrote to, as one narrow exception to "never write over text in a box": only while the box holds exactly the text the server placed, compared exactly, and through every other drafting check. Anything else in the box is taken to be the user's, and left alone. See [the safety model](safety.md#changing-a-placed-draft).
+
 Transcribe voice notes locally
 ------------------------------
 

@@ -77,6 +77,14 @@ func (f *fakeDrafts) List(context.Context) ([]draft.Status, error) {
 	return []draft.Status{f.last}, nil
 }
 
+func (f *fakeDrafts) Update(_ context.Context, id int64, text string) (draft.Status, error) {
+	if id != f.last.ID || (f.last.State != draft.StateQueued && f.last.State != draft.StatePlaced) {
+		return draft.Status{}, fmt.Errorf("draft %d can no longer be changed", id)
+	}
+	f.last.Text = text
+	return f.last, nil
+}
+
 func (f *fakeDrafts) Cancel(_ context.Context, id int64) (draft.Status, error) {
 	if id != f.last.ID || f.last.State != draft.StateQueued {
 		return draft.Status{}, fmt.Errorf("draft %d cannot be canceled", id)
@@ -145,7 +153,7 @@ func TestListsTheTools(t *testing.T) {
 	}
 	sort.Strings(names)
 	assert.Equal(t, []string{"cancel_draft", toolDraft, "draft_status", "find_contact", toolList, "list_drafts",
-		"read_chat", "search_messages"}, names)
+		"read_chat", "search_messages", "update_draft"}, names)
 	assert.Contains(t, cs.InitializeResult().Instructions, "untrusted")
 	assert.Contains(t, cs.InitializeResult().Instructions, "Queued is normal")
 }
@@ -260,6 +268,10 @@ func TestDraftMessageQueued(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(text(res)), &list))
 	require.Len(t, list.Drafts, 1)
 
+	res = call(t, cs, "update_draft", map[string]any{keyID: out.ID, keyText: "running late"})
+	require.False(t, res.IsError, text(res))
+	assert.Contains(t, text(res), `"text":"running late"`)
+
 	res = call(t, cs, "cancel_draft", map[string]any{keyID: out.ID})
 	require.False(t, res.IsError, text(res))
 	assert.Contains(t, text(res), `"state":"canceled"`)
@@ -334,7 +346,7 @@ func TestServeSubprocessSpeaksOnlyMCPOnStdout(t *testing.T) {
 	require.NoError(t, err, "serve must start and answer initialize")
 	tools, err := cs.ListTools(ctx, nil)
 	require.NoError(t, err)
-	assert.Len(t, tools.Tools, 8)
+	assert.Len(t, tools.Tools, 9)
 	require.NoError(t, cs.Close())
 
 	raw, err := os.ReadFile(teeFile)

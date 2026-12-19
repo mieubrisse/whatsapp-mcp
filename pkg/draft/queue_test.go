@@ -319,12 +319,8 @@ func TestQueueCancel(t *testing.T) {
 	assert.Equal(t, StateCanceled, qh.status(t, st.ID).State)
 	assert.Zero(t, qh.sets(), "a canceled draft is never placed")
 
-	id := qh.placed(t, "too late")
-	_, err = qh.q.Cancel(context.Background(), id)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "already placed")
-	assert.Equal(t, "too late", qh.app.composers[nameAlice], "cancel never touches the box")
-
+	_, err = qh.q.Cancel(context.Background(), st.ID)
+	require.Error(t, err, "a canceled draft cannot be canceled again")
 	_, err = qh.q.Cancel(context.Background(), 999)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "no draft has id 999")
