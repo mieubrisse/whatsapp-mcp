@@ -24,12 +24,16 @@ import (
 const (
 	proxyHost   = "mac.example.ts.net:47614"
 	clientToken = "ClientTokenFor0ther1MachineXXXXXXXXXXXXXXXXXXXX"
+	// proxyListen is the loopback address the tests give --proxy-http.
+	proxyListen = "127.0.0.1:47614"
+	// clientName is the one client the tests add.
+	clientName = "box"
 )
 
 func TestCheckAllowHost(t *testing.T) {
 	for in, want := range map[string]string{
-		"mac.example.ts.net:47614": "mac.example.ts.net:47614",
-		" Mac.Example.TS.net:1 ":   "mac.example.ts.net:1",
+		proxyHost:                "mac.example.ts.net:47614",
+		" Mac.Example.TS.net:1 ": "mac.example.ts.net:1", //nolint:gocritic // surrounding space is under test
 	} {
 		got, err := CheckAllowHost(in)
 		require.NoError(t, err, in)
@@ -37,8 +41,9 @@ func TestCheckAllowHost(t *testing.T) {
 	}
 	for _, bad := range []string{"", "mac.example.ts.net", ":47614", "mac.example:", "mac.example:0", "mac.example:99999",
 		"mac.example:+1", "mac.example:01", "mac:47614", "mac.example.:47614", "localhost.:1", "localhost:47614",
-		"a.localhost:1", "127.0.0.1:47614", "127.1:1", "2130706433:1", "0x7f000001:1", "100.64.0.1:47614", "[::1]:1",
-		"[mac.example]:1", "http://mac.example:1", "mac.example:1/mcp", "user@mac.example:1", "mac example:1", "mac.example:1?x=1", "-a.example:1"} {
+		"a.localhost:1", proxyListen, "127.1:1", "2130706433:1", "0x7f000001:1", "100.64.0.1:47614", "[::1]:1",
+		"[mac.example]:1", "http://mac.example:1", "mac.example:1/mcp", "user@mac.example:1", "mac example:1", "mac.example:1?x=1",
+		"-a.example:1"} {
 		_, err := CheckAllowHost(bad)
 		require.Error(t, err, bad)
 	}
@@ -48,7 +53,7 @@ func TestCheckProxy(t *testing.T) {
 	hosts, err := CheckProxy("--http", "127.0.0.1:47613", "--proxy-http", "", nil)
 	require.NoError(t, err)
 	require.Nil(t, hosts)
-	hosts, err = CheckProxy("--http", "127.0.0.1:47613", "--proxy-http", "127.0.0.1:47614", []string{"Mac.Example.ts.net:47614"})
+	hosts, err = CheckProxy("--http", "127.0.0.1:47613", "--proxy-http", proxyListen, []string{"Mac.Example.ts.net:47614"})
 	require.NoError(t, err)
 	require.Equal(t, []string{"mac.example.ts.net:47614"}, hosts)
 	for name, tc := range map[string]struct {
@@ -56,12 +61,12 @@ func TestCheckProxy(t *testing.T) {
 		hosts []string
 		msg   string
 	}{
-		"no hosts":      {"127.0.0.1:47614", nil, "go together"},
+		"no hosts":      {proxyListen, nil, "go together"},
 		"no port":       {"", []string{proxyHost}, "go together"},
 		"same port":     {"127.0.0.1:47613", []string{proxyHost}, "must differ"},
 		"same, spelled": {"[::ffff:127.0.0.1]:047613", []string{proxyHost}, "must differ"},
 		"not loopback":  {"100.64.0.1:47614", []string{proxyHost}, "loopback"},
-		"bad host":      {"127.0.0.1:47614", []string{"localhost:47614"}, "loopback name"},
+		"bad host":      {proxyListen, []string{"localhost:47614"}, "loopback name"},
 	} {
 		_, err := CheckProxy("--http", "127.0.0.1:47613", "--proxy-http", tc.proxy, tc.hosts)
 		require.ErrorContains(t, err, tc.msg, name)
@@ -73,9 +78,9 @@ func TestAddClientValidates(t *testing.T) {
 	own, err := LoadOrCreateToken(dir)
 	require.NoError(t, err)
 	for name, tc := range map[string]struct{ client, token, msg string }{
-		"short token":     {"box", "tooshort", "at least"},
-		"space in token":  {"box", strings.Repeat("a", 20) + " " + strings.Repeat("b", 20), "printable"},
-		"server's token":  {"box", own, "server's own"},
+		"short token":     {clientName, "tooshort", "at least"},
+		"space in token":  {clientName, strings.Repeat("a", 20) + " " + strings.Repeat("b", 20), "printable"},
+		"server's token":  {clientName, own, "server's own"},
 		"bad client name": {"Box/../x", clientToken, "client name"},
 	} {
 		require.ErrorContains(t, AddClient(dir, tc.client, tc.token), tc.msg, name)
@@ -87,7 +92,7 @@ func TestAddClientValidates(t *testing.T) {
 
 func TestAddClientKeepsOnlyAPrivateHash(t *testing.T) {
 	dir := t.TempDir()
-	require.NoError(t, AddClient(dir, "box", clientToken+"\n"))
+	require.NoError(t, AddClient(dir, clientName, clientToken+"\n"))
 	path := filepath.Join(ClientsDir(dir), "box.sha256")
 	b, err := os.ReadFile(path)
 	require.NoError(t, err)
@@ -102,13 +107,13 @@ func TestAddClientKeepsOnlyAPrivateHash(t *testing.T) {
 
 	names, err := ListClients(dir)
 	require.NoError(t, err)
-	require.Equal(t, []string{"box"}, names)
-	require.NoError(t, RemoveClient(dir, "box"))
-	require.ErrorIs(t, RemoveClient(dir, "box"), fs.ErrNotExist)
+	require.Equal(t, []string{clientName}, names)
+	require.NoError(t, RemoveClient(dir, clientName))
+	require.ErrorIs(t, RemoveClient(dir, clientName), fs.ErrNotExist)
 }
 
 // proxied is a server run as `serve --http --proxy-http --allow-host proxyHost` runs, with one client,
-// "box", holding clientToken, and a reverse proxy in front of the proxy listener that forwards the Host
+// clientName, holding clientToken, and a reverse proxy in front of the proxy listener that forwards the Host
 // its client sent, as `tailscale serve` does.
 type proxied struct {
 	main, proxy, tailnet string // URLs of the main listener, the proxy listener and the reverse proxy
@@ -121,7 +126,7 @@ func newProxiedServer(t *testing.T) *proxied {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = st.Close() })
 	state := t.TempDir()
-	require.NoError(t, AddClient(state, "box", clientToken))
+	require.NoError(t, AddClient(state, clientName, clientToken))
 	s := &Server{Store: st, Drafter: &fakeDrafter{}}
 	acc := &Access{Token: testToken, ProxyHosts: []string{proxyHost}, ClientsDir: ClientsDir(state)}
 
@@ -195,10 +200,10 @@ func TestHTTPAdmitsClientTokenOnlyOnProxyListener(t *testing.T) {
 
 func TestHTTPClientChangesTakeEffectWithoutRestart(t *testing.T) {
 	p := newProxiedServer(t)
-	require.NoError(t, RemoveClient(p.state, "box"))
+	require.NoError(t, RemoveClient(p.state, clientName))
 	code, _ := post(t, p.tailnet, viaProxy(clientToken))
 	require.Equal(t, http.StatusUnauthorized, code)
-	require.NoError(t, AddClient(p.state, "box", clientToken))
+	require.NoError(t, AddClient(p.state, clientName, clientToken))
 	code, _ = post(t, p.tailnet, viaProxy(clientToken))
 	require.Equal(t, http.StatusOK, code)
 }
@@ -212,7 +217,7 @@ func TestHTTPSkipsClientHashReadableByOthers(t *testing.T) {
 
 func TestHTTPRefusesClientsDirOthersCanUse(t *testing.T) {
 	p := newProxiedServer(t)
-	require.NoError(t, os.Chmod(ClientsDir(p.state), 0o777)) //nolint:gosec // the mode under test
+	require.NoError(t, os.Chmod(ClientsDir(p.state), 0o777))
 	code, _ := post(t, p.tailnet, viaProxy(clientToken))
 	require.Equal(t, http.StatusUnauthorized, code)
 	require.ErrorContains(t, AddClient(p.state, "other", clientToken), "chmod 700")
@@ -226,8 +231,8 @@ func TestHTTPRefusesClientsDirOthersCanUse(t *testing.T) {
 }
 
 func TestHTTPRefusesProxyHostWhenNoneAllowed(t *testing.T) {
-	url := newHTTPServer(t)
-	code, _ := post(t, url, viaProxy(clientToken))
+	srv := newHTTPServer(t)
+	code, _ := post(t, srv, viaProxy(clientToken))
 	require.Equal(t, http.StatusForbidden, code)
 }
 
@@ -236,7 +241,7 @@ func TestServeHTTPServesBothListeners(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = st.Close() })
 	state := t.TempDir()
-	require.NoError(t, AddClient(state, "box", clientToken))
+	require.NoError(t, AddClient(state, clientName, clientToken))
 	listen := func() net.Listener {
 		ln, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
 		require.NoError(t, err)
@@ -264,8 +269,8 @@ func TestServeHTTPServesBothListeners(t *testing.T) {
 }
 
 func TestHTTPMainListenerRefusesAProxyPointedAtIt(t *testing.T) {
-	url := newHTTPServer(t)
-	target, err := neturl(url)
+	srv := newHTTPServer(t)
+	target, err := neturl(srv)
 	require.NoError(t, err)
 	misrouted := httptest.NewServer(&httputil.ReverseProxy{Rewrite: func(r *httputil.ProxyRequest) {
 		r.SetURL(target)
