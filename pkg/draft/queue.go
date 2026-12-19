@@ -94,7 +94,7 @@ const (
 		"ask the user to check the chat before sending anything. "
 	reasonCleared   = "canceled; the server emptied the message box"
 	reasonNotOurs   = "canceled; the message box no longer held exactly the draft, so it was left alone"
-	reasonUpdateNot = "the update was not placed, and the earlier text was left in the message box: "
+	reasonUpdateNot = "the update was not placed; the earlier text was left in the message box, unless opening the chat cleared it: "
 )
 
 const queueSchema = `CREATE TABLE IF NOT EXISTS drafts (
@@ -299,10 +299,18 @@ func (q *Queue) insert(ctx context.Context, chat *store.Chat, text string) (int6
 	return id, nil
 }
 
-// remove deletes a draft that was refused at once and so never queued.
-func (q *Queue) remove(id int64) error {
-	_, err := q.db.ExecContext(context.Background(), `DELETE FROM drafts WHERE id = ?`, id)
-	return err
+// remove deletes a draft that was refused at once and so never queued. It
+// deletes only a row that is still in one of states and was never placed, so
+// a row another lock holder picked up, placed, or left mid-placement is kept
+// and stays visible to draft_status.
+func (q *Queue) remove(id int64, states ...State) error {
+	for _, st := range states {
+		if _, err := q.db.ExecContext(context.Background(),
+			`DELETE FROM drafts WHERE id = ? AND placed_at = 0 AND state = ?`, id, st); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (q *Queue) setReason(ctx context.Context, id int64, reason string) error {

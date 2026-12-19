@@ -36,7 +36,9 @@ func (q *Queue) Submit(ctx context.Context, chatID int64, text string) (Status, 
 		}
 		return q.Status(ctx, id)
 	case err != nil:
-		return Status{}, errors.Join(err, q.remove(id))
+		// Only a row still queued is ours to withdraw: without the lock, a
+		// worker may already have picked it up.
+		return Status{}, errors.Join(err, q.remove(id, StateQueued))
 	}
 	defer unlock()
 	e, err := q.get(ctx, id)
@@ -53,8 +55,13 @@ func (q *Queue) Submit(ctx context.Context, chatID int64, text string) (Status, 
 				return Status{}, err
 			}
 		} else if err := q.attempt(ctx, d, e, true); err != nil && !waitsAtCall(err) {
-			// Refused as drafting always has: nothing is queued.
-			return Status{}, errors.Join(err, q.remove(id))
+			// Refused as drafting always has: nothing is queued. A draft that
+			// may have been set (ErrUnverified) keeps its row, so it can be
+			// traced.
+			if errors.Is(err, ErrUnverified) {
+				return Status{}, err
+			}
+			return Status{}, errors.Join(err, q.remove(id, StateQueued, StateFailed))
 		}
 	}
 	return q.Status(ctx, id)
@@ -110,6 +117,11 @@ func (q *Queue) Update(ctx context.Context, id int64, text string) (Status, erro
 	zap.L().Info("draft update queued", zap.Int64("draft_id", id), zap.Int64("chat_id", e.chatID))
 	q.sample()
 	if err := q.attempt(ctx, d, e, true); err != nil && !waitsAtCall(err) {
+		// An attempt interrupted before anything was set is put back in the
+		// queue and placed later: report that, not a refusal.
+		if cur, gerr := q.get(context.WithoutCancel(ctx), id); gerr == nil && cur.state == StateQueued {
+			return q.Status(context.WithoutCancel(ctx), id)
+		}
 		return Status{}, fmt.Errorf("draft %d was not changed: %w", id, err)
 	}
 	return q.Status(ctx, id)

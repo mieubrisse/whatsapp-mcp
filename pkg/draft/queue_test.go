@@ -441,3 +441,24 @@ func TestQueueWithRealStoreWatchesTheFixture(t *testing.T) {
 	qh.tick()
 	assert.Equal(t, StatePlaced, qh.status(t, st.ID).State, "the fixture's own messages predate the draft")
 }
+
+// A request that gives up waiting for the lock withdraws its draft only while
+// the draft is still queued: one a worker picked up, or placed, is kept.
+func TestQueueWithdrawsOnlyADraftStillQueued(t *testing.T) {
+	qh := newQueueHarness(t)
+	qh.useWhatsApp()
+	ctx := context.Background()
+	for _, s := range []State{statePlacing, StatePlaced} {
+		st := qh.submit(t, idAlice, "hi")
+		placedAt := map[State]int64{StatePlaced: 1}[s]
+		_, err := qh.q.db.ExecContext(ctx, `UPDATE drafts SET state = ?, placed_at = ? WHERE id = ?`, s, placedAt, st.ID)
+		require.NoError(t, err)
+		require.NoError(t, qh.q.remove(st.ID, StateQueued))
+		_, err = qh.q.get(ctx, st.ID)
+		assert.NoError(t, err, "a %s draft is kept", s)
+	}
+	st := qh.submit(t, idAlice, "hi again")
+	require.NoError(t, qh.q.remove(st.ID, StateQueued))
+	_, err := qh.q.get(ctx, st.ID)
+	assert.Error(t, err, "a queued draft is withdrawn")
+}
