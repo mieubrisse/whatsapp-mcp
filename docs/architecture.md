@@ -126,7 +126,7 @@ sequenceDiagram
             Note over D: Refuse if the Archived entry is not visible
         end
         opt Row still not visible
-            loop Up to 100 times, until the row shows or the list stops moving
+            loop Up to 1,500 times, until the row shows or the list stops moving
                 Note over D: Stop if WhatsApp is frontmost and the Mac was used in the last 3 minutes
                 D->>W: Scroll the last visible row fully into view (AXScrollToVisible), read the rows again
             end

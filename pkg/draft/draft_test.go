@@ -1043,6 +1043,19 @@ func TestScrollsToGroupBelowTheVisibleRows(t *testing.T) {
 	assert.Equal(t, 0, h.app.mainOff, "the chat list is scrolled back to where it was")
 }
 
+// TestScrollsToGroupFarDownALongList: a chat hundreds of rows down, as in a busy account with
+// hundreds of chats, is reached and drafted into, and the list is scrolled back.
+func TestScrollsToGroupFarDownALongList(t *testing.T) {
+	h := newHarness(t)
+	h.app.mainRows = longList(900, nameHidden, "Filler after")
+	h.app.shown = 8
+	out, err := h.draft(idHidden, "hello group")
+	require.NoError(t, err)
+	assert.True(t, out.Verified)
+	assert.Equal(t, []string{nameHidden}, h.app.pressed(), "only the chat's row is pressed")
+	assert.Equal(t, 0, h.app.mainOff, "the chat list is scrolled back to where it was")
+}
+
 // TestScrollBackReturnsToAnEarlierPosition: the list was not at its top, so scrolling back stops
 // where the user left it, not at the top.
 func TestScrollBackReturnsToAnEarlierPosition(t *testing.T) {
