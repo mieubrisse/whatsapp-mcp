@@ -31,7 +31,7 @@ brew install swade1987/tap/whatsapp-mcp
 whatsapp-mcp setup
 ```
 
-Setup downloads the speech recognition model (about 1.6 GB), registers whatsapp-mcp with the MCP clients it finds, and installs an hourly backup of your chats. It ends with a list of what is left for you to do. Follow every step on it: grant Full Disk Access and Accessibility to the app that runs your MCP client, give the backup launcher Full Disk Access, and restart the app.
+Setup downloads the speech recognition model (about 1.6 GB), registers whatsapp-mcp with the MCP clients it finds, and installs an hourly backup of your chats. Setup ends with a list of what is left for you to do. Follow every step on it: grant Full Disk Access and Accessibility to the app that runs your MCP client, give the backup launcher Full Disk Access, and restart the app. The hourly backup can also copy your WhatsApp photos into a folder per chat on your Mac, where they stay; that is off until you [turn it on](docs/backup.md#photos).
 
 Then ask your assistant about your chats, for example "What has Sam said in WhatsApp today?". For more prompts, from reading voice notes to drafting a reply, read the [example prompts](docs/use-cases.md).
 
@@ -60,7 +60,7 @@ The guides below are published together, with navigation and search, at [swade19
 - If you want to know more about what it cannot do, read the [limitations](docs/limitations.md).
 - If you want to know more about questions people often ask, read the [FAQ](docs/faq.md).
 - If you want to know more about fixing an error, read the [troubleshooting guide](docs/troubleshooting.md).
-- If you want to know more about the hourly backup of your chats, read the [backup guide](docs/backup.md).
+- If you want to know more about the hourly backup of your chats, including copying your photos into a folder per chat, read the [backup guide](docs/backup.md).
 - If you want to know more about checking that a release was built from this repository, read the [release verification guide](docs/verifying-releases.md).
 - If you want to know more about where the project may go next, read the [roadmap](docs/roadmap.md).
 - If you want to know more about getting help, read the [support guide](SUPPORT.md).

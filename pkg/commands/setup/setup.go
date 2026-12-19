@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 
 	pkgbackup "github.com/swade1987/whatsapp-mcp/pkg/backup"
 	pkgsetup "github.com/swade1987/whatsapp-mcp/pkg/setup"
@@ -43,6 +44,10 @@ type Options struct {
 	// BackupTranscription turns voice note transcription off or on for backups run without
 	// --max-transcriptions, which includes the hourly job, or leaves it as it is.
 	BackupTranscription Transcription
+	// BackupPhotos turns photo copying on or off for every backup run, which includes the hourly job,
+	// or leaves it as it is. PhotosDir is the folder to copy into when it is PhotosOn, and must be absolute.
+	BackupPhotos Photos
+	PhotosDir    string
 	// StateDir is where the model, launcher and backup.log go. The command always passes the default,
 	// which is where serve and the backup job look; tests pass a temporary directory.
 	StateDir string
@@ -58,6 +63,18 @@ const (
 	TranscriptionOff
 	// TranscriptionOn removes the file (--backup-transcription).
 	TranscriptionOn
+)
+
+// Photos is what setup does to the file that turns photo copying on for backups.
+type Photos int
+
+const (
+	// PhotosUnchanged leaves the file as it is and says how to change it.
+	PhotosUnchanged Photos = iota
+	// PhotosOn writes the file (--backup-photos).
+	PhotosOn
+	// PhotosOff removes the file (--no-backup-photos).
+	PhotosOff
 )
 
 // Client names, as --client takes them.
@@ -105,7 +122,7 @@ func (r *report) fail(what string, err error) {
 // Run runs setup: the model, client and backup steps in that order, then the steps left to the user.
 // A failed step does not stop the later ones, but Run then returns an error; canceling ctx (Ctrl-C)
 // stops at once. Running it again changes nothing that is already set up.
-func Run(ctx context.Context, env *Env, opts Options) error {
+func Run(ctx context.Context, env *Env, opts *Options) error {
 	if env.Euid == 0 {
 		return errors.New("setup must not run as root or with sudo: it sets up your own user account " +
 			"(your MCP client configs and a job in your login session), so run it again as yourself, without sudo")
@@ -133,6 +150,7 @@ func Run(ctx context.Context, env *Env, opts Options) error {
 	r.heading("Hourly backup")
 	backupStep(env, opts, r)
 	transcriptionStep(opts, r)
+	photosStep(opts, r)
 	if ctx.Err() != nil {
 		return r.stop(ctx.Err())
 	}
@@ -158,7 +176,7 @@ func validateClients(names []string) error {
 }
 
 // modelStep downloads the model if it is missing. It returns an error only when ctx was canceled.
-func modelStep(ctx context.Context, env *Env, opts Options, r *report) error {
+func modelStep(ctx context.Context, env *Env, opts *Options, r *report) error {
 	if opts.SkipModel {
 		r.linef("Skipped (--skip-model). Voice notes are not transcribed until the model is downloaded.")
 		return nil
@@ -333,7 +351,7 @@ func claudeLookPath(env *Env) func(string) (string, error) {
 	}
 }
 
-func backupStep(env *Env, opts Options, r *report) {
+func backupStep(env *Env, opts *Options, r *report) {
 	switch {
 	case opts.SkipBackup:
 		r.linef("Skipped (--skip-backup).")
@@ -365,7 +383,7 @@ func backupStep(env *Env, opts Options, r *report) {
 // transcriptionStep creates or removes pkgbackup.NoTranscriptionFile as opts asks, or says how to.
 // The file applies to every backup run without --max-transcriptions, so this runs even with
 // --skip-backup.
-func transcriptionStep(opts Options, r *report) {
+func transcriptionStep(opts *Options, r *report) {
 	path := pkgbackup.NoTranscriptionPath(opts.StateDir)
 	off := pkgbackup.TranscriptionOff(opts.StateDir)
 	switch opts.BackupTranscription {
@@ -401,6 +419,63 @@ func transcriptionStep(opts Options, r *report) {
 			return
 		}
 		r.linef("Backups transcribe voice notes. Run setup with --no-backup-transcription to stop that.")
+	}
+}
+
+// photosStep writes or removes pkgbackup.PhotosFile as opts asks, or says how to. The file applies to
+// every backup run, so this runs even with --skip-backup.
+func photosStep(opts *Options, r *report) {
+	path := pkgbackup.PhotosPath(opts.StateDir)
+	stored, readErr := pkgbackup.PhotosDir(opts.StateDir)
+	if errors.Is(readErr, syscall.ENOTDIR) {
+		readErr = nil // a file where the state directory should be holds no setting; the write below reports it
+	}
+	switch opts.BackupPhotos {
+	case PhotosOn:
+		if readErr == nil && stored == opts.PhotosDir {
+			r.linef("Photos are already copied to %s by every backup: %s says so.", stored, path)
+			return
+		}
+		if err := os.MkdirAll(opts.StateDir, 0o700); err != nil {
+			r.fail("Backup photos", err)
+			return
+		}
+		if err := pkgbackup.SetPhotosDir(opts.StateDir, opts.PhotosDir); err != nil {
+			r.fail("Backup photos", err)
+			return
+		}
+		if readErr == nil && stored != "" {
+			r.linef("Changed the photos folder from %s to %s. Photos already copied to %s are kept.", stored, opts.PhotosDir, stored)
+		}
+		r.linef("Photos are copied to %s by every backup. Run setup with --no-backup-photos to stop that.", opts.PhotosDir)
+	case PhotosOff:
+		if readErr == nil && stored == "" {
+			r.linef("Copying photos in backups is already off: %s does not exist.", path)
+			return
+		}
+		if err := pkgbackup.RemovePhotosSetting(opts.StateDir); err != nil {
+			r.fail("Backup photos", err)
+			return
+		}
+		if readErr != nil {
+			r.linef("Stopped copying photos: removed %s, which was not readable.", path)
+			return
+		}
+		r.linef("Stopped copying photos. Photos already copied to %s are kept.", stored)
+	default:
+		photosUnchanged(path, stored, readErr, r)
+	}
+}
+
+// photosUnchanged reports the current photos setting, or that it cannot be read.
+func photosUnchanged(path, stored string, readErr error, r *report) {
+	switch {
+	case readErr != nil:
+		r.fail("Backup photos", readErr)
+	case stored != "":
+		r.linef("Backups copy photos to %s, because %s exists. Run setup with --no-backup-photos to stop that.", stored, path)
+	default:
+		r.linef("Backups do not copy photos. Run setup with --backup-photos to copy them into a folder per chat.")
 	}
 }
 

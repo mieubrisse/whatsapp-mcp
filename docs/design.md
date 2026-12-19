@@ -125,5 +125,5 @@ The backup's other choices follow from its purpose, which is to keep what WhatsA
 - **One transaction per run.** A run that fails part-way writes nothing, so a failure never marks messages as gone.
 - **A local file, not a cloud service.** No chat content leaves the Mac.
 - **No query tool.** The backup is a plain SQLite file with a documented schema ([the backup guide](backup.md)), which any SQLite client, or an AI assistant with shell access, can query directly.
-- **Media is referenced, not copied.** The backup records each media file's path and type. Copying every photo and video would multiply its size.
+- **Media is referenced, not copied, except photos you opt into.** The backup records each media file's path and type. Copying every photo and video would multiply its size, so only photos can be copied, only when you turn that on, and as APFS clones that share the original's storage. Photos are small next to video, and they are what people most often want to browse. The copies go in a plain folder per chat, not into `backup.sqlite`, so the database stays small and Finder can open them. See [the backup guide](backup.md#photos).
 - **A LaunchAgent, not a daemon.** WhatsApp's data belongs to your login session, so the job runs in it.

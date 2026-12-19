@@ -78,7 +78,7 @@ func TestOpenIsIdempotent(t *testing.T) {
 	}
 	defer b.Close()
 	var v int
-	if err := b.row(t, `PRAGMA user_version`).Scan(&v); err != nil || v != 1 {
+	if err := b.row(t, `PRAGMA user_version`).Scan(&v); err != nil || v != schemaVersion {
 		t.Fatalf("user_version = %d, err %v", v, err)
 	}
 	for _, tbl := range []string{"chats", "messages", "message_text_history", "backup_runs"} {
@@ -229,5 +229,119 @@ func TestOpenConvertsWALBackup(t *testing.T) {
 	}
 	if n := readOnlyCount(t, path); n != 0 {
 		t.Errorf("chats = %d", n)
+	}
+}
+
+// schemaV1 is the version 1 schema as shipped, kept to test the migration from it.
+const schemaV1 = `
+CREATE TABLE chats (
+  chat_id INTEGER PRIMARY KEY,
+  jid TEXT NOT NULL, name TEXT, type TEXT NOT NULL, archived INTEGER NOT NULL,
+  first_seen_at TEXT NOT NULL, updated_at TEXT NOT NULL, gone_from_source_at TEXT);
+CREATE TABLE messages (
+  message_id INTEGER PRIMARY KEY,
+  chat_id INTEGER NOT NULL, from_me INTEGER NOT NULL,
+  sender_jid TEXT, sender_name TEXT, sent_at TEXT,
+  message_type INTEGER NOT NULL, kind TEXT NOT NULL, text TEXT, stanza_id TEXT,
+  media_type TEXT, media_path TEXT, media_title TEXT, media_size INTEGER,
+  transcript TEXT, transcribed_at TEXT,
+  first_seen_at TEXT NOT NULL, updated_at TEXT NOT NULL, gone_from_source_at TEXT);
+CREATE INDEX messages_chat_sent ON messages(chat_id, sent_at);
+CREATE INDEX messages_sent ON messages(sent_at);
+CREATE TABLE message_text_history (
+  message_id INTEGER NOT NULL, text TEXT NOT NULL, replaced_at TEXT NOT NULL);
+CREATE TABLE backup_runs (
+  run_id INTEGER PRIMARY KEY AUTOINCREMENT, started_at TEXT NOT NULL, finished_at TEXT,
+  status TEXT NOT NULL CHECK (status IN ('running','ok','failed')), error TEXT, version TEXT,
+  chats_in_source INTEGER, messages_in_source INTEGER, messages_added INTEGER,
+  messages_updated INTEGER, messages_gone INTEGER, transcripts_added INTEGER);
+CREATE TRIGGER messages_never_deleted BEFORE DELETE ON messages
+  BEGIN SELECT RAISE(ABORT, 'backup rows are never deleted'); END;
+CREATE TRIGGER chats_never_deleted BEFORE DELETE ON chats
+  BEGIN SELECT RAISE(ABORT, 'backup rows are never deleted'); END;
+CREATE TRIGGER messages_keep_old_text AFTER UPDATE OF text ON messages
+  WHEN old.text IS NOT NULL AND old.text <> '' AND new.text IS NOT old.text
+  BEGIN INSERT INTO message_text_history VALUES (old.message_id, old.text, new.updated_at); END;
+`
+
+func TestNewBackupHasPhotoColumns(t *testing.T) {
+	b := openTemp(t)
+	var v int
+	if err := b.row(t, `PRAGMA user_version`).Scan(&v); err != nil || v != 2 {
+		t.Fatalf("user_version = %d, err %v; want 2", v, err)
+	}
+	if _, err := b.exec(`INSERT INTO chats (chat_id, jid, type, archived, first_seen_at, updated_at)
+		VALUES (1,'j','individual',0,'T0','T0')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.exec(`INSERT INTO messages (message_id, chat_id, from_me, message_type, kind, first_seen_at, updated_at,
+		photo_copy_path, photo_copied_at)
+		VALUES (10,1,0,1,'image','T0','T0','chat/p.jpg','T1')`); err != nil {
+		t.Fatalf("insert photo columns: %v", err)
+	}
+	if _, err := b.exec(`INSERT INTO backup_runs (started_at, status) VALUES ('T0','ok')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.exec(`UPDATE backup_runs SET photos_copied = 1`); err != nil {
+		t.Fatalf("update photos_copied: %v", err)
+	}
+}
+
+func TestOpenMigratesVersion1(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "backup.sqlite")
+	old, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		schemaV1,
+		`INSERT INTO chats (chat_id, jid, type, archived, first_seen_at, updated_at) VALUES (1,'j','individual',0,'T0','T0')`,
+		`INSERT INTO messages (message_id, chat_id, from_me, message_type, kind, text, first_seen_at, updated_at)
+			VALUES (10,1,0,0,'text','hello','T0','T0')`,
+		`PRAGMA user_version = 1`,
+	} {
+		if _, err := old.ExecContext(context.Background(), q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	b, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	var v int
+	if err := b.row(t, `PRAGMA user_version`).Scan(&v); err != nil || v != 2 {
+		t.Fatalf("user_version = %d, err %v; want 2", v, err)
+	}
+	var text string
+	var copyPath sql.NullString
+	if err := b.row(t, `SELECT text, photo_copy_path FROM messages WHERE message_id = 10`).Scan(&text, &copyPath); err != nil {
+		t.Fatal(err)
+	}
+	if text != "hello" || copyPath.Valid {
+		t.Errorf("text = %q, photo_copy_path = %v; want hello, NULL", text, copyPath)
+	}
+	if _, err := b.exec(`DELETE FROM messages`); err == nil || !strings.Contains(err.Error(), "never deleted") {
+		t.Errorf("delete after migration: err = %v", err)
+	}
+}
+
+func TestOpenRefusesNewerVersion(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "backup.sqlite")
+	old, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := old.ExecContext(context.Background(), `PRAGMA user_version = 3`); err != nil {
+		t.Fatal(err)
+	}
+	_ = old.Close()
+	_, err = Open(path)
+	if err == nil || !strings.Contains(err.Error(), "3") || !strings.Contains(err.Error(), "2") {
+		t.Errorf("err = %v; want one naming versions 3 and 2", err)
 	}
 }

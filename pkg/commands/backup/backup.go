@@ -21,6 +21,7 @@ import (
 type Config struct {
 	ContainerDir, StateDir, BackupFile string // BackupFile "" means <StateDir>/backup.sqlite
 	MaxTranscriptions                  int    // 0 disables transcription
+	PhotosDir                          string // "" copies no photos
 	Version                            string
 }
 
@@ -30,7 +31,7 @@ func LauncherPath(stateDir string) string { return filepath.Join(stateDir, "what
 // Backup runs one backup. A failure to read WhatsApp's data is recorded in the backup as a failed run.
 // If another backup of the same file is running, it returns an error wrapping pkgbackup.ErrRunning
 // and changes nothing.
-func Backup(ctx context.Context, cfg Config) (pkgbackup.Report, error) {
+func Backup(ctx context.Context, cfg *Config) (pkgbackup.Report, error) {
 	file := cfg.BackupFile
 	if file == "" {
 		file = filepath.Join(cfg.StateDir, "backup.sqlite")
@@ -63,6 +64,7 @@ func Backup(ctx context.Context, cfg Config) (pkgbackup.Report, error) {
 		tr, closeTr = nil, func() error { return nil }
 	}
 	defer closeLogged(closeTr, "transcriber")
+	b.CopyPhotosTo(cfg.PhotosDir)
 	rep, err := b.Run(ctx, st, tr, cfg.Version)
 	if err != nil {
 		return rep, err
@@ -86,7 +88,7 @@ func openFailure(err error, stateDir string) error {
 }
 
 // newTranscriber returns a nil interface (not a typed nil) when transcription is off.
-func newTranscriber(cfg Config) (pkgbackup.Transcriber, func() error, error) {
+func newTranscriber(cfg *Config) (pkgbackup.Transcriber, func() error, error) {
 	if cfg.MaxTranscriptions <= 0 {
 		return nil, func() error { return nil }, nil
 	}
@@ -124,11 +126,19 @@ func maxTranscriptions(c *cli.Context, stateDir string) int {
 func Execute(c *cli.Context) error {
 	ctx, stop := common.SignalContextExitOnSecond(c.Context)
 	defer stop()
-	rep, err := Backup(ctx, Config{
+	stateDir := c.String("state-dir")
+	photosDir, err := pkgbackup.PhotosDir(stateDir)
+	if err != nil {
+		// A bad setting must not stop messages being backed up.
+		zap.L().Warn("backup: photos setting unreadable, copying no photos this run", zap.Error(err))
+		photosDir = ""
+	}
+	rep, err := Backup(ctx, &Config{
 		ContainerDir:      c.String("container-dir"),
-		StateDir:          c.String("state-dir"),
+		StateDir:          stateDir,
 		BackupFile:        c.String("backup-file"),
-		MaxTranscriptions: maxTranscriptions(c, c.String("state-dir")),
+		MaxTranscriptions: maxTranscriptions(c, stateDir),
+		PhotosDir:         photosDir,
 		Version:           common.AppVersion.Summary,
 	})
 	if errors.Is(err, pkgbackup.ErrRunning) {
@@ -146,6 +156,7 @@ func Execute(c *cli.Context) error {
 		zap.Int("messages_updated", rep.MessagesUpdated),
 		zap.Int("messages_gone", rep.MessagesGone),
 		zap.Int("transcripts_added", rep.TranscriptsAdded),
+		zap.Int("photos_copied", rep.PhotosCopied),
 	)
 	return nil
 }

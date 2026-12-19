@@ -121,9 +121,9 @@ The server looks for `ffmpeg` and `whisper-cli` on the PATH it was started with;
 Backup
 ------
 
-### Media files are not copied
+### Media files other than photos are not copied
 
-The backup records where each media file is and what kind it is, but not the file itself, so a file WhatsApp later deletes is gone; voice note transcripts are kept.
+The backup records where each media file is and what kind it is. It copies the file itself only for photos, and only when you turn that on; see [the backup guide](backup.md#photos). A video, document, sticker or other media file that WhatsApp later deletes is gone, and so is a photo if copying was off or the photo had not been downloaded to the Mac when it was deleted. Voice note transcripts are kept. Copying is also limited to photos WhatsApp has downloaded to this Mac, and a photo you delete from the photos folder is not copied again.
 
 ### The launcher's permission is tied to one file
 

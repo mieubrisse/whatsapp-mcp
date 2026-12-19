@@ -11,7 +11,8 @@ What is backed up
 - **Every chat and every message** in WhatsApp's own database, including group chats, status updates and broadcast lists, with the full text. Nothing is truncated.
 - **Edits and deletions.** When a message's text changes, the earlier text is kept. When WhatsApp no longer has a message or chat, the backup keeps it and records when it went missing. See [Nothing is ever deleted](#nothing-is-ever-deleted).
 - **Voice note transcripts**, when transcription is set up. See [Voice note transcription](#voice-note-transcription).
-- **Media file locations.** The backup records the path and kind of each photo, video, document or voice note in WhatsApp's folder, but does not copy the file. If WhatsApp later deletes the file, it is gone.
+- **Media file locations.** The backup records the path and kind of each photo, video, document or voice note in WhatsApp's folder, but does not copy the file. If WhatsApp later deletes the file, it is gone, unless it is a photo and you have turned on [photo copying](#photos).
+- **Photos, if you turn that on.** Each photo WhatsApp has downloaded to your Mac is copied into a folder of your choice, one folder per chat. It is off by default. See [Photos](#photos).
 
 Each run copies only what changed since the last one, in a single database transaction: a run either saves the whole copy or nothing. Starting a run by hand while the hourly job is running is safe: the second run waits up to 30 seconds for the first, and if it is still busy, fails without changing the backed-up chats and messages.
 
@@ -24,6 +25,7 @@ Everything is in `~/Library/Application Support/whatsapp-mcp/`, a directory only
 |---|---|
 | `backup.sqlite` | The backup (mode 0600). While a run is writing, `backup.sqlite-journal` appears beside it; when no run is active the backup is this one file. |
 | `backup-snapshot.sqlite` | A complete copy of the backup (mode 0600), replaced after each run that worked, for backup tools that copy files. See [What the backup is for](#what-the-backup-is-for). |
+| `backup-photos` | Present only while photo copying is on. It holds the folder photos are copied into. See [Photos](#photos). |
 | `backup.log` | The hourly job's output: one JSON summary line per run, plus any warnings, or the error that stopped it. It is never rotated, so it keeps growing. |
 | `whatsapp-mcp-backup` | The launcher the job runs. See [The launcher and Full Disk Access](#the-launcher-and-full-disk-access). |
 | `transcripts.sqlite` | The voice note transcript cache (mode 0600), shared with the MCP server, so each note is transcribed once. |
@@ -132,7 +134,7 @@ Read the end of the log:
 tail -n 5 ~/Library/Application\ Support/whatsapp-mcp/backup.log
 ```
 
-A run that worked writes one line with `"msg":"backup complete"` and its counts: `chats_in_source`, `messages_in_source`, `messages_added`, `messages_updated`, `messages_gone` and `transcripts_added`. A run that failed writes a line with `"msg":"application error"` and the reason in `error`. [The troubleshooting guide](troubleshooting.md#backup-job) lists the errors and what to do about each.
+A run that worked writes one line with `"msg":"backup complete"` and its counts: `chats_in_source`, `messages_in_source`, `messages_added`, `messages_updated`, `messages_gone`, `transcripts_added` and `photos_copied`. A run that failed writes a line with `"msg":"application error"` and the reason in `error`. [The troubleshooting guide](troubleshooting.md#backup-job) lists the errors and what to do about each.
 
 The backup also records every run in its own `backup_runs` table, which is the most reliable record because it survives a deleted log:
 
@@ -198,12 +200,107 @@ whatsapp-mcp setup --skip-model --skip-clients --skip-backup --no-backup-transcr
 
 This creates an empty file named `no-backup-transcription` in the state directory; creating it yourself with `touch` does the same. From the next run on, the backup skips voice notes, starts neither `ffmpeg` nor `whisper-cli`, and logs `"msg":"backup: transcription off"` with the file's path. The messages are still backed up and transcripts you already have stay, but new voice notes wait untranscribed until the file is gone. To turn transcription back on, run setup with `--backup-transcription` in place of `--no-backup-transcription`, or delete the file. Every setup run says which way it is set. The MCP server does not read this file, so `read_chat` still transcribes voice notes with the model. The file only sets the default: a run you start yourself with `--max-transcriptions` uses the number you give.
 
+Photos
+------
+
+By default the backup records where each photo is but does not copy it. You can turn on copying, so that every photo WhatsApp has downloaded to your Mac is copied into a folder you can browse in Finder, with one folder for each chat. Photos are the only media copied: videos, documents, stickers and voice notes are not. See [Media files other than photos are not copied](limitations.md#media-files-other-than-photos-are-not-copied).
+
+To turn it on, run:
+
+```console
+whatsapp-mcp setup --skip-model --skip-clients --skip-backup --backup-photos
+```
+
+Photos then go to `~/Pictures/WhatsApp`. To choose another folder, add `--photos-dir`, which takes an absolute path, one that starts with `~/`, or a relative path, which is resolved from the directory you run setup in:
+
+```console
+whatsapp-mcp setup --skip-model --skip-clients --skip-backup --backup-photos --photos-dir ~/Pictures/WhatsApp-chats
+```
+
+- **Where the setting lives.** Setup writes the folder's path into a file named `backup-photos` in the state directory. Every backup run reads it, including the hourly job, whose launcher takes no flags. Every setup run says whether photos are being copied and where.
+- **Changing the folder.** Running setup with a different `--photos-dir` sends photos copied from then on to the new folder. Photos already copied stay in the old folder and are never copied again, so the new folder starts with new photos only. If you bring the old photos across yourself, do it before the next backup, or make sure you never replace a chat folder that is already in the new folder: the backup will not copy the photos in it again.
+- **Choosing a folder.** [The configuration guide](configuration.md#what-setup-configures) lists the folders setup refuses and the rules for `--photos-dir`. Choose a folder used only for this.
+- **Turning it off.** Run the command below. It deletes the `backup-photos` file and no photo:
+
+  ```console
+  whatsapp-mcp setup --skip-model --skip-clients --skip-backup --no-backup-photos
+  ```
+
+### Check photos are being copied
+
+Photos are copied on the next backup run, once the backup launcher has Full Disk Access (see [Granting Full Disk Access to the launcher](#granting-full-disk-access-to-the-launcher)). To start the hourly job now, run:
+
+```console
+launchctl kickstart -k gui/$(id -u)/com.swade1987.whatsapp-mcp.backup
+```
+
+The first run copies every photo already downloaded, so it can take a while. Then read the end of the job's log:
+
+```console
+tail -n 5 ~/Library/Application\ Support/whatsapp-mcp/backup.log
+```
+
+The `"msg":"backup complete"` line has `photos_copied`, the number of photos that run newly copied. It is 0 when there was nothing new to copy, and also when copying is off or the folder was unavailable, so look for a warning above it too. If you run `whatsapp-mcp backup` yourself in a terminal instead, which needs a terminal with Full Disk Access, it prints these lines in the terminal and does not write them to `backup.log`.
+
+Then open the folder in Finder:
+
+```console
+open ~/Pictures/WhatsApp
+```
+
+If you chose another folder, open that one instead. These warnings in the log are about photos; [the troubleshooting guide](troubleshooting.md#backup-job) says what to do about each. If no photos appear and there is no warning, see [Photos are not appearing in the folder](troubleshooting.md#photos-are-not-appearing-in-the-folder).
+
+- `backup: photos setting unreadable, copying no photos this run`: the `backup-photos` file is empty, does not hold an absolute path, or cannot be read. Messages are still backed up.
+- `backup: photos folder unavailable; no photos copied this run`
+- `backup: could not make the photos folder private`
+- `backup: list photos to copy`, `backup: create photo folder`, `backup: copy photo`, `backup: record photo copy` and `backup: set photo time`, which are about one photo or one run's list of photos.
+
+### What gets copied
+
+- **Only photos WhatsApp has downloaded to this Mac.** A photo that is not on this Mac, because WhatsApp never downloaded it or has deleted it, has no file to copy. The backup skips it and tries again on every later run, so it is copied once the file is there.
+- **Each photo is copied once.** The backup records the copy in `messages.photo_copy_path`. If you delete or move a photo from the folder, the backup does not copy it again, even while WhatsApp still has it. Deleting the whole photos folder does not make the backup start over either, and there is currently no supported way to copy everything again.
+- **Photos from before you turned it on.** The next run copies every photo already downloaded, from the whole backup, not only new ones, so the first run can take a while. See [Disk space and privacy](#disk-space-and-privacy) for how much space the copies use.
+- **After the messages are saved.** Copying runs once a run has saved its messages, so a failure while copying never loses messages. A problem with one photo is logged and that photo is retried on the next run.
+
+### Where the files go
+
+Inside the folder you chose, each chat has a folder named after it, and each photo is a file in that folder:
+
+```text
+WhatsApp/
+  Family/
+    2026-03-14 18.42.07 4821.jpg
+    2026-03-14 18.42.31 4822.jpg
+  Chat A/
+    2026-05-02 09.15.00 7310.jpg
+```
+
+- **The folder** is the chat's name, with `/` and `:` changed to `-` and any leading dots removed. A chat with no name uses the number part of its WhatsApp address, and failing that `unknown chat`.
+- **The file name** is the time the photo was sent in your Mac's time zone, then the message's `message_id`, a number the backup gives each message so no two files clash, then the original extension. A photo with no known send time starts with `unknown-date`.
+- **The file's modified time** is set to the time the photo was sent on each copy the backup makes, so sorting by date in Finder puts photos in the order they were sent. A file the backup finds already in place keeps the time it has.
+- **Two chats with the same name** share one folder. The `message_id` in each file name keeps their photos apart, so one never overwrites another.
+- **A chat that is renamed** gets a new folder for photos copied from then on. Photos already copied stay in the old folder.
+- **The backup never overwrites a file.** If a file with the right name is already there, it is recorded as copied and left as it is.
+
+### Disk space and privacy
+
+- **Disk space.** When the photos folder is on the same APFS volume as WhatsApp's data, as `~/Pictures/WhatsApp` usually is, each copy is a clone that shares the original's storage, so it takes almost no extra space at first. If WhatsApp later deletes the original, the copy becomes the only holder of the data and takes the space then. On another drive, such as an external one, or a disk that is not APFS, each photo is a full copy, so the first run can need as much space as all your downloaded photos. Tools that add up file sizes, such as `du`, count each clone at its full size, so a folder of clones looks much bigger than the space it takes; the free space on the disk is the true measure.
+- **A folder that is not there.** If the photos folder is on a drive that is not connected, the run logs one warning and copies nothing, and photos are copied on the first run after it is back.
+- **Permissions.** Photos are saved so only your user can open them (mode 0600) in folders only your user can open (mode 0700). Each run that copies photos sets the top folder to 0700, even when it already existed, and sets each chat's folder to 0700 as it copies into it. So pointing `--photos-dir` at a folder you share with other people removes their access to it.
+- **Do not use a synced folder you did not mean to.** Folders inside `~/Desktop` and `~/Documents` are uploaded to iCloud Drive when "Desktop & Documents Folders" is switched on, which sends your photos off the Mac. Choose a folder outside them if you use that setting.
+- **Copies outlast the message.** A copy stays on your Mac after the message is deleted in WhatsApp, whether you, the sender or a disappearing-messages timer deleted it, as long as a backup copied it before then. Keep that in mind for photos someone may expect to disappear.
+- **The photos are outside the backup file.** `backup.sqlite` and `backup-snapshot.sqlite` hold only the paths of the copies, so a tool that backs up those two files does not back up your photos. Add the photos folder to your own backup tool if you want them kept.
+
+### Upgrading an existing backup
+
+Upgrading needs nothing from you: the first run of the new version adds the columns that record copied photos, whether or not you turn copying on. In detail, it adds `messages.photo_copy_path`, `messages.photo_copied_at` and `backup_runs.photos_copied`, and sets the backup's schema version to 2. Earlier versions do not notice the change: they open the upgraded backup without complaint and keep backing up, but they copy no photos and leave `photos_copied` NULL for their runs. This version and later refuse a backup whose schema is newer than their own, stopping with `backup database is schema version 3, newer than this build's version 2; update whatsapp-mcp`, so a backup upgraded by a later release cannot be written by this one. Update whatsapp-mcp on every Mac or tool that runs a backup into this file, so that every run copies photos. For the columns, see [the tables](#tables).
+
 Nothing is ever deleted
 -----------------------
 
 The backup only grows. Rows are never deleted: triggers on `messages` and `chats` abort any `DELETE` with `backup rows are never deleted`. When WhatsApp loses a message or chat, the row stays and `gone_from_source_at` is set to the time the backup first noticed (UTC). If the item comes back, the column is cleared again.
 
-Columns that are never blanked: `chats.name`, `messages.text`, `transcript`, `media_path`, `media_title`, `media_type`, `sender_name` and `sent_at`. If WhatsApp reports one of them as empty or NULL, the backup keeps the value it already stored. The `text` column also keeps its history: when WhatsApp changes a message's text to a different non-empty value (an edit), the previous text is saved in `message_text_history` before it is replaced.
+Columns that are never blanked: `chats.name`, `messages.text`, `transcript`, `photo_copy_path`, `media_path`, `media_title`, `media_type`, `sender_name` and `sent_at`. If WhatsApp reports one of them as empty or NULL, the backup keeps the value it already stored. The `text` column also keeps its history: when WhatsApp changes a message's text to a different non-empty value (an edit), the previous text is saved in `message_text_history` before it is replaced.
 
 Times are UTC text in `2006-01-02T15:04:05Z` form, so they sort correctly as strings. An unknown time is NULL.
 
@@ -252,11 +349,13 @@ Names are not unique: a person's status updates are a separate `status` chat wit
 | `text` | The message text or a media caption. NULL when it has none. Never blanked. |
 | `stanza_id` | WhatsApp's message identifier, used in replies and edits. |
 | `media_type` | `image`, `video`, `voice`, `document`, `gif`, `sticker`, `link_preview`, or `other` for a media file of an unlisted type. NULL when the message has no media file. Never blanked. |
-| `media_path` | Absolute path of the file in WhatsApp's folder. The backup does not copy the file, so it may later vanish. Never blanked. |
+| `media_path` | Absolute path of the file in WhatsApp's folder. It may later vanish unless the photo was copied (see `photo_copy_path`). Never blanked. |
 | `media_title` | WhatsApp's title for the media (voice notes are titled `Voice note`). Never blanked. |
 | `media_size` | File size in bytes, NULL if unknown. |
 | `transcript` | Whisper's transcript of a voice note. Added once and never overwritten or blanked. NULL until the note is transcribed. |
 | `transcribed_at` | When the transcript was made. |
+| `photo_copy_path` | Absolute path of the copy of an `image`, when [photo copying](#photos) has made one. NULL until then, and for everything that is not a photo. Set once and never changed, even if you delete or move the file. |
+| `photo_copied_at` | When the photo was copied, or when the backup found its copy already in place. |
 | `first_seen_at` | When the backup first saw the message. |
 | `updated_at` | When the backup last changed this row. |
 | `gone_from_source_at` | NULL while WhatsApp still has the message; otherwise when the backup noticed it was missing. |
@@ -279,6 +378,7 @@ One row per run.
 | `chats_in_source`, `messages_in_source` | How many chats and messages WhatsApp had at the time. |
 | `messages_added`, `messages_updated`, `messages_gone` | New rows, rows changed, and rows newly marked `gone_from_source_at`. |
 | `transcripts_added` | Voice transcripts added after the copy. |
+| `photos_copied` | Photos newly copied in this run, after the copy. NULL for runs made before this column existed and for failed runs, which never set it, and 0 when photo copying is off. |
 
 A failed run records its error here and exits non-zero; the data already in the backup is untouched. The exceptions are a run that cannot open the backup, or one that cannot write its first `backup_runs` row because another program holds a lock: that failure appears only in `backup.log`. A run that starts while another backup of the same file is still going changes nothing, records nothing, and exits with status 1 and the message `another backup is running`.
 
@@ -324,10 +424,20 @@ ORDER BY m.sent_at DESC
 LIMIT 20;
 ```
 
+Photos copied for each chat, if you have turned on [photo copying](#photos):
+
+```sql
+SELECT c.name, COUNT(*) AS photos
+FROM messages m JOIN chats c USING (chat_id)
+WHERE m.photo_copy_path IS NOT NULL
+GROUP BY c.chat_id
+ORDER BY photos DESC;
+```
+
 The latest runs and whether they worked:
 
 ```sql
-SELECT run_id, started_at, status, messages_added, messages_updated, messages_gone, transcripts_added, error
+SELECT run_id, started_at, status, messages_added, messages_updated, messages_gone, transcripts_added, photos_copied, error
 FROM backup_runs
 ORDER BY run_id DESC
 LIMIT 10;

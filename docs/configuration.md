@@ -31,7 +31,7 @@ What setup configures
 
 1. **Transcription model.** Downloads the Whisper model used to transcribe voice notes (about 1.6 GB) into the state directory, and checks its size and SHA-256. A model that is already there is not downloaded again.
 2. **MCP clients.** Registers whatsapp-mcp with Claude Code, Claude Desktop and Cursor, each in the way described in [Setting up each client by hand](#setting-up-each-client-by-hand). Without `--client`, it sets up each client it finds on this Mac and skips the others: Claude Code if the `claude` command is on your `PATH` or in one of the places Claude Code's installers put it (`~/.claude/local/claude` or `~/.local/bin/claude`), Claude Desktop if `Claude.app` is in `/Applications` or `~/Applications`, and Cursor if `Cursor.app` is in either of those folders.
-3. **Hourly backup.** Installs the launchd job that backs up your chats every hour. [The backup guide](backup.md#setting-up-the-hourly-job) describes this step. It also says whether backups transcribe voice notes, and applies `--no-backup-transcription` or `--backup-transcription` if you gave one; that part runs even with `--skip-backup`.
+3. **Hourly backup.** Installs the launchd job that backs up your chats every hour. [The backup guide](backup.md#setting-up-the-hourly-job) describes this step. It also says whether backups transcribe voice notes, and applies `--no-backup-transcription` or `--backup-transcription` if you gave one. It says whether backups copy photos too, and applies `--backup-photos` or `--no-backup-photos` if you gave one. Those parts run even with `--skip-backup`.
 
 A step that fails does not stop the later ones, but setup then exits with an error, and you can run it again once you have fixed the cause. Running it again changes nothing that is already set up, except that it reloads the hourly backup job. It refuses to run as root or with `sudo`, because everything it sets up belongs to your own user account.
 
@@ -40,9 +40,12 @@ A step that fails does not stop the later ones, but setup then exits with an err
 | `--client <name>` | Set up only this client: `claude-code`, `claude-desktop` or `cursor`. Repeat it for more than one. A client you name is set up even if setup cannot find its app on this Mac, though Claude Code still needs the `claude` command. |
 | `--skip-model` | Do not download the model. Voice notes are not transcribed until it is there. |
 | `--skip-clients` | Do not register with any MCP client. |
-| `--skip-backup` | Do not install the hourly backup job. It does not affect `--no-backup-transcription` or `--backup-transcription`. |
+| `--skip-backup` | Do not install the hourly backup job. It does not affect `--no-backup-transcription`, `--backup-transcription`, `--backup-photos` or `--no-backup-photos`. |
 | `--no-backup-transcription` | Stop backups, the hourly job included, transcribing voice notes, by creating `no-backup-transcription` in the state directory. The MCP server still transcribes them. See [the backup guide](backup.md#voice-note-transcription). |
 | `--backup-transcription` | Let backups transcribe voice notes again, by removing that file. Give one of the two, not both; without either, setup leaves the setting as it is and says which way it is set. |
+| `--backup-photos` | Make backups, the hourly job included, copy each photo WhatsApp has downloaded into a folder per chat, by writing the folder's path to `backup-photos` in the state directory. Off unless you give it. See [the backup guide](backup.md#photos). |
+| `--photos-dir <path>` | The folder `--backup-photos` copies into: an absolute path, one starting with `~/`, or a relative path, which is resolved from the current directory when setup runs. Defaults to `~/Pictures/WhatsApp`. Choose a folder used only for this, not your home folder for example, because the backup makes the folder private to your user and fills it with one folder per chat. Changing it sends photos copied from then on to the new folder; photos already copied stay in the old one and are never copied again. See [the backup guide](backup.md#photos) before moving them yourself. It is an error without `--backup-photos`, and setup refuses a folder that is, or is inside, WhatsApp's data folder or the state directory. |
+| `--no-backup-photos` | Stop backups copying photos, by deleting `backup-photos`. Photos already copied are kept. Give one of `--backup-photos` and `--no-backup-photos`, not both; without either, setup leaves the setting as it is and says which way it is set. |
 | `--log-level <level>` | `debug`, `info`, `warn` or `error`. |
 
 Setting up each client by hand
@@ -214,6 +217,7 @@ whatsapp-mcp keeps its own files in one directory, `~/Library/Application Suppor
 | `backup.sqlite` | backup | Your backup. See [the backup guide](backup.md#where-it-lives). |
 | `backup.sqlite.lock` | backup | A lock file that stops two backups of the same file running at once. It sits beside the backup, wherever `--backup-file` puts it. |
 | `no-backup-transcription` | setup `--no-backup-transcription`, or you | Optional. While it exists, the hourly job and any backup run without `--max-transcriptions` transcribe no voice notes. See [the backup guide](backup.md#voice-note-transcription). |
+| `backup-photos` | setup `--backup-photos`, or you | Optional. While it exists, every backup run, the hourly job included, copies photos into the folder whose absolute path it holds. See [the backup guide](backup.md#photos). |
 | `backup-snapshot.sqlite` | backup | A complete copy of the backup for off-site backup tools, replaced after each run that worked. It sits beside the backup, named after it, wherever `--backup-file` puts it. See [the backup guide](backup.md#what-the-backup-is-for). |
 | `backup.log` | backup job | The hourly job's output. |
 | `whatsapp-mcp-backup` | setup | The launcher the hourly job runs, which holds its Full Disk Access grant. |
@@ -225,6 +229,7 @@ Outside that directory, whatsapp-mcp changes only these files:
 | `~/Library/LaunchAgents/com.swade1987.whatsapp-mcp.backup.plist` | setup | The hourly backup job. |
 | `~/Library/Application Support/Claude/claude_desktop_config.json` and its `.bak` | setup | Claude Desktop's configuration and its backup copy. |
 | `~/.cursor/mcp.json` and its `.bak` | setup | Cursor's configuration and its backup copy. |
+| The photos folder, `~/Pictures/WhatsApp` by default | backup, only while `backup-photos` exists | Copies of your photos, one folder per chat. It is outside the state directory, and deleting the state directory does not delete it. See [the backup guide](backup.md#photos). |
 | Claude Code's own configuration | `claude mcp add`, run by setup | Setup changes it only through the `claude` command, never by editing the file. |
 
 WhatsApp's own files are only ever read, never written. [The safety model](safety.md#read-only-access-to-whatsapps-database) explains how.

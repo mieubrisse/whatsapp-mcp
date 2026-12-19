@@ -181,12 +181,14 @@ flowchart TD
     bk[("backup.sqlite")]
     tr["transcribe<br/>(up to 20 new voice notes per run)"]
     cache[("transcripts.sqlite")]
+    photos[("photos folder<br/>(only if turned on)")]
     log["backup.log"]
 
     launchd --> launcher
     launcher -- "spawns as a child,<br/>which inherits the grant" --> cmd
     cmd -- "read-only" --> src
     cmd -- "one IMMEDIATE transaction:<br/>upsert chats and messages,<br/>mark missing rows gone" --> bk
+    cmd -- "copy downloaded photos,<br/>a folder per chat" --> photos
     cmd --> tr
     tr --> cache
     tr -- "fill empty transcripts only" --> bk
@@ -199,14 +201,15 @@ In order, one run:
 2. The launcher spawns `whatsapp-mcp backup` as a child, rather than replacing itself with it, so the child runs under the launcher's Full Disk Access grant.
 3. `backup` opens WhatsApp's databases read-only. If Full Disk Access is missing, it records a `failed` run naming the launcher and the System Settings pane, and exits non-zero.
 4. Inside one write transaction, it upserts every chat and message, saves the old text of any edited message to `message_text_history`, and marks rows WhatsApp no longer has with `gone_from_source_at`. Nothing is deleted; triggers abort any `DELETE` on the `chats` and `messages` tables. On any error the transaction rolls back.
-5. After the copy commits, it transcribes up to 20 voice notes that have no transcript yet, sharing the cache with `serve`. A transcription failure is logged and never fails the run.
-6. It records counts in `backup_runs`, then, still holding the backup lock, writes `backup-snapshot.sqlite`, a complete copy for off-site backup tools. A snapshot failure is logged and never fails the run.
-7. It writes a log line to `backup.log`.
+5. After the copy commits, if the `backup-photos` file exists, it copies each downloaded photo not yet copied into the photos folder it names, one folder per chat, recording each in `messages.photo_copy_path`. A photo that fails is logged and retried next run; copying never fails the run. See [the backup guide](backup.md#photos).
+6. It transcribes up to 20 voice notes that have no transcript yet, sharing the cache with `serve`. A transcription failure is logged and never fails the run.
+7. It records counts in `backup_runs`, then, still holding the backup lock, writes `backup-snapshot.sqlite`, a complete copy for off-site backup tools. A snapshot failure is logged and never fails the run.
+8. It writes a log line to `backup.log`.
 
 Where state lives on disk
 -------------------------
 
-whatsapp-mcp reads one directory it does not own and writes to one it does.
+whatsapp-mcp reads one directory it does not own and writes to one it does, plus a photos folder if you turn on photo copying.
 
 **WhatsApp's data, read only:** `~/Library/Group Containers/group.net.whatsapp.WhatsApp.shared/`
 
@@ -214,7 +217,7 @@ whatsapp-mcp reads one directory it does not own and writes to one it does.
 |---|---|
 | `ChatStorage.sqlite` | Chats, messages, saved drafts (opened with `mode=ro`) |
 | `ContactsV2.sqlite` | Phone numbers for contacts WhatsApp identifies by a private ID (opened with `mode=ro`) |
-| `Message/...` | Voice note audio, read by ffmpeg for transcription |
+| `Message/...` | Voice note audio, read by ffmpeg for transcription, and downloaded photos, read by the backup to copy them |
 
 **whatsapp-mcp's own state:** `~/Library/Application Support/whatsapp-mcp/`, created with mode 0700 so only your user can open it. `serve --state-dir` and `backup --state-dir` change it.
 
@@ -225,8 +228,11 @@ whatsapp-mcp reads one directory it does not own and writes to one it does.
 | `draft.lock` | The cross-process draft lock. Holds no data. |
 | `backup.sqlite` | The backup, mode 0600. |
 | `backup-snapshot.sqlite` | A complete copy of the backup, mode 0600, replaced after each run that worked. |
+| `backup-photos` | Present only while photo copying is on; holds the absolute path of the photos folder. |
 | `backup.log` | Output of the hourly backup job. |
 | `whatsapp-mcp-backup` | The launcher launchd runs. Its Full Disk Access grant is tied to this exact file. |
+
+**The photos folder, only if you turn on photo copying:** `~/Pictures/WhatsApp` unless you chose another with `--photos-dir`. It is outside the state directory. Folders are mode 0700 and photos mode 0600. See [the backup guide](backup.md#photos).
 
 **The launchd job:** `~/Library/LaunchAgents/com.swade1987.whatsapp-mcp.backup.plist`.
 

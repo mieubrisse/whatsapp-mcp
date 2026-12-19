@@ -32,6 +32,7 @@ type Report struct {
 	ChatsInSource, MessagesInSource              int
 	MessagesAdded, MessagesUpdated, MessagesGone int
 	TranscriptsAdded                             int
+	PhotosCopied                                 int
 }
 
 // Upserts write a row only when something in it would change, so a repeat run writes nothing.
@@ -105,6 +106,9 @@ func (b *Backup) Run(ctx context.Context, src Source, tr Transcriber, version st
 	if err := b.sync(ctx, src, &rep); err != nil {
 		return rep, errors.Join(err, b.finishFailed(context.WithoutCancel(ctx), rep.RunID, err))
 	}
+	if b.photosDir != "" {
+		rep.PhotosCopied = b.copyPhotos(ctx, b.photosDir)
+	}
 	if tr != nil {
 		rep.TranscriptsAdded = b.transcribe(ctx, tr)
 	}
@@ -112,9 +116,9 @@ func (b *Backup) Run(ctx context.Context, src Source, tr Transcriber, version st
 	// error is cleared in case a run that did not hold the backup lock marked this one interrupted.
 	_, err = b.db.ExecContext(context.WithoutCancel(ctx), `UPDATE backup_runs SET status = 'ok', error = NULL, finished_at = ?,
 		chats_in_source = ?, messages_in_source = ?, messages_added = ?, messages_updated = ?, messages_gone = ?,
-		transcripts_added = ?
+		transcripts_added = ?, photos_copied = ?
 		WHERE run_id = ?`, now(), rep.ChatsInSource, rep.MessagesInSource, rep.MessagesAdded, rep.MessagesUpdated,
-		rep.MessagesGone, rep.TranscriptsAdded, rep.RunID)
+		rep.MessagesGone, rep.TranscriptsAdded, rep.PhotosCopied, rep.RunID)
 	if err != nil {
 		return rep, fmt.Errorf("finish backup run: %w", err)
 	}

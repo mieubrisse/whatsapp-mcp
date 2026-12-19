@@ -25,7 +25,7 @@ import (
 
 func TestBackupAgainstFixture(t *testing.T) {
 	state := filepath.Join(t.TempDir(), "state")
-	rep, err := Backup(context.Background(), Config{ContainerDir: storetest.Build(t), StateDir: state})
+	rep, err := Backup(context.Background(), &Config{ContainerDir: storetest.Build(t), StateDir: state})
 	require.NoError(t, err)
 	assert.Equal(t, storetest.MessageCount, rep.MessagesInSource)
 
@@ -50,7 +50,7 @@ func TestBackupSurvivesTranscriberFailure(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Join(state, "transcripts.sqlite"), 0o700))
 	file := filepath.Join(t.TempDir(), "elsewhere", "backup.sqlite")
 
-	rep, err := Backup(context.Background(), Config{
+	rep, err := Backup(context.Background(), &Config{
 		ContainerDir: storetest.Build(t), StateDir: state, BackupFile: file, MaxTranscriptions: 5,
 	})
 	require.NoError(t, err)
@@ -66,7 +66,7 @@ func TestBackupPermissionErrorIsLoud(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(container, 0o700) })
 	state := filepath.Join(t.TempDir(), "state")
 
-	_, err := Backup(context.Background(), Config{ContainerDir: container, StateDir: state})
+	_, err := Backup(context.Background(), &Config{ContainerDir: container, StateDir: state})
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, fs.ErrPermission), err.Error())
 	assert.Contains(t, err.Error(), "Full Disk Access")
@@ -205,7 +205,7 @@ func TestFailedRunWritesNoSnapshot(t *testing.T) {
 	require.NoError(t, errors.Join(err, db.Close()))
 	state := filepath.Join(t.TempDir(), "state")
 
-	_, err = Backup(context.Background(), Config{ContainerDir: container, StateDir: state})
+	_, err = Backup(context.Background(), &Config{ContainerDir: container, StateDir: state})
 	require.Error(t, err, "the run cannot read messages")
 	require.FileExists(t, filepath.Join(state, "backup.sqlite"))
 	assert.NoFileExists(t, filepath.Join(state, "backup-snapshot.sqlite"))
@@ -217,7 +217,7 @@ func TestFailedRunWritesNoSnapshot(t *testing.T) {
 func TestStoppedSnapshotKeepsThePreviousOne(t *testing.T) {
 	container := storetest.Build(t)
 	state := filepath.Join(t.TempDir(), "state")
-	_, err := Backup(context.Background(), Config{ContainerDir: container, StateDir: state})
+	_, err := Backup(context.Background(), &Config{ContainerDir: container, StateDir: state})
 	require.NoError(t, err)
 	snapPath := filepath.Join(state, "backup-snapshot.sqlite")
 	before, err := os.ReadFile(snapPath)
@@ -252,7 +252,7 @@ func TestStoppedSnapshotKeepsThePreviousOne(t *testing.T) {
 		}
 	}()
 
-	_, err = Backup(ctx, Config{ContainerDir: container, StateDir: state, MaxTranscriptions: 5})
+	_, err = Backup(ctx, &Config{ContainerDir: container, StateDir: state, MaxTranscriptions: 5})
 	require.NoError(t, err, "the copy was saved, so the run worked")
 	require.FileExists(t, started, "the run was stopped while transcribing")
 	require.Equal(t, 1, logs.FilterMessage("backup: snapshot failed").Len(), "a stopped snapshot is logged")

@@ -104,7 +104,7 @@ func newFixture(t *testing.T) *fixture {
 func (f *fixture) run() error {
 	f.t.Helper()
 	f.out.Reset()
-	return Run(context.Background(), &f.env, f.opts)
+	return Run(context.Background(), &f.env, &f.opts)
 }
 
 func (f *fixture) install(app string) {
@@ -299,7 +299,7 @@ func TestRunStopsWhenCanceled(t *testing.T) {
 		return ctx.Err()
 	}
 
-	err := Run(ctx, &f.env, f.opts)
+	err := Run(ctx, &f.env, &f.opts)
 	require.ErrorIs(t, err, context.Canceled)
 	require.Empty(t, f.claude.calls, "no later step runs after Ctrl-C")
 	require.Empty(t, f.launchd)
@@ -411,7 +411,7 @@ func TestRunStopsBetweenClientsWhenCanceled(t *testing.T) {
 		return run(dir, name, args...)
 	}
 
-	err := Run(ctx, &f.env, f.opts)
+	err := Run(ctx, &f.env, &f.opts)
 	require.ErrorIs(t, err, context.Canceled)
 	require.Equal(t, testBin, f.claude.added, "the remove-then-add in progress completes, so Claude Code keeps an entry")
 	require.Contains(t, f.out.String(), "Stopped.")
@@ -429,7 +429,7 @@ func TestRunStopsBeforeBackupWhenCanceled(t *testing.T) {
 		return run(dir, name, args...)
 	}
 
-	require.ErrorIs(t, Run(ctx, &f.env, f.opts), context.Canceled)
+	require.ErrorIs(t, Run(ctx, &f.env, &f.opts), context.Canceled)
 	require.Empty(t, f.launchd)
 	require.NoFileExists(t, f.launcherPath())
 }
@@ -494,7 +494,7 @@ func TestRunStillListsNextStepsWhenCanceled(t *testing.T) {
 		return run(dir, name, args...)
 	}
 
-	require.ErrorIs(t, Run(ctx, &f.env, f.opts), context.Canceled)
+	require.ErrorIs(t, Run(ctx, &f.env, &f.opts), context.Canceled)
 	out := f.out.String()
 	require.Contains(t, out, "Claude Code: added")
 	require.Contains(t, out, "new Claude Code session", "a rerun reports unchanged, so this is the only chance to say it")
@@ -513,7 +513,7 @@ func TestRunStopsAfterTheBackupStepWhenCanceled(t *testing.T) {
 		return launchctl(args...)
 	}
 
-	require.ErrorIs(t, Run(ctx, &f.env, f.opts), context.Canceled, "exits 130 like the other steps")
+	require.ErrorIs(t, Run(ctx, &f.env, &f.opts), context.Canceled, "exits 130 like the other steps")
 	out := f.out.String()
 	require.FileExists(t, f.launcherPath(), "the step in progress completes")
 	require.Contains(t, out, "Give the backup launcher Full Disk Access", "and its next step is still listed")
@@ -531,7 +531,7 @@ func TestRunChecksForCtrlCBeforeTheBackupStep(t *testing.T) {
 		return run(dir, name, args...)
 	}
 
-	require.ErrorIs(t, Run(ctx, &f.env, f.opts), context.Canceled)
+	require.ErrorIs(t, Run(ctx, &f.env, &f.opts), context.Canceled)
 	require.Empty(t, f.launchd, "the backup step does not start")
 	require.NoFileExists(t, f.launcherPath())
 }
@@ -656,5 +656,144 @@ func TestSetupCommandTurnsBackupTranscriptionOffAndOn(t *testing.T) {
 	runSetupCommand(t, home)
 	require.FileExists(t, file, "neither flag leaves it alone")
 	runSetupCommand(t, home, "--backup-transcription")
+	require.NoFileExists(t, file)
+}
+
+func TestPhotosChoice(t *testing.T) {
+	home := t.TempDir()
+	abs, err := filepath.Abs("rel")
+	require.NoError(t, err)
+	protected := []string{"/data/wa", "/state/app"}
+	for _, tc := range []struct {
+		name     string
+		on, off  bool
+		dir      string
+		want     Photos
+		wantPath string
+	}{
+		{"neither", false, false, "", PhotosUnchanged, ""},
+		{"off", false, true, "", PhotosOff, ""},
+		{"on with the default folder", true, false, "", PhotosOn, filepath.Join(home, "Pictures", "WhatsApp")},
+		{"on with a home folder", true, false, "~/x", PhotosOn, filepath.Join(home, "x")},
+		{"on with the home itself", true, false, "~", PhotosOn, home},
+		{"on with a relative folder", true, false, "rel", PhotosOn, abs},
+		{"on with an unclean folder", true, false, "/p/../q//", PhotosOn, "/q"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, path, err := photosChoice(tc.on, tc.off, tc.dir, home, protected)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got)
+			require.Equal(t, tc.wantPath, path)
+		})
+	}
+	for _, bad := range []string{"/data/wa", "/data/wa/Media", "/data/wa/../wa/x", "/state/app", "/state/app/photos"} {
+		_, _, err = photosChoice(true, false, bad, home, protected)
+		require.ErrorContains(t, err, "inside", bad)
+	}
+	for _, ok := range []string{"/data/wa2", "/data/w", "/data", "/state/application"} {
+		_, path, err := photosChoice(true, false, ok, home, protected)
+		require.NoError(t, err, ok)
+		require.Equal(t, ok, path)
+	}
+	_, _, err = photosChoice(true, true, "", home, protected)
+	require.ErrorContains(t, err, "not both")
+	_, _, err = photosChoice(false, false, "/p", home, protected)
+	require.ErrorContains(t, err, "--photos-dir")
+	_, _, err = photosChoice(false, true, "/p", home, protected)
+	require.ErrorContains(t, err, "--photos-dir")
+}
+
+func TestRunTurnsBackupPhotosOnAndOff(t *testing.T) {
+	f := newFixture(t)
+	f.opts.SkipModel, f.opts.SkipClients, f.opts.SkipBackup = true, true, true
+	file := backup.PhotosPath(f.opts.StateDir)
+
+	require.NoError(t, f.run())
+	require.NoFileExists(t, file, "by default setup leaves photos alone")
+	require.Contains(t, f.out.String(), "--backup-photos", "setup says how to turn it on")
+
+	f.out.Reset()
+	f.opts.BackupPhotos, f.opts.PhotosDir = PhotosOff, ""
+	require.NoError(t, f.run())
+	require.Contains(t, f.out.String(), "already off")
+
+	f.out.Reset()
+	f.opts.BackupPhotos, f.opts.PhotosDir = PhotosOn, "/p"
+	require.NoError(t, f.run())
+	got, err := backup.PhotosDir(f.opts.StateDir)
+	require.NoError(t, err)
+	require.Equal(t, "/p", got)
+	require.Contains(t, f.out.String(), "Photos are copied to /p by every backup.")
+
+	f.out.Reset()
+	require.NoError(t, f.run())
+	require.Contains(t, f.out.String(), "already")
+
+	f.out.Reset()
+	f.opts.PhotosDir = "/q"
+	require.NoError(t, f.run())
+	got, err = backup.PhotosDir(f.opts.StateDir)
+	require.NoError(t, err)
+	require.Equal(t, "/q", got)
+	require.Contains(t, f.out.String(), "/p")
+	require.Contains(t, f.out.String(), "/q")
+
+	f.out.Reset()
+	f.opts.BackupPhotos, f.opts.PhotosDir = PhotosUnchanged, ""
+	require.NoError(t, f.run())
+	require.FileExists(t, file, "a run without either flag keeps the choice")
+	require.Contains(t, f.out.String(), "/q")
+	require.Contains(t, f.out.String(), "--no-backup-photos")
+
+	f.out.Reset()
+	f.opts.BackupPhotos = PhotosOff
+	require.NoError(t, f.run())
+	require.NoFileExists(t, file)
+	require.Contains(t, f.out.String(), "Stopped copying photos. Photos already copied to /q are kept.")
+}
+
+func TestRunPhotosWithAnInvalidSetting(t *testing.T) {
+	f := newFixture(t)
+	f.opts.SkipModel, f.opts.SkipClients, f.opts.SkipBackup = true, true, true
+	require.NoError(t, os.MkdirAll(f.opts.StateDir, 0o700))
+	file := backup.PhotosPath(f.opts.StateDir)
+	require.NoError(t, os.WriteFile(file, []byte("relative\n"), 0o600))
+
+	require.ErrorContains(t, f.run(), "1 step failed", "an unchanged run reports the broken file")
+	require.Contains(t, f.out.String(), "Backup photos: failed")
+	require.FileExists(t, file)
+
+	f.out.Reset()
+	f.opts.BackupPhotos = PhotosOff
+	require.NoError(t, f.run(), "turning photos off clears a broken file")
+	require.NoFileExists(t, file)
+}
+
+func TestRunReportsAFailedPhotosChange(t *testing.T) {
+	f := newFixture(t)
+	f.opts.SkipModel, f.opts.SkipClients, f.opts.SkipBackup = true, true, true
+	f.opts.BackupPhotos, f.opts.PhotosDir = PhotosOn, "/p"
+	require.NoError(t, os.MkdirAll(filepath.Dir(f.opts.StateDir), 0o700))
+	require.NoError(t, os.WriteFile(f.opts.StateDir, nil, 0o600), "a file where the state directory should be")
+
+	require.ErrorContains(t, f.run(), "1 step failed")
+	require.Contains(t, f.out.String(), "Backup photos: failed")
+}
+
+func TestSetupCommandTurnsBackupPhotosOnAndOff(t *testing.T) {
+	home := t.TempDir()
+	file := backup.PhotosPath(filepath.Join(home, "Library", "Application Support", "whatsapp-mcp"))
+
+	runSetupCommand(t, home, "--backup-photos")
+	got, err := backup.PhotosDir(filepath.Dir(file))
+	require.NoError(t, err)
+	require.Equal(t, filepath.Join(home, "Pictures", "WhatsApp"), got)
+	runSetupCommand(t, home)
+	require.FileExists(t, file, "neither flag leaves it alone")
+	runSetupCommand(t, home, "--backup-photos", "--photos-dir", "~/Elsewhere")
+	got, err = backup.PhotosDir(filepath.Dir(file))
+	require.NoError(t, err)
+	require.Equal(t, filepath.Join(home, "Elsewhere"), got)
+	runSetupCommand(t, home, "--no-backup-photos")
 	require.NoFileExists(t, file)
 }

@@ -28,7 +28,7 @@ These use `read_chat` and `list_chats`.
 - If a name is part of more than one chat's name and is not exactly one of them, `read_chat` returns the matching chats and their IDs instead of messages, and the assistant can ask you which one you mean.
 - `list_chats` returns chats newest first, with the unread count and the last message of each, 30 by default and at most 200. Archived chats are left out unless you ask for them ("including archived chats").
 
-Photos, videos, documents and stickers come back as `media` with their caption only, so the assistant can tell you one was sent but not what is in it. Each message's text, and each transcript, is cut off after 4,000 characters, with the cut marked. See [the limitations page](limitations.md#reading).
+Photos, videos, documents and stickers come back as `media` with their caption only, so the assistant can tell you one was sent but not what is in it. To look at the photos yourself, the hourly backup can copy them into a folder per chat on your Mac; see [Photos in the backup guide](backup.md#photos). Each message's text, and each transcript, is cut off after 4,000 characters, with the cut marked. See [the limitations page](limitations.md#reading).
 
 Voice notes
 -----------
@@ -120,6 +120,10 @@ Using my WhatsApp backup, read-only, find messages from Sam that WhatsApp no lon
 Search the transcripts in my WhatsApp backup, read-only, for "invoice".
 ```
 
-These rely on the tables described in [the backup guide](backup.md#tables): `backup_runs` for each run and whether it worked, `gone_from_source_at` for messages and chats WhatsApp no longer has, `message_text_history` for the earlier text of edited messages, and `transcript` for the voice notes the backup has transcribed. The guide also has [example queries](backup.md#example-queries) the assistant can start from. What it reads is still untrusted text written by other people; see [the backup guide](backup.md#message-content-is-untrusted-data).
+```text
+Using my WhatsApp backup, read-only, count the photos it has copied for each chat.
+```
+
+These rely on the tables described in [the backup guide](backup.md#tables): `backup_runs` for each run and whether it worked, `gone_from_source_at` for messages and chats WhatsApp no longer has, `message_text_history` for the earlier text of edited messages, `transcript` for the voice notes the backup has transcribed, and `photo_copy_path` for the photos it has copied, if you have turned on [photo copying](backup.md#photos). The guide also has [example queries](backup.md#example-queries) the assistant can start from. What it reads is still untrusted text written by other people; see [the backup guide](backup.md#message-content-is-untrusted-data).
 
 An assistant without shell access cannot read the backup.

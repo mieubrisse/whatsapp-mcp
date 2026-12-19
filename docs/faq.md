@@ -29,7 +29,7 @@ No, by design. whatsapp-mcp places a draft in a chat's message box and stops. Yo
 
 ### Where does my data go?
 
-Nowhere, as far as whatsapp-mcp is concerned. It reads WhatsApp's database on your Mac, transcribes voice notes on your Mac with whisper.cpp, and writes its cache and backup to `~/Library/Application Support/whatsapp-mcp/`, readable only by your user. Apart from downloading the transcription model once during setup, it makes no network connections and collects no telemetry.
+Nowhere, as far as whatsapp-mcp is concerned. It reads WhatsApp's database on your Mac, transcribes voice notes on your Mac with whisper.cpp, and writes its cache and backup to `~/Library/Application Support/whatsapp-mcp/`, readable only by your user. If you turn on [photo copying](backup.md#photos), the backup also writes copies of your photos to a folder on your Mac, `~/Pictures/WhatsApp` unless you choose another, again readable only by your user. Apart from downloading the transcription model once during setup, it makes no network connections and collects no telemetry.
 
 Your MCP client is a different matter. The messages your AI assistant reads through whatsapp-mcp are passed to whichever model the client uses, and if that model runs in the cloud, they go to its provider. Check your client's privacy terms. See [the safety model](safety.md#your-data-stays-on-your-mac).
 
@@ -59,6 +59,10 @@ Two things depend on how your client runs it. macOS grants Full Disk Access and 
 ### Why did a draft get refused?
 
 Because whatsapp-mcp could not be sure the draft would land in the right, empty message box without getting in your way, for example because you were using WhatsApp or the chat already had text in it. The error says what to do. Every rule is listed in [the safety model](safety.md#when-drafting-refuses), and common cases are in [the troubleshooting guide](troubleshooting.md).
+
+### Can it save my WhatsApp photos?
+
+Yes, if you turn it on. The hourly backup can copy each photo WhatsApp has downloaded to your Mac, the ones you sent as well as the ones you received, into a folder per chat, `~/Pictures/WhatsApp` unless you choose another, so you can browse them in Finder. It is off by default, and you turn it on with one setup command. Only photos are copied, not videos, documents or voice notes, and your assistant still cannot see what is in a photo. A copy stays on your Mac after the message is deleted in WhatsApp, by you, the sender or a disappearing-messages timer, if a backup copied it before then. [The backup guide](backup.md#photos) explains how to turn it on, where the files go and how much disk space they use.
 
 ### How do I uninstall it?
 

@@ -102,7 +102,7 @@ Read-only access to WhatsApp's database
 
 `pkg/store` opens `ChatStorage.sqlite` and `ContactsV2.sqlite` with SQLite's `mode=ro`, which makes every write fail at the database layer. `TestOpenIsReadOnly` in `pkg/store/store_test.go` opens a database this way and checks that an `INSERT` fails.
 
-whatsapp-mcp never modifies WhatsApp's data. (SQLite may still touch its own shared-memory index file beside a database in WAL mode when a reader opens it; that file holds no messages.) The backup reads the same way and writes only to its own file, `backup.sqlite`. See [the backup guide](backup.md).
+whatsapp-mcp never modifies WhatsApp's data. (SQLite may still touch its own shared-memory index file beside a database in WAL mode when a reader opens it; that file holds no messages.) The backup reads the same way. It writes only to its own files, `backup.sqlite` and `backup-snapshot.sqlite`, and, if you turn on [photo copying](backup.md#photos), to the photos folder you chose. The photo copier only reads WhatsApp's files, and skips anything that is not a regular file (a symlink, for example). See [the backup guide](backup.md).
 
 Your data stays on your Mac
 ---------------------------
@@ -112,6 +112,7 @@ Apart from downloading the transcription model once during setup, whatsapp-mcp m
 - **Reading** queries WhatsApp's local database files.
 - **Voice notes** are transcribed on your Mac by ffmpeg and whisper.cpp (`whisper-cli`), using a model file stored in `~/Library/Application Support/whatsapp-mcp/models/`. The audio never leaves your Mac. Each transcription writes a temporary WAV file under your user's temporary directory (`$TMPDIR`) and removes it when done.
 - **Transcripts and the backup** are written to `~/Library/Application Support/whatsapp-mcp/`, a directory only your user can open (mode 0700), in files only your user can read (mode 0600).
+- **Photo copies**, if you turn on [photo copying](backup.md#photos), are written to a folder outside that directory, `~/Pictures/WhatsApp` unless you chose another. Its folders are mode 0700 and the photos in them mode 0600, so only your user can open them. The backup tightens the top folder to 0700 even if it already existed.
 
 What leaves your Mac is decided by your MCP client. When your AI assistant calls a tool, whatsapp-mcp returns the result to the client, and the client passes it to whatever model it uses. If that model runs in the cloud, the messages the assistant reads go to that provider under your agreement with them. whatsapp-mcp cannot see or change that, so choose your client and model with this in mind.
 
