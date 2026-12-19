@@ -7,3 +7,9 @@ import _ "embed" // for go:embed
 //
 //go:embed com.swade1987.whatsapp-mcp.backup.plist.in
 var BackupPlist string
+
+// ServePlist is the template for the job that runs `serve --http` in the login session. `http install`
+// replaces @BIN@, @ADDR@, @BACKUP_EVERY@, @HOME@ and @LOG@.
+//
+//go:embed com.mieubrisse.whatsapp-mcp.serve.plist.in
+var ServePlist string

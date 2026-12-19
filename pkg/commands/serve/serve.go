@@ -1,15 +1,18 @@
-// Package serve implements `whatsapp-mcp serve`, the MCP server an MCP client talks to over stdio.
+// Package serve implements `whatsapp-mcp serve`, the MCP server an MCP client talks to over stdio,
+// or over HTTP on a loopback address with --http.
 package serve
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"path/filepath"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/urfave/cli/v2"
 
+	backupcmd "github.com/swade1987/whatsapp-mcp/pkg/commands/backup"
 	"github.com/swade1987/whatsapp-mcp/pkg/common"
 	"github.com/swade1987/whatsapp-mcp/pkg/draft"
 	"github.com/swade1987/whatsapp-mcp/pkg/store"
@@ -42,45 +45,107 @@ func cancelWith(stop context.Context) mcp.Middleware {
 	}
 }
 
-// Execute opens the real store, transcriber and drafter and serves over stdio.
-// stdout carries the protocol; logs go to stderr. The first Ctrl-C or SIGTERM stops it cleanly; a
-// second one ends it at once, in case stopping hangs.
+// Execute serves over stdio, or over HTTP when --http is given. Over stdio, stdout carries the
+// protocol; logs go to stderr either way. The first Ctrl-C or SIGTERM stops it cleanly; a second one
+// ends it at once, in case stopping hangs.
 func Execute(c *cli.Context) error {
 	ctx, stop := common.SignalContextExitOnSecond(c.Context)
 	defer stop()
+	if c.String("http") != "" {
+		return executeHTTP(ctx, c)
+	}
+	if c.Duration("backup-every") > 0 {
+		return cli.Exit("whatsapp-mcp serve: --backup-every only works with --http", 1)
+	}
 	st, err := store.Open(c.String("container-dir"))
 	if err != nil {
 		return err
 	}
 	defer func() { _ = st.Close() }()
+	tr, err := newTranscriber(c.String("state-dir"))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tr.Close() }()
+	s := &Server{Store: st, Voice: tr, Drafter: draft.New(st, draftEnv(c.String("state-dir")))}
+	return Run(ctx, s, &mcp.StdioTransport{})
+}
 
-	state := c.String("state-dir")
+// executeHTTP serves over HTTP. Unlike stdio, it does not open WhatsApp's data until the first tool
+// call, and starts even when that data cannot be read yet: run as a LaunchAgent, it must stay up so
+// its Full Disk Access can be granted. Opening the data at startup would also be wrong, because
+// without a grant macOS can hold the open while it asks the user, and nothing would be served until
+// they answered. Each tool call tries to open the data again until it can (see lazyStore).
+func executeHTTP(ctx context.Context, c *cli.Context) error {
+	addr, state := c.String("http"), c.String("state-dir")
+	if err := CheckLoopback(addr); err != nil {
+		return cli.Exit("whatsapp-mcp serve: "+err.Error(), 1)
+	}
+	token, err := LoadOrCreateToken(state)
+	if err != nil {
+		return cli.Exit("whatsapp-mcp serve: "+err.Error(), 1)
+	}
+	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", addr)
+	if err != nil {
+		return fmt.Errorf("listen on %s: %w", addr, err)
+	}
+	defer func() { _ = ln.Close() }()
+	tr, err := newTranscriber(state)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tr.Close() }()
+
+	s := &Server{Voice: tr}
+	lazy := newLazyStore(c.String("container-dir"), s, draftEnv(state))
+	defer lazy.Close()
+	if every := c.Duration("backup-every"); every > 0 {
+		go backupLoop(ctx, every, &backupcmd.Config{
+			ContainerDir:      c.String("container-dir"),
+			StateDir:          state,
+			MaxTranscriptions: c.Int("backup-max-transcriptions"),
+			Version:           common.AppVersion.Summary,
+			GrantHolder:       executablePath(),
+		})
+	}
+	return ServeHTTP(ctx, s, ln, token, lazy.Middleware())
+}
+
+func newTranscriber(state string) (*transcribe.Transcriber, error) {
 	tcfg := transcribe.DefaultConfig()
 	tcfg.StateDir = state
 	tcfg.Model = filepath.Join(state, "models", "ggml-large-v3-turbo.bin")
 	tr, err := transcribe.New(tcfg)
 	if err != nil {
-		return fmt.Errorf("start transcriber: %w", err)
+		return nil, fmt.Errorf("start transcriber: %w", err)
 	}
-	defer func() { _ = tr.Close() }()
+	return tr, nil
+}
 
+func draftEnv(state string) draft.Env {
 	env := draft.DefaultEnv()
 	env.LockPath = filepath.Join(state, "draft.lock")
-
-	s := &Server{Store: st, Voice: tr, Drafter: draft.New(st, env)}
-	return Run(ctx, s, &mcp.StdioTransport{})
+	return env
 }
 
 func init() {
 	common.RegisterCommand(&cli.Command{
-		Name:        "serve",
-		Usage:       "serve WhatsApp tools to an MCP client over stdio",
-		Description: "Runs the MCP server. Your MCP client starts this command and talks to it over stdin and stdout.",
-		Before:      common.Before,
+		Name:  "serve",
+		Usage: "serve WhatsApp tools to an MCP client over stdio, or over HTTP with --http",
+		Description: "Runs the MCP server. By default your MCP client starts this command and talks to it over stdin and stdout. " +
+			"With --http it listens on a loopback address instead, for clients that connect over HTTP with the bearer token " +
+			"in <state-dir>/" + TokenFile + " (created on first run, mode 0600).",
+		Before: common.Before,
 		Flags: append(common.Flags(),
 			&cli.StringFlag{Name: "container-dir", Usage: "WhatsApp's group container directory", Value: store.DefaultContainerDir()},
 			&cli.StringFlag{Name: "state-dir", Usage: "where transcripts, models and the draft lock live",
 				Value: transcribe.DefaultConfig().StateDir},
+			&cli.StringFlag{Name: "http", Usage: "serve over streamable HTTP on this loopback host:port (for example " +
+				DefaultHTTPAddr + ") instead of stdio; every request must carry the bearer token"},
+			&cli.DurationFlag{Name: "backup-every", Usage: "with --http, also run the backup in this process this often " +
+				"(for example 1h); 0 means never"},
+			&cli.IntFlag{Name: "backup-max-transcriptions", Usage: "with --backup-every, most voice notes each backup " +
+				"transcribes; 0, the default, transcribes none in the background"},
 		),
 		Action: Execute,
 	})

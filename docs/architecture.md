@@ -1,7 +1,7 @@
 Architecture
 ============
 
-whatsapp-mcp is one Go binary for macOS with commands such as `serve` and `backup`. `whatsapp-mcp serve` is the MCP server your MCP client starts and talks to over stdin and stdout. `whatsapp-mcp backup` copies WhatsApp's messages into a private database, and an hourly launchd job runs it through a small launcher program. This page shows how the pieces fit, what `draft_message` checks before it touches WhatsApp, and where each file lives on disk.
+whatsapp-mcp is one Go binary for macOS with commands such as `serve` and `backup`. `whatsapp-mcp serve` is the MCP server your MCP client starts and talks to over stdin and stdout, or, with `--http`, a long-running server that clients reach over local HTTP. `whatsapp-mcp backup` copies WhatsApp's messages into a private database, and an hourly launchd job runs it through a small launcher program. This page shows how the pieces fit, what `draft_message` checks before it touches WhatsApp, and where each file lives on disk.
 
 For the reasoning behind these choices, see [the design decisions page](design.md). For the guarantees they add up to, see [the safety model](safety.md).
 
@@ -62,6 +62,7 @@ flowchart LR
 | `pkg/draft` | The drafting procedure: every refusal check, the cross-process lock, navigation, and read-back verification. |
 | `pkg/draft/ax` | The cgo layer over the macOS Accessibility API. It reads element attributes, presses chat-list rows, and sets the message box's value. Nothing else. |
 | `pkg/backup`, `pkg/commands/backup` | The `backup` command and the backup database it writes. |
+| `pkg/commands/httpagent` | The `http` command: installs `serve --http` as a LaunchAgent from its own copy of the binary, and prints the header clients send. `serve --http` itself is in `pkg/commands/serve/http.go`. See [the configuration guide](configuration.md#serving-over-http-from-a-launchagent). |
 | `cmd/whatsapp-mcp-backup` | The launcher launchd runs every hour. It holds the Full Disk Access grant and starts `whatsapp-mcp backup` as a child process. |
 
 How a tool call flows
@@ -231,11 +232,14 @@ whatsapp-mcp reads one directory it does not own and writes to one it does, plus
 | `backup-photos` | Present only while photo copying is on; holds the absolute path of the photos folder. |
 | `backup.log` | Output of the hourly backup job. |
 | `whatsapp-mcp-backup` | The launcher launchd runs. Its Full Disk Access grant is tied to this exact file. |
+| `bin/whatsapp-mcp` | Only when serving over HTTP: the copy of whatsapp-mcp the server's LaunchAgent runs. Its Full Disk Access and Accessibility grants are tied to this exact build. |
+| `http-token` | Only when serving over HTTP: the bearer token, mode 0600. |
+| `serve.log` | Only when serving over HTTP: the server's log. |
 
 **The photos folder, only if you turn on photo copying:** `~/Pictures/WhatsApp` unless you chose another with `--photos-dir`. It is outside the state directory. Folders are mode 0700 and photos mode 0600. See [the backup guide](backup.md#photos).
 
-**The launchd job:** `~/Library/LaunchAgents/com.swade1987.whatsapp-mcp.backup.plist`.
+**The launchd jobs:** `~/Library/LaunchAgents/com.swade1987.whatsapp-mcp.backup.plist`, and, only when serving over HTTP, `~/Library/LaunchAgents/com.mieubrisse.whatsapp-mcp.serve.plist`.
 
 **Temporary files:** each transcription writes a WAV file to a fresh directory under the system temporary directory and removes it when done.
 
-Logs from `serve` go to stderr, because stdout carries the MCP protocol. Your MCP client decides where stderr ends up.
+Logs from `serve` go to stderr, because stdout carries the MCP protocol. Your MCP client decides where stderr ends up; for the HTTP LaunchAgent, launchd writes them to `serve.log`.

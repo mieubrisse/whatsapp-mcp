@@ -13,8 +13,10 @@ import (
 // lsappinfoTimeout bounds each lsappinfo run.
 const lsappinfoTimeout = 2 * time.Second
 
-// bundleIDLine matches lsappinfo's `bundleID="..."` line.
-var bundleIDLine = regexp.MustCompile(`bundleID="([^"]+)"`)
+// bundleIDLine matches the bundle id in `lsappinfo info -only bundleid` output. Older macOS prints
+// it as `bundleID="..."`; macOS 26 prints `"CFBundleIdentifier"="..."` (measured on 26.6), which the
+// older pattern alone did not match, so every draft refused as if WhatsApp might be frontmost.
+var bundleIDLine = regexp.MustCompile(`(?:bundleID|"CFBundleIdentifier")="([^"]+)"`)
 
 // FrontmostBundleID returns the bundle identifier of the active application,
 // the one that receives keyboard input, or "" if it cannot be determined.

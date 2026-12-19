@@ -33,6 +33,8 @@ Everything is in `~/Library/Application Support/whatsapp-mcp/`, a directory only
 
 The job itself is defined in `~/Library/LaunchAgents/com.swade1987.whatsapp-mcp.backup.plist`.
 
+If you [serve over HTTP from a LaunchAgent](configuration.md#serving-over-http-from-a-launchagent), that server can run the backup instead: install it with `whatsapp-mcp http install --backup-every 1h`. Its backups use the same files and lock, copy photos if `backup-photos` exists, and transcribe no voice notes unless the server is given `--backup-max-transcriptions`. The server's binary then holds the only Full Disk Access grant, so you can remove the hourly job and its launcher as in [the installation guide](installation.md#uninstall). Its runs log to `serve.log`, not `backup.log`.
+
 Setting up the hourly job
 -------------------------
 

@@ -34,6 +34,8 @@ const (
 	keyChatID = "chat_id"
 	keyText   = "text"
 	keyName   = "name"
+	// testClient is the name the tests' MCP clients give themselves.
+	testClient = "test"
 )
 
 type fakeDrafter struct {
@@ -73,7 +75,7 @@ func connect(t *testing.T, voice Annotator, d Drafter) *mcp.ClientSession {
 	srv := (&Server{Store: st, Voice: voice, Drafter: d}).New()
 	_, err = srv.Connect(ctx, srvT, nil)
 	require.NoError(t, err)
-	cs, err := mcp.NewClient(&mcp.Implementation{Name: "test"}, nil).Connect(ctx, cliT, nil)
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: testClient}, nil).Connect(ctx, cliT, nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = cs.Close() })
 	return cs
@@ -259,7 +261,7 @@ func TestServeSubprocessSpeaksOnlyMCPOnStdout(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	cs, err := mcp.NewClient(&mcp.Implementation{Name: "test"}, nil).Connect(ctx, &mcp.CommandTransport{Command: cmd}, nil)
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: testClient}, nil).Connect(ctx, &mcp.CommandTransport{Command: cmd}, nil)
 	require.NoError(t, err, "serve must start and answer initialize")
 	tools, err := cs.ListTools(ctx, nil)
 	require.NoError(t, err)

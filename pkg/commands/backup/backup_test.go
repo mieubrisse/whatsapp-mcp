@@ -84,6 +84,22 @@ func TestBackupPermissionErrorIsLoud(t *testing.T) {
 	assert.Contains(t, msg, "Full Disk Access")
 }
 
+func TestBackupPermissionErrorNamesGrantHolder(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	container := storetest.Build(t)
+	require.NoError(t, os.Chmod(container, 0o000))
+	t.Cleanup(func() { _ = os.Chmod(container, 0o700) })
+	state := filepath.Join(t.TempDir(), "state")
+
+	holder := "/somewhere/bin/whatsapp-mcp"
+	_, err := Backup(context.Background(), &Config{ContainerDir: container, StateDir: state, GrantHolder: holder})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "Grant it to "+holder+" in System Settings")
+	assert.NotContains(t, err.Error(), LauncherPath(state))
+}
+
 func TestBackupCommandRegistered(t *testing.T) {
 	for _, c := range common.GetCommands() {
 		if c.Name != "backup" {
