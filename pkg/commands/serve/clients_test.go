@@ -38,7 +38,7 @@ func TestCheckAllowHost(t *testing.T) {
 	for _, bad := range []string{"", "mac.example.ts.net", ":47614", "mac.example:", "mac.example:0", "mac.example:99999",
 		"mac.example:+1", "mac.example:01", "mac:47614", "mac.example.:47614", "localhost.:1", "localhost:47614",
 		"a.localhost:1", "127.0.0.1:47614", "127.1:1", "2130706433:1", "0x7f000001:1", "100.64.0.1:47614", "[::1]:1",
-		"http://mac.example:1", "mac.example:1/mcp", "user@mac.example:1", "mac example:1", "mac.example:1?x=1", "-a.example:1"} {
+		"[mac.example]:1", "http://mac.example:1", "mac.example:1/mcp", "user@mac.example:1", "mac example:1", "mac.example:1?x=1", "-a.example:1"} {
 		_, err := CheckAllowHost(bad)
 		require.Error(t, err, bad)
 	}
@@ -56,11 +56,12 @@ func TestCheckProxy(t *testing.T) {
 		hosts []string
 		msg   string
 	}{
-		"no hosts":     {"127.0.0.1:47614", nil, "go together"},
-		"no port":      {"", []string{proxyHost}, "go together"},
-		"same port":    {"127.0.0.1:47613", []string{proxyHost}, "must differ"},
-		"not loopback": {"100.64.0.1:47614", []string{proxyHost}, "loopback"},
-		"bad host":     {"127.0.0.1:47614", []string{"localhost:47614"}, "loopback name"},
+		"no hosts":      {"127.0.0.1:47614", nil, "go together"},
+		"no port":       {"", []string{proxyHost}, "go together"},
+		"same port":     {"127.0.0.1:47613", []string{proxyHost}, "must differ"},
+		"same, spelled": {"[::ffff:127.0.0.1]:047613", []string{proxyHost}, "must differ"},
+		"not loopback":  {"100.64.0.1:47614", []string{proxyHost}, "loopback"},
+		"bad host":      {"127.0.0.1:47614", []string{"localhost:47614"}, "loopback name"},
 	} {
 		_, err := CheckProxy("--http", "127.0.0.1:47613", "--proxy-http", tc.proxy, tc.hosts)
 		require.ErrorContains(t, err, tc.msg, name)
@@ -176,6 +177,10 @@ func TestHTTPAdmitsClientTokenOnlyOnProxyListener(t *testing.T) {
 	require.Equal(t, http.StatusForbidden, code, "the main listener never takes the proxy host")
 	code, _ = post(t, p.main, func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+clientToken) })
 	require.Equal(t, http.StatusUnauthorized, code, "a client token is refused on the main listener")
+	for _, h := range []string{"X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "Forwarded", "Tailscale-User-Login"} {
+		code, _ = post(t, p.main, func(r *http.Request) { r.Header.Set(h, "x") })
+		require.Equal(t, http.StatusForbidden, code, "the main listener refuses a request with %s", h)
+	}
 
 	code, _ = post(t, p.tailnet, viaProxy(strings.Repeat("x", len(clientToken))))
 	require.Equal(t, http.StatusUnauthorized, code)
@@ -256,4 +261,27 @@ func TestServeHTTPServesBothListeners(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal(errors.New("ServeHTTP did not stop"))
 	}
+}
+
+func TestHTTPMainListenerRefusesAProxyPointedAtIt(t *testing.T) {
+	url := newHTTPServer(t)
+	target, err := neturl(url)
+	require.NoError(t, err)
+	misrouted := httptest.NewServer(&httputil.ReverseProxy{Rewrite: func(r *httputil.ProxyRequest) {
+		r.SetURL(target)
+		r.Out.Host = r.In.Host
+		r.SetXForwarded()
+	}})
+	t.Cleanup(misrouted.Close)
+	code, _ := post(t, misrouted.URL+"/mcp", withHost(target.Host, testToken))
+	require.Equal(t, http.StatusForbidden, code)
+}
+
+func neturl(raw string) (*url.URL, error) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return nil, err
+	}
+	u.Path = ""
+	return u, nil
 }

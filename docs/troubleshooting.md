@@ -184,6 +184,10 @@ Start with `launchctl print gui/$(id -u)/com.swade1987.whatsapp-mcp.backup` and 
 
 **Fix:** run `whatsapp-mcp setup --skip-model --skip-clients`. See [the backup guide](backup.md#setting-up-the-hourly-job).
 
+### `403 proxied requests are refused on this port; point the proxy at --proxy-http`
+
+A reverse proxy forwards to the server's main port. Point it at the proxy port instead, for example `tailscale serve --bg --https=47614 http://127.0.0.1:47614`, and turn the old route off (`tailscale serve --https=<its port> off`).
+
 ### `cannot read WhatsApp's data: macOS Full Disk Access is missing. ...`
 
 See [The backup fails: Full Disk Access](#the-backup-fails-full-disk-access) above. If the backup runs inside an HTTP server (`--backup-every`), the message names that server's binary instead of the launcher, and the grant goes to it.
@@ -304,6 +308,10 @@ On the proxy port (`--proxy-http`), the server takes only a client token, never 
 ### `403 requests from web browsers are refused` or `403 host not allowed`
 
 The request carried an `Origin` or `Sec-Fetch-Site` header, which browsers add, or a `Host` other than the server's own address. Connect with an MCP client, not a browser, and use the address `http install` printed. Through a proxy, the `Host` is the name the client connected to, so the server must be installed with that exact name and port in `--allow-host`, and the proxy must forward to the proxy port, which is the only one that takes those names. Running `http install` again without `--proxy-addr` and `--allow-host`, for example to move to a new build, turns the proxy port off; run it again with both.
+
+### `403 proxied requests are refused on this port; point the proxy at --proxy-http`
+
+A reverse proxy forwards to the server's main port. Point it at the proxy port instead, for example `tailscale serve --bg --https=47614 http://127.0.0.1:47614`, and turn the old route off (`tailscale serve --https=<its port> off`).
 
 ### `cannot read WhatsApp's data: macOS Full Disk Access is missing. Grant it to <path> ...`
 

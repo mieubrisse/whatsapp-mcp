@@ -261,7 +261,7 @@ claude mcp add-json --scope user whatsapp '{"type":"http","url":"http://127.0.0.
 
 ### Reaching the server from another machine
 
-The server listens only on loopback, but a reverse proxy on your Mac can forward to it from another machine you own, for example `tailscale serve` from your Tailscale network. The proxy forwards to a second loopback port of its own, which admits only client tokens: each other machine gets one, and only the token's SHA-256 is kept on your Mac. The server's own token works only on its main port, which no proxy forwards to.
+The server listens only on loopback, but a reverse proxy on your Mac can forward to it from another machine you own, for example `tailscale serve` from your Tailscale network. The proxy forwards to a second loopback port of its own, which admits only client tokens: each other machine gets one, and only the token's SHA-256 is kept on your Mac. The server's own token works only on its main port, which refuses any request carrying the headers a proxy adds (`X-Forwarded-*`, `Forwarded`, `Tailscale-*`), so a proxy pointed there by mistake gets nothing.
 
 1. Give the server the proxy's port, and the name the proxy forwards. `tailscale serve` passes on the `Host` the client asked for, which is your Mac's MagicDNS name with the port, so install with that name:
 
@@ -292,7 +292,7 @@ The other machine can reach the server only while your Mac is awake and on the t
 - It listens only on loopback addresses, so other machines can reach it only through a proxy you run, and then only with a client token.
 - Every request must carry `Authorization: Bearer <token>`. The token is 32 random bytes, created on first run in `~/Library/Application Support/whatsapp-mcp/http-token` with mode 0600. A token file that other users can read, or that is a symlink, is refused; delete it and run the server again to make a new one.
 - A request that carries an `Origin` or `Sec-Fetch-Site` header, which web browsers add, is refused, as is one whose `Host` the port does not take: on the main port the server's own address or `localhost` with its port, on the proxy port only the names `--allow-host` gives. A web page you visit therefore cannot use the server, even through DNS rebinding.
-- Which token a request may use depends on the port it arrived on, never on anything the request says: the server's own token only on the main port, a client token only on the proxy port. A proxy forwards whatever `Host` its client sends, so this is what keeps the server's token, which any program on your Mac can read, useless from another machine. A client token file, or the `http-clients` directory, that is not private to your user is ignored.
+- Which token a request may use depends on the port it arrived on, never on anything the request says: the server's own token only on the main port, a client token only on the proxy port. A proxy forwards whatever `Host` its client sends, so this is what keeps the server's token, which any program on your Mac can read, useless from another machine. The main port also refuses any request that carries a proxy's forwarding headers, in case a proxy is pointed at it. A client token file, or the `http-clients` directory, that is not private to your user is ignored.
 
 The token does not stop a program running as your user: such a program can read the token file. Without the server, it would also need Full Disk Access to read WhatsApp's data. Run the server only if you accept that.
 

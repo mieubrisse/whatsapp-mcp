@@ -50,7 +50,7 @@ func CheckAllowHost(h string) (string, error) {
 	h = strings.ToLower(strings.TrimSpace(h))
 	bad := fmt.Errorf("--allow-host %q is not name:port, such as mac.example.ts.net:47614", h)
 	name, port, err := net.SplitHostPort(h)
-	if err != nil {
+	if err != nil || strings.HasPrefix(h, "[") {
 		return "", bad
 	}
 	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 || strconv.Itoa(n) != port {
@@ -81,7 +81,7 @@ func CheckProxy(addrFlag, addr, proxyFlag, proxyAddr string, allowHosts []string
 	if err := CheckLoopback(proxyFlag, proxyAddr); err != nil {
 		return nil, err
 	}
-	if proxyAddr == addr {
+	if sameAddr(proxyAddr, addr) {
 		return nil, fmt.Errorf("%s %q must differ from %s, so each port takes only its own tokens", proxyFlag, proxyAddr, addrFlag)
 	}
 	var hosts []string
@@ -187,6 +187,16 @@ func matchClient(dir, auth string) (string, bool) {
 		}
 	}
 	return match, match != ""
+}
+
+// sameAddr reports whether two loopback host:port values, already checked, name the same socket, however
+// they are spelled (047613, ::ffff:127.0.0.1).
+func sameAddr(a, b string) bool {
+	ah, ap, _ := net.SplitHostPort(a)
+	bh, bp, _ := net.SplitHostPort(b)
+	an, aerr := strconv.Atoi(ap)
+	bn, berr := strconv.Atoi(bp)
+	return aerr == nil && berr == nil && an == bn && net.ParseIP(ah).Equal(net.ParseIP(bh))
 }
 
 // checkPrivateDir refuses dir unless it is a real directory (not a symlink), owned by this user, that

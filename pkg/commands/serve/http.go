@@ -220,12 +220,39 @@ func mcpHandler(ctx context.Context, s *Server, opts *mcp.StreamableHTTPOptions,
 	return mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, opts)
 }
 
+// forwardedHeaders are headers a reverse proxy adds; `tailscale serve` sets X-Forwarded-Host,
+// X-Forwarded-Proto and X-Forwarded-For on every request, and Tailscale-User-* for a user's node.
+var forwardedHeaders = []string{"Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto"}
+
+// forwarded reports whether r carries a header that a reverse proxy adds and a local client does not.
+func forwarded(r *http.Request) bool {
+	for _, h := range forwardedHeaders {
+		if _, ok := r.Header[h]; ok {
+			return true
+		}
+	}
+	for h := range r.Header {
+		if strings.HasPrefix(h, "Tailscale-") {
+			return true
+		}
+	}
+	return false
+}
+
 // Handler returns the handler for the main listener: requests on a loopback Host (loopbackHosts) with
-// the server's own token.
+// the server's own token. A request a proxy forwarded is refused, so a proxy pointed at this listener by
+// mistake does not hand other machines the server's token, which any local program can read.
 func Handler(ctx context.Context, s *Server, acc *Access, loopbackHosts []string, mw ...mcp.Middleware) http.Handler {
 	want := []byte("Bearer " + acc.Token)
-	return guard(mcpHandler(ctx, s, &mcp.StreamableHTTPOptions{}, mw), loopbackHosts, func(auth string) bool {
+	h := guard(mcpHandler(ctx, s, &mcp.StreamableHTTPOptions{}, mw), loopbackHosts, func(auth string) bool {
 		return subtle.ConstantTimeCompare([]byte(auth), want) == 1
+	})
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if forwarded(r) {
+			http.Error(w, "proxied requests are refused on this port; point the proxy at --proxy-http", http.StatusForbidden)
+			return
+		}
+		h.ServeHTTP(w, r)
 	})
 }
 
