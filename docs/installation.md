@@ -13,7 +13,7 @@ At a glance
 5. Quit the app that runs your MCP client completely, and open it again.
 6. Ask your assistant to list your most recent WhatsApp chats.
 
-If you would rather not give your terminal or client app these permissions, you can run the server as a LaunchAgent that clients reach over local HTTP, and grant them to its own binary instead. See [the configuration guide](configuration.md#serving-over-http-from-a-launchagent).
+If you would rather not give your terminal or client app these permissions, you can run the server as a LaunchAgent that clients reach over local HTTP, and grant them to its own binary instead, either a copy it keeps or, with `--in-place`, a binary you keep at a stable path. See [the configuration guide](configuration.md#serving-over-http-from-a-launchagent).
 
 Your assistant cannot use whatsapp-mcp until steps 3 and 5 are done, and every hourly backup fails until step 4 is. Setup prints steps 3 to 5 at the end as its **What to do next** list, and [Grant the macOS permissions](#grant-the-macos-permissions) gives them in the same words.
 
@@ -197,7 +197,7 @@ Remove the pieces in this order. Each step undoes one thing setup or the install
 
    If the job is not loaded, `launchctl bootout` reports an error; that is fine.
 
-   If you [serve over HTTP](configuration.md#serving-over-http-from-a-launchagent), also stop that job with `whatsapp-mcp http uninstall`, and remove `~/Library/Application Support/whatsapp-mcp/bin/whatsapp-mcp` from the Full Disk Access and Accessibility lists.
+   If you [serve over HTTP](configuration.md#serving-over-http-from-a-launchagent), also stop that job with `whatsapp-mcp http uninstall`, and remove `~/Library/Application Support/whatsapp-mcp/bin/whatsapp-mcp`, or the binary you installed with `--in-place`, from the Full Disk Access and Accessibility lists.
 
 3. **Delete whatsapp-mcp's state directory.** It holds your backup, the voice note transcripts, the model, the backup log and the backup launcher.
 

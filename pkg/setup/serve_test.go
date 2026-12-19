@@ -122,3 +122,83 @@ func TestUninstallServeAgent(t *testing.T) {
 	require.True(t, strings.HasSuffix(f.calls[1][1], legacyServeAgentLabel))
 	require.NoError(t, UninstallServeAgent(f.home, f.launchctl), "uninstalling twice is fine")
 }
+
+// allowInPlace lets in-place installs run from the test's temporary directory.
+func allowInPlace(t *testing.T) {
+	t.Helper()
+	orig := checkInPlace
+	t.Cleanup(func() { checkInPlace = orig })
+	checkInPlace = func(string) error { return nil }
+}
+
+func TestInstallServeAgentInPlaceRunsBinaryWhereItIs(t *testing.T) {
+	allowInPlace(t)
+	f := newBackupFixture(t)
+	a := newServeAgent(t, f)
+	a.InPlace = true
+	res, err := InstallServeAgent(a)
+	require.NoError(t, err)
+	require.Equal(t, f.src, res.Bin)
+	require.True(t, res.InPlace)
+	require.False(t, res.BinCopied)
+	require.Empty(t, res.RemovedCopy)
+	require.NoFileExists(t, ServeBinPath(f.state), "nothing is copied")
+	plist, err := os.ReadFile(res.Plist)
+	require.NoError(t, err)
+	require.Contains(t, string(plist), "<string>"+f.src+"</string>")
+	require.NotContains(t, string(plist), ServeBinPath(f.state))
+}
+
+func TestInstallServeAgentInPlaceRemovesStaleCopy(t *testing.T) {
+	allowInPlace(t)
+	f := newBackupFixture(t)
+	_, err := InstallServeAgent(newServeAgent(t, f)) // an earlier, copying install
+	require.NoError(t, err)
+	require.FileExists(t, ServeBinPath(f.state))
+
+	a := newServeAgent(t, f)
+	a.InPlace = true
+	res, err := InstallServeAgent(a)
+	require.NoError(t, err)
+	require.Equal(t, ServeBinPath(f.state), res.RemovedCopy)
+	require.NoFileExists(t, ServeBinPath(f.state))
+	require.NoDirExists(t, filepath.Dir(ServeBinPath(f.state)), "the emptied bin directory goes too")
+	require.FileExists(t, f.src, "the binary the job runs is kept")
+}
+
+func TestInstallServeAgentInPlaceKeepsCopyThatIsTheBinary(t *testing.T) {
+	allowInPlace(t)
+	f := newBackupFixture(t)
+	_, err := InstallServeAgent(newServeAgent(t, f))
+	require.NoError(t, err)
+	a := newServeAgent(t, f)
+	a.InPlace, a.BinSrc = true, ServeBinPath(f.state)
+	res, err := InstallServeAgent(a)
+	require.NoError(t, err)
+	require.Empty(t, res.RemovedCopy)
+	require.FileExists(t, ServeBinPath(f.state))
+}
+
+func TestInstallServeAgentInPlaceRefusesTempBinary(t *testing.T) {
+	f := newBackupFixture(t) // its binary is in a temporary directory, and checkInPlace is the real one
+	a := newServeAgent(t, f)
+	a.InPlace = true
+	_, err := InstallServeAgent(a)
+	require.ErrorContains(t, err, "temporary directory")
+	require.Empty(t, f.calls, "nothing is loaded")
+	require.NoFileExists(t, ServePlistPath(f.home))
+}
+
+func TestCheckInPlacePath(t *testing.T) {
+	const tmp = "/var/folders/xy/abc/T/"
+	for _, ok := range []string{"/Users/someone/app/whatsapp-mcp/whatsapp-mcp", "/usr/local/bin/whatsapp-mcp", "/tmpfoo/whatsapp-mcp"} {
+		require.NoError(t, CheckInPlacePath(ok, tmp), ok)
+	}
+	for _, bad := range []string{
+		"whatsapp-mcp", "./whatsapp-mcp", "/Users/someone/app/../whatsapp-mcp", "/Users/someone//whatsapp-mcp",
+		"/tmp/whatsapp-mcp", "/private/tmp/x/whatsapp-mcp", "/var/folders/xy/abc/T/go-build1/b001/exe/whatsapp-mcp",
+		"/private/var/folders/zz/whatsapp-mcp", "/opt/homebrew/Cellar/whatsapp-mcp/1.1.0/bin/whatsapp-mcp",
+	} {
+		require.Error(t, CheckInPlacePath(bad, tmp), bad)
+	}
+}

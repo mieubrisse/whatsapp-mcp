@@ -43,3 +43,16 @@ func TestPrintedRegistrationIsValid(t *testing.T) {
 func TestHelperCommandQuotesOddPaths(t *testing.T) {
 	require.Equal(t, `'/a/$b'\''/c' http headers`, helperCommand(`/a/$b'/c`))
 }
+
+func TestPrintedInPlaceInstallNamesTheBinaryWhereItIs(t *testing.T) {
+	var out bytes.Buffer
+	bin := "/Users/someone/app/whatsapp-mcp/whatsapp-mcp"
+	stale := "/Users/someone/Library/Application Support/whatsapp-mcp/bin/whatsapp-mcp"
+	printInstalled(&out, &pkgsetup.ServeAgentResult{Bin: bin, Plist: "/p", InPlace: true, RemovedCopy: stale}, "127.0.0.1:47613", "/s")
+	s := out.String()
+	require.Contains(t, s, "Full Disk Access: "+bin)
+	require.Contains(t, s, "Accessibility:    "+bin)
+	require.Contains(t, s, "Removed "+stale)
+	require.Contains(t, s, `\"`+bin+`\" http headers`)
+	require.NotContains(t, s, "copied in")
+}

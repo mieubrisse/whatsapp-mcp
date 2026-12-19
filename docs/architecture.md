@@ -232,7 +232,7 @@ whatsapp-mcp reads one directory it does not own and writes to one it does, plus
 | `backup-photos` | Present only while photo copying is on; holds the absolute path of the photos folder. |
 | `backup.log` | Output of the hourly backup job. |
 | `whatsapp-mcp-backup` | The launcher launchd runs. Its Full Disk Access grant is tied to this exact file. |
-| `bin/whatsapp-mcp` | Only when serving over HTTP: the copy of whatsapp-mcp the server's LaunchAgent runs. Its Full Disk Access and Accessibility grants are tied to this exact build. |
+| `bin/whatsapp-mcp` | Only when serving over HTTP without `--in-place`: the copy of whatsapp-mcp the server's LaunchAgent runs. Its Full Disk Access and Accessibility grants are tied to this exact build. |
 | `http-token` | Only when serving over HTTP: the bearer token, mode 0600. |
 | `serve.log` | Only when serving over HTTP: the server's log. |
 
