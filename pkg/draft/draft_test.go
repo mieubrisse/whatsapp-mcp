@@ -348,6 +348,39 @@ type fakeChats struct {
 	phones map[int64]string
 	drafts map[int64]string
 	dErrs  map[int64]error
+	msgs   []fakeMsg // every chat's messages, in ID order
+}
+
+// fakeMsg is one message in fakeChats.
+type fakeMsg struct {
+	id, chatID int64
+	fromMe     bool
+	text       string
+}
+
+// receive adds a message to a chat, from the user when fromMe.
+func (f *fakeChats) receive(chatID int64, fromMe bool, text string) {
+	f.msgs = append(f.msgs, fakeMsg{id: int64(len(f.msgs) + 100), chatID: chatID, fromMe: fromMe, text: text})
+}
+
+func (f *fakeChats) LatestMessageID(_ context.Context, chatID int64) (int64, error) {
+	var latest int64
+	for _, m := range f.msgs {
+		if m.chatID == chatID {
+			latest = m.id
+		}
+	}
+	return latest, nil
+}
+
+func (f *fakeChats) OutgoingTexts(_ context.Context, chatID, afterID int64) ([]string, error) {
+	var out []string
+	for _, m := range f.msgs {
+		if m.chatID == chatID && m.fromMe && m.id > afterID {
+			out = append(out, m.text)
+		}
+	}
+	return out, nil
 }
 
 func (f *fakeChats) Chat(_ context.Context, id int64) (store.Chat, error) {

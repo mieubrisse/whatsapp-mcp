@@ -13,10 +13,11 @@ import (
 // acquire takes an exclusive flock on path, creating it and its directory if
 // needed, and returns the function that releases it. flock locks belong to the
 // open file, so two drafts in one process exclude each other just as two
-// server processes do. It gives up after wait, or when ctx ends.
-func acquire(ctx context.Context, path string, wait, poll time.Duration) (func(), error) {
+// server processes do. It gives up after wait, with an error wrapping ErrBusy,
+// or when ctx ends. what names the lock's holder in that error.
+func acquire(ctx context.Context, path string, wait, poll time.Duration, what string) (func(), error) {
 	if path == "" {
-		return nil, errors.New("no draft lock path is configured")
+		return nil, fmt.Errorf("no %s lock path is configured", what)
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, fmt.Errorf("create the draft lock's directory: %w", err)
@@ -43,7 +44,7 @@ func acquire(ctx context.Context, path string, wait, poll time.Duration) (func()
 		}
 		if !time.Now().Before(deadline) {
 			_ = f.Close()
-			return nil, fmt.Errorf("another draft has been in progress for over %s; try again shortly", wait)
+			return nil, mark(ErrBusy, fmt.Errorf("another %s has been in progress for over %s; try again shortly", what, wait))
 		}
 		if err := sleep(ctx, poll); err != nil {
 			_ = f.Close()

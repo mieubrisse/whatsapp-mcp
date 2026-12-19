@@ -29,7 +29,7 @@ No, by design. whatsapp-mcp places a draft in a chat's message box and stops. Yo
 
 ### Where does my data go?
 
-Nowhere, as far as whatsapp-mcp is concerned. It reads WhatsApp's database on your Mac, transcribes voice notes on your Mac with whisper.cpp, and writes its cache and backup to `~/Library/Application Support/whatsapp-mcp/`, readable only by your user. If you turn on [photo copying](backup.md#photos), the backup also writes copies of your photos to a folder on your Mac, `~/Pictures/WhatsApp` unless you choose another, again readable only by your user. Apart from downloading the transcription model once during setup, it makes no network connections and collects no telemetry. If you choose to [serve over HTTP](configuration.md#serving-over-http-from-a-launchagent), it listens on a loopback address that only programs on your Mac holding its token can use.
+Nowhere, as far as whatsapp-mcp is concerned. It reads WhatsApp's database on your Mac, transcribes voice notes on your Mac with whisper.cpp, and writes its cache, its draft queue and its backup to `~/Library/Application Support/whatsapp-mcp/`, readable only by your user. If you turn on [photo copying](backup.md#photos), the backup also writes copies of your photos to a folder on your Mac, `~/Pictures/WhatsApp` unless you choose another, again readable only by your user. Apart from downloading the transcription model once during setup, it makes no network connections and collects no telemetry. If you choose to [serve over HTTP](configuration.md#serving-over-http-from-a-launchagent), it listens on a loopback address that only programs on your Mac holding its token can use.
 
 Your MCP client is a different matter. The messages your AI assistant reads through whatsapp-mcp are passed to whichever model the client uses, and if that model runs in the cloud, they go to its provider. Check your client's privacy terms. See [the safety model](safety.md#your-data-stays-on-your-mac).
 
@@ -56,9 +56,9 @@ Probably. whatsapp-mcp is a standard MCP server that talks over stdin and stdout
 
 Two things depend on how your client runs it. macOS grants Full Disk Access and Accessibility to the app that launches the server, so that app needs both permissions. And voice note transcription needs `ffmpeg` and `whisper-cli` on the PATH your client starts the server with.
 
-### Why did a draft get refused?
+### Why did a draft get refused, or queued?
 
-Because whatsapp-mcp could not be sure the draft would land in the right, empty message box without getting in your way, for example because you were using WhatsApp or the chat already had text in it. The error says what to do. Every rule is listed in [the safety model](safety.md#when-drafting-refuses), and common cases are in [the troubleshooting guide](troubleshooting.md).
+Because whatsapp-mcp could not be sure the draft would land in the right, empty message box without getting in your way. When waiting fixes that, for example because you were using WhatsApp or the chat already had text in it, the draft is queued and placed once it can be; see [Queued drafts](safety.md#queued-drafts). Otherwise the error says what to do. Every rule is listed in [the safety model](safety.md#when-drafting-refuses), and common cases are in [the troubleshooting guide](troubleshooting.md).
 
 ### Can it save my WhatsApp photos?
 

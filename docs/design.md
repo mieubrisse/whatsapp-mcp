@@ -75,11 +75,20 @@ A refused draft costs you a few seconds: you draft it yourself, or ask again lat
 - **The link erases saved drafts.** *Measured:* opening a chat with `whatsapp://send?phone=` clears any unsent draft WhatsApp saved for that chat. So the link is used only on a chat with no saved draft, and only when the chat open in WhatsApp has an empty message box.
 - **WhatsApp restores saved drafts late.** A saved draft can appear in the message box a moment after the chat opens, possibly after the title has already changed. So the box must read empty on every poll for a settle window before anything is set.
 - **The link brings a windowless WhatsApp to the front.** *Measured.* So a missing window is refused before any navigation.
-- **You might be using WhatsApp.** Three options were weighed: always refuse while WhatsApp is frontmost, never refuse, or refuse only when WhatsApp is frontmost *and* the Mac has had keyboard or mouse input recently. The last was chosen, with a 3-minute threshold: it protects you while you are typing in WhatsApp, and still drafts when you have walked away with WhatsApp in front.
+- **You might be using WhatsApp.** Three options were weighed: always refuse while WhatsApp is frontmost, never refuse, or refuse only when WhatsApp is frontmost *and* the Mac has had keyboard or mouse input recently. The last was chosen. The threshold was first 3 minutes, never measured; it is now 20 seconds, because a draft that must wait is queued rather than refused (below), so a longer window bought only delay. 20 seconds still covers a pause to read or think mid-conversation.
 - **Several assistants may draft at once.** Each MCP client session usually starts its own server process, and there is one WhatsApp window, so a file lock serialises drafts across processes.
 - **The title is the only proof of which chat is open.** So chats with no name, or a name another chat shares, are refused rather than guessed at.
 
 The text is set once, read back for an exact match, and the title is checked again afterwards. There is no retry loop, because a retry that went wrong could make things worse.
+
+Queue a draft that only has to wait
+-----------------------------------
+
+**Decision:** when the only reason to refuse is one that waiting fixes (you are using WhatsApp, a message box holds text, another draft is in progress), `draft_message` queues the draft and returns at once with an id, and the server places it itself through the same checks. Every other refusal still fails at once.
+
+A user can be in WhatsApp for long stretches, and an assistant retrying a refusal either holds its session open for an unknown time or gives up too early. Three options were weighed: the assistant retries or polls; the server pushes back to the assistant's session when the draft lands; or the server queues the draft. Pushing needs a channel MCP clients do not offer generally (Claude Code's channels, checked December 2026, are a research preview for stdio plugin servers, unavailable over HTTP). Queueing costs nothing in safety, because the draft still passes every check when it is placed, and little in usefulness, because a draft is never sent without you: a draft that lands later is reviewed just the same.
+
+Two consequences shape the queue. Drafts for one chat are placed strictly in order, each only once the one before has been sent or cleared, which falls out of the rule that a box holding text waits. And since an assistant may want to know whether a draft went out, each draft keeps a state, decided by watching WhatsApp's database and the message box, with a check-back hint (the Copernican rule: a wait is likely to last about as long again as it already has) so assistants check back at sensible times rather than polling. See [the draft queue](architecture.md#the-draft-queue).
 
 Transcribe voice notes locally
 ------------------------------

@@ -75,12 +75,15 @@ type Env struct {
 	Settle time.Duration
 }
 
-// chats is the part of *store.Store drafting reads.
+// chats is the part of *store.Store drafting reads. The last two are used
+// only to learn what became of a placed draft (see Queue).
 type chats interface {
 	Chat(ctx context.Context, id int64) (store.Chat, error)
 	FindChats(ctx context.Context, nameOrNumber string) ([]store.Chat, error)
 	PhoneNumber(ctx context.Context, chatID int64) (string, error)
 	SavedDraft(ctx context.Context, chatID int64) (string, error)
+	LatestMessageID(ctx context.Context, chatID int64) (int64, error)
+	OutgoingTexts(ctx context.Context, chatID, afterID int64) ([]string, error)
 }
 
 // Drafter places drafts. It is safe for concurrent use; drafts are serialized
@@ -103,6 +106,13 @@ const maxScrollSteps = 1500
 // lockWait bounds how long a draft waits for another one to finish.
 const lockWait = 30 * time.Second
 
+// recentUseWindow is how recently the Mac must have been used, while WhatsApp
+// is the frontmost app, for drafting to treat the user as using WhatsApp and
+// wait. Upstream used 3 minutes, unmeasured; 20 s covers a pause to read or
+// think mid-conversation, and a draft waits in the queue rather than failing
+// while the user is active, so a longer window buys nothing but delay.
+const recentUseWindow = 20 * time.Second
+
 // DefaultEnv returns the real environment: native Accessibility, the active
 // application (the one receiving keyboard input) as the frontmost app, the HID
 // idle time, `open -g` for the link, and the lock in
@@ -123,7 +133,7 @@ func DefaultEnv() Env {
 		LockPath:      filepath.Join(home, "Library", "Application Support", "whatsapp-mcp", "draft.lock"),
 		PollEvery:     100 * time.Millisecond,
 		Timeout:       5 * time.Second,
-		IdleThreshold: 3 * time.Minute,
+		IdleThreshold: recentUseWindow,
 		// Unmeasured: how late WhatsApp's restore can land is not known, so
 		// the window is generous; a draft is not latency-sensitive.
 		Settle: 500 * time.Millisecond,
@@ -165,10 +175,7 @@ type Outcome struct {
 // says what the user or the assistant should do. A nil error means the box was read back
 // and holds exactly text.
 func (d *Drafter) Draft(ctx context.Context, chatID int64, text string) (Outcome, error) {
-	if text == "" {
-		return Outcome{}, errors.New("nothing to draft: the text is empty")
-	}
-	chat, err := d.resolve(ctx, chatID)
+	chat, err := d.check(ctx, chatID, text)
 	if err != nil {
 		return Outcome{}, err
 	}
@@ -182,7 +189,7 @@ func (d *Drafter) Draft(ctx context.Context, chatID int64, text string) (Outcome
 		return Outcome{}, err
 	}
 
-	unlock, err := acquire(ctx, d.env.LockPath, lockWait, d.env.PollEvery)
+	unlock, err := acquire(ctx, d.env.LockPath, lockWait, d.env.PollEvery, "draft")
 	if err != nil {
 		return Outcome{}, err
 	}
@@ -202,6 +209,15 @@ func (d *Drafter) Draft(ctx context.Context, chatID int64, text string) (Outcome
 		return Outcome{}, err
 	}
 	return Outcome{ChatID: chat.ID, ChatName: chat.Name, Text: text, Verified: true}, nil
+}
+
+// check refuses an empty text or a chat whose name cannot identify it, without
+// touching WhatsApp, and returns the chat.
+func (d *Drafter) check(ctx context.Context, chatID int64, text string) (store.Chat, error) {
+	if text == "" {
+		return store.Chat{}, errors.New("nothing to draft: the text is empty")
+	}
+	return d.resolve(ctx, chatID)
 }
 
 // resolve loads the chat and refuses one whose name cannot identify it.
@@ -244,15 +260,15 @@ func (d *Drafter) resolve(ctx context.Context, chatID int64) (store.Chat, error)
 // (for example while locked), or when the user may be using it.
 func (d *Drafter) guard(ui UI) error {
 	if !ui.HasWindow() {
-		return errors.New("WhatsApp has no window open: ask the user to open a WhatsApp window " +
-			"(Window menu, or its Dock icon), then try again")
+		return mark(ErrUnavailable, errors.New("WhatsApp has no window open: ask the user to open a WhatsApp window "+
+			"(Window menu, or its Dock icon), then try again"))
 	}
 	// A locked WhatsApp (Lock App) still has a window, but shows no chat
 	// list; refuse before anything navigates.
 	rows, err := ui.VisibleChatRows()
 	if (err == nil && len(rows) == 0) || errors.Is(err, ax.ErrNotFound) {
-		return errors.New("WhatsApp isn't showing its chat list (it may be locked or on another screen); " +
-			"open or unlock it and ask again")
+		return mark(ErrUnavailable, errors.New("WhatsApp isn't showing its chat list (it may be locked or on another screen); "+
+			"open or unlock it and ask again"))
 	}
 	if err != nil {
 		return uiError("read the chat list", err)
@@ -262,8 +278,12 @@ func (d *Drafter) guard(ui UI) error {
 
 // notInUse refuses when WhatsApp is (or may be) the frontmost app and the Mac
 // was used within the idle threshold: the user may be using WhatsApp.
-func (d *Drafter) notInUse() error {
-	front := d.env.Frontmost()
+func (d *Drafter) notInUse() error { return d.env.notInUse() }
+
+// notInUse is Drafter.notInUse for an Env alone, so the queue can watch for
+// WhatsApp being in use without a store. The error wraps ErrInUse.
+func (e *Env) notInUse() error {
+	front := e.Frontmost()
 	if front != ax.BundleID && front != "" {
 		return nil
 	}
@@ -271,13 +291,14 @@ func (d *Drafter) notInUse() error {
 	if front == "" {
 		which = "the frontmost app cannot be determined (it may be WhatsApp)"
 	}
-	idle, err := d.env.IdleSeconds()
+	idle, err := e.IdleSeconds()
 	if err != nil {
-		return fmt.Errorf("%s and the Mac's idle time cannot be read (%v), so the user may be using WhatsApp; try again later", which, err)
+		return mark(ErrInUse, fmt.Errorf("%s and the Mac's idle time cannot be read (%v), so the user may be using WhatsApp; "+
+			"try again later", which, err))
 	}
-	if time.Duration(idle*float64(time.Second)) < d.env.IdleThreshold {
-		return fmt.Errorf("%s and the Mac was used %.0f s ago, so the user may be using it; try again in a few minutes",
-			which, idle)
+	if time.Duration(idle*float64(time.Second)) < e.IdleThreshold {
+		return mark(ErrInUse, fmt.Errorf("%s and the Mac was used %.0f s ago, so the user may be using it; try again in a few minutes",
+			which, idle))
 	}
 	return nil
 }
@@ -318,8 +339,9 @@ func (d *Drafter) openByLink(ctx context.Context, ui UI, chat *store.Chat, phone
 	case err != nil:
 		return uiError("read the open chat's message box", err)
 	case open != "":
-		return fmt.Errorf("the message box of the chat open in WhatsApp has text, which may be the user's, and opening "+
-			"chat %q by link could erase it. Ask the user to send or clear it, or to open the chat themselves, then try again", chat.Name)
+		return mark(ErrBoxHasText, fmt.Errorf("the message box of the chat open in WhatsApp has text, which may be the user's, "+
+			"and opening chat %q by link could erase it. Ask the user to send or clear it, or to open the chat themselves, "+
+			"then try again", chat.Name))
 	}
 	if err := d.env.OpenLink(phone); err != nil {
 		return fmt.Errorf("open chat %q: %w", chat.Name, err)
@@ -339,8 +361,8 @@ func (d *Drafter) refuseSavedDraft(ctx context.Context, chat *store.Chat, why st
 	if err != nil {
 		reason = fmt.Sprintf(" (%v)", err)
 	}
-	return fmt.Errorf("chat %q has an unsent draft%s; %s. "+
-		"Ask the user to send or clear it, or to open the chat themselves, then try again", chat.Name, reason, why)
+	return mark(ErrBoxHasText, fmt.Errorf("chat %q has an unsent draft%s; %s. "+
+		"Ask the user to send or clear it, or to open the chat themselves, then try again", chat.Name, reason, why))
 }
 
 // openByRow presses the chat's row in the chat list, opening the archived
@@ -575,9 +597,17 @@ func (d *Drafter) place(ctx context.Context, ui UI, name, text string) error {
 	if err := stillOpen(ui, name); err != nil {
 		return err
 	}
+	// From here on the text may be in a message box, so every error is
+	// ErrUnverified: the draft must never be set again.
 	if err := ui.SetComposerValue(text); err != nil {
-		return uiError("set the message box", err)
+		return mark(ErrUnverified, uiError("set the message box", err))
 	}
+	return mark(ErrUnverified, d.readBack(ctx, ui, name, text))
+}
+
+// readBack waits for the message box to hold exactly text, then confirms the
+// chat did not change under the draft.
+func (d *Drafter) readBack(ctx context.Context, ui UI, name, text string) error {
 	deadline := time.Now().Add(d.env.Timeout)
 	for {
 		got, err := ui.ComposerValue()
@@ -616,8 +646,8 @@ func (d *Drafter) waitEmpty(ctx context.Context, ui UI, name string) error {
 			return uiError("read the message box", err)
 		}
 		if current != "" {
-			return fmt.Errorf("the message box in chat %q already has text, which may be the user's; it was left as is. "+
-				"Ask the user to send or clear it, then try again", name)
+			return mark(ErrBoxHasText, fmt.Errorf("the message box in chat %q already has text, which may be the user's; "+
+				"it was left as is. Ask the user to send or clear it, then try again", name))
 		}
 		if !time.Now().Before(deadline) {
 			return nil
@@ -645,10 +675,10 @@ func stillOpen(ui UI, name string) error {
 func openError(err error) error {
 	switch {
 	case errors.Is(err, ax.ErrNotRunning):
-		return errors.New("WhatsApp is not running: ask the user to open WhatsApp, then try again")
+		return mark(ErrUnavailable, errors.New("WhatsApp is not running: ask the user to open WhatsApp, then try again"))
 	case errors.Is(err, ax.ErrNotTrusted):
-		return errors.New("this server may not use Accessibility: grant Accessibility to the app that runs your MCP client " +
-			"(System Settings > Privacy & Security > Accessibility), restart it, then try again")
+		return mark(ErrUnavailable, errors.New("this server may not use Accessibility: grant Accessibility to the app that "+
+			"runs your MCP client (System Settings > Privacy & Security > Accessibility), restart it, then try again"))
 	}
 	return fmt.Errorf("reach WhatsApp: %w", err)
 }
@@ -704,4 +734,25 @@ func sleep(ctx context.Context, d time.Duration) error {
 	case <-t.C:
 		return nil
 	}
+}
+
+// boxText reads what chat chatID's message box holds, changing nothing: the
+// live box when the chat is the one open in WhatsApp, otherwise the draft
+// WhatsApp saved for it. known is false when it cannot tell.
+func (d *Drafter) boxText(ctx context.Context, chatID int64, name string) (text string, known bool) {
+	ui, err := d.env.OpenUI()
+	if err != nil {
+		return "", false
+	}
+	defer ui.Close()
+	title, err := ui.ChatTitle()
+	switch {
+	case err == nil && normalize(title) == normalize(name):
+		box, err := ui.ComposerValue()
+		return box, err == nil
+	case err != nil && !errors.Is(err, ax.ErrNotFound): // ErrNotFound: no chat is open
+		return "", false
+	}
+	saved, err := d.chats.SavedDraft(ctx, chatID)
+	return saved, err == nil
 }

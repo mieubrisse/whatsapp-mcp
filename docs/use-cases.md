@@ -1,7 +1,7 @@
 Example prompts
 ===============
 
-Once whatsapp-mcp is set up, you talk to it through your AI assistant in plain language. This page shows prompts that work with the five tools in v1.0.0, grouped by what you want to do, and says which tool each one relies on. The names in it are made up.
+Once whatsapp-mcp is set up, you talk to it through your AI assistant in plain language. This page shows prompts that work with its tools, grouped by what you want to do, and says which tool each one relies on. The names in it are made up.
 
 The assistant chooses the tools and their arguments, so you do not need to name them. Naming a chat the way it appears in WhatsApp helps it find the right one. For what the tools cannot do, see [the limitations page](limitations.md).
 
@@ -92,19 +92,29 @@ Read my chat with the Five-a-side group, then draft a reply confirming I'm in fo
 
 These use `find_contact` or `list_chats` to find the chat, then `draft_message`. The draft is placed in WhatsApp's message box for that chat, and never sent. You read it in WhatsApp, change it if you like, and send it yourself. whatsapp-mcp has no way to send a message. See [the limitations page](limitations.md#no-sending-by-design).
 
-After placing the text, `draft_message` reads the message box back and checks the chat's title, and reports `verified` only when both match. It refuses rather than risk the wrong chat or your own text, so a draft can fail with a reason, for example:
+After placing the text, `draft_message` reads the message box back and checks the chat's title, and reports `verified` only when both match. If you are using WhatsApp, or the chat already has text in its message box, the draft is queued instead, and placed by itself once it safely can be: the assistant can move on and tell you the draft will appear. It refuses rather than risk the wrong chat or your own text, so a draft can fail with a reason, for example:
 
 - WhatsApp is not open, or has no window open.
-- You have used WhatsApp in the last 3 minutes while it was the frontmost app. Ask again a few minutes later.
-- The chat already has an unsent draft, or text in its message box.
 - Two chats share the chat's name.
 
 [The safety model](safety.md#when-drafting-refuses) lists every refusal and what to do about each.
 
+Each draft gets an id, so you or the assistant can follow it up:
+
+```text
+Did I send the draft to Sam?
+```
+
+```text
+Which drafts are still waiting? Cancel the one to the Five-a-side group.
+```
+
+These use `draft_status`, `list_drafts` and `cancel_draft`. A draft is `queued`, `placed` (in the message box), then `sent`, `sent_edited`, `cleared` or `expired`. `cancel_draft` removes a draft only while it is queued; it never touches WhatsApp. See [the draft queue](architecture.md#the-draft-queue).
+
 Working with the hourly backup
 ------------------------------
 
-None of the five tools reads the backup. They read WhatsApp's own data, so a message WhatsApp has deleted is gone from what they return. The backup keeps it.
+None of the tools reads the backup. They read WhatsApp's own data, so a message WhatsApp has deleted is gone from what they return. The backup keeps it.
 
 If your assistant can run shell commands (Claude Code can), you can ask it to query the backup database with `sqlite3`. Ask it to open the file read-only, as [the backup guide](backup.md#reading-it) describes, so a mistaken query cannot change anything:
 

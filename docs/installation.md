@@ -112,7 +112,7 @@ If it does not work:
 - **The server fails to start, or the error mentions "operation not permitted".** The app that runs your client is missing Full Disk Access, or was not restarted after you granted it.
 - **Anything else.** [The troubleshooting guide](troubleshooting.md) lists each error and its fix.
 
-Drafting needs a WhatsApp window open, and it refuses when you were using WhatsApp in the last few minutes, so test it when you are not typing in WhatsApp. [The safety model](safety.md) explains what drafting can and cannot do. It never sends a message.
+Drafting needs a WhatsApp window open, and while you are using WhatsApp it queues the draft and places it once you stop, so test it when you are not typing in WhatsApp. [The safety model](safety.md) explains what drafting can and cannot do. It never sends a message.
 
 Upgrading
 ---------

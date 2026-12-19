@@ -42,7 +42,7 @@ If you want to know more about installing, read the [installation guide](docs/in
 Safety
 ------
 
-- whatsapp-mcp cannot send a message: no code path presses send, and a test scans the source for anything that could. Drafting refuses whenever it cannot be sure the text lands in the right, empty message box.
+- whatsapp-mcp cannot send a message: no code path presses send, and a test scans the source for anything that could. Drafting refuses whenever it cannot be sure the text lands in the right, empty message box; when waiting fixes that, for example while you are using WhatsApp, it queues the draft and places it later through the same checks.
 - It opens WhatsApp's database read-only and, apart from downloading the model during setup, makes no network connections.
 - Anything your assistant reads goes to the model your MCP client uses. If that client also has tools that can send data out, such as web fetch, email or a shell, a message written to instruct your assistant could make it use them. Read the [section on untrusted message text](docs/safety.md#message-text-is-untrusted-input) before you use whatsapp-mcp alongside such tools.
 

@@ -198,7 +198,7 @@ The client entries above pass no options, and a standard install needs none. The
 
 | Option | Default | What it does |
 |---|---|---|
-| `--state-dir <dir>` | `~/Library/Application Support/whatsapp-mcp` | Where the server finds the Whisper model (`models/ggml-large-v3-turbo.bin`) and keeps the transcript cache and the draft lock. Setup always puts the model in the default directory, and the hourly backup always uses it, so if you change this, move the model into `<dir>/models/` yourself. The backup stays in the default directory. |
+| `--state-dir <dir>` | `~/Library/Application Support/whatsapp-mcp` | Where the server finds the Whisper model (`models/ggml-large-v3-turbo.bin`) and keeps the transcript cache, the draft queue and the draft locks. Setup always puts the model in the default directory, and the hourly backup always uses it, so if you change this, move the model into `<dir>/models/` yourself. The backup stays in the default directory. |
 | `--container-dir <dir>` | `~/Library/Group Containers/group.net.whatsapp.WhatsApp.shared` | Where to read WhatsApp's database from. |
 | `--http <host:port>` | none (stdio) | Serve over streamable HTTP on this loopback address instead of stdio. Every request must carry the bearer token. See [Serving over HTTP from a LaunchAgent](#serving-over-http-from-a-launchagent). |
 | `--backup-every <duration>` | `0` (never) | With `--http`, also run the backup inside the server this often, for example `1h`. |
@@ -281,6 +281,8 @@ whatsapp-mcp keeps its own files in one directory, `~/Library/Application Suppor
 | `models/ggml-large-v3-turbo.bin` | setup | The Whisper model, about 1.6 GB. |
 | `transcripts.sqlite` | server and backup | The voice note transcript cache (mode 0600), so each note is transcribed once. |
 | `draft.lock` | server | A lock file that stops two drafts running at once, for example from two client sessions. |
+| `drafts.sqlite` | server | The draft queue (mode 0600): drafts waiting to be placed, and what became of each, kept 7 days after it finishes. See [Queued drafts](safety.md#queued-drafts). |
+| `draft-queue.lock` | server | A lock file that lets one server process at a time place queued drafts. |
 | `backup.sqlite` | backup | Your backup. See [the backup guide](backup.md#where-it-lives). |
 | `backup.sqlite.lock` | backup | A lock file that stops two backups of the same file running at once. It sits beside the backup, wherever `--backup-file` puts it. |
 | `no-backup-transcription` | setup `--no-backup-transcription`, or you | Optional. While it exists, the hourly job and any backup run without `--max-transcriptions` transcribe no voice notes. See [the backup guide](backup.md#voice-note-transcription). |

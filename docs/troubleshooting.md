@@ -125,6 +125,21 @@ Drafting
 
 `draft_message` refuses whenever it cannot be sure the draft will land in the right, empty message box without getting in your way. Each refusal says what to do next. The messages are written for your AI assistant, so they call you "the user". The reasons behind each rule are in [the safety model](safety.md#when-drafting-refuses).
 
+When the only problem is one that waiting fixes, you see no error: the draft is queued, and its `reason` (from `draft_message`, `draft_status` or `list_drafts`) says what it waits for. The messages below marked *queued* appear as the reason of a draft that failed when its turn came, or not at all.
+
+### A draft stays queued, or failed
+
+| What you see | What to do |
+|---|---|
+| state `queued`, reason `the user is using WhatsApp; ...` | Nothing: it is placed once WhatsApp is not frontmost, or you have not touched the Mac for 20 seconds. |
+| state `queued`, reason `a message box holds text ...` | Send or clear the text in that chat's message box, or in the chat open in WhatsApp. It may be an earlier draft. |
+| state `queued`, reason `waiting for an earlier draft in this chat to be sent or cleared` | Send or clear the earlier draft in that chat. |
+| state `queued`, reason `waiting for WhatsApp: ...` | The rest of the reason is one of the WhatsApp messages below. Fix that, and the draft is placed. |
+| state `queued` for a long time with no reason that applies | Check that a server is running: the queue is worked by the `serve` process. Over stdio, that means an open MCP client session. |
+| state `failed`, reason `the server stopped while placing this draft ...` | Check the chat before sending anything: the text may be in its message box. |
+| state `failed`, any other reason | The reason is one of the refusals below. Fix it and ask for the draft again. |
+| state `expired` | It was not placed within 24 hours, or nothing happened to it within 72 hours of being placed. Ask for it again if it is still wanted. |
+
 ### Before WhatsApp is touched
 
 | Message | What to do |
@@ -142,24 +157,24 @@ Drafting
 | `WhatsApp is not running: ask the user to open WhatsApp, then try again` | Open the WhatsApp app for Mac. |
 | `WhatsApp has no window open: ask the user to open a WhatsApp window (Window menu, or its Dock icon), then try again` | Open a WhatsApp window. It can stay behind other windows. |
 | `WhatsApp isn't showing its chat list (it may be locked or on another screen); open or unlock it and ask again` | Unlock WhatsApp if you use Lock App, and go back to the main chat list. |
-| `WhatsApp is the frontmost app and the Mac was used <n> s ago, so the user may be using it; try again in a few minutes` | You were using WhatsApp in the last 3 minutes. Switch to another app, or wait, then ask again. See [the limitations page](limitations.md#not-while-you-are-using-whatsapp). |
-| `the frontmost app cannot be determined (it may be WhatsApp) and the Mac was used <n> s ago, ...` | Same as above: macOS did not say which app is in front, so drafting assumes it may be WhatsApp. Try again in a few minutes. Before this was fixed, macOS 26 always gave this refusal, because `lsappinfo` there prints the bundle id in a form whatsapp-mcp did not recognize; update whatsapp-mcp if you see it whatever app is in front. |
-| `... and the Mac's idle time cannot be read (<reason>), so the user may be using WhatsApp; try again later` | whatsapp-mcp could not read how long the Mac has been idle from `/usr/sbin/ioreg`. Switch away from WhatsApp so the idle check is not needed, then try again. |
-| `another draft has been in progress for over 30s; try again shortly` | Another draft, possibly from another MCP client session, held the draft lock for 30 seconds. Try again. |
+| `WhatsApp is the frontmost app and the Mac was used <n> s ago, so the user may be using it; try again in a few minutes` | *Queued.* You were using WhatsApp in the last 20 seconds. The draft is placed once you stop. See [the limitations page](limitations.md#not-while-you-are-using-whatsapp). |
+| `the frontmost app cannot be determined (it may be WhatsApp) and the Mac was used <n> s ago, ...` | *Queued.* Same as above: macOS did not say which app is in front, so drafting assumes it may be WhatsApp. Before this was fixed, macOS 26 always gave this refusal, because `lsappinfo` there prints the bundle id in a form whatsapp-mcp did not recognize; update whatsapp-mcp if you see it whatever app is in front. |
+| `... and the Mac's idle time cannot be read (<reason>), so the user may be using WhatsApp; try again later` | *Queued.* whatsapp-mcp could not read how long the Mac has been idle from `/usr/sbin/ioreg`. Switch away from WhatsApp so the idle check is not needed, then try again. |
+| `another draft has been in progress for over 30s; try again shortly` | *Queued.* Another draft, possibly from another MCP client session or the queue, held the draft lock for 30 seconds. |
 
 ### The chat you are drafting into
 
 | Message | What to do |
 |---|---|
-| `chat "<name>" has an unsent draft; opening it by link would erase it. ...` | The chat already has a saved draft, which may be yours. Send or clear it in WhatsApp, or open the chat yourself, then ask again. |
+| `chat "<name>" has an unsent draft; opening it by link would erase it. ...` | *Queued.* The chat already has a saved draft, which may be yours. Send or clear it in WhatsApp, or open the chat yourself, then ask again. |
 | `chat "<name>" has an unsent draft; WhatsApp restores it into the message box when the chat opens, and a draft placed then could overwrite it. ...` | Same as above, for a chat opened from the chat list. |
 | `chat "<name>" has an unsent draft (saved draft exists but its text is unreadable); ...` | WhatsApp has a saved draft for the chat that whatsapp-mcp cannot read, so it treats it as yours. Open the chat in WhatsApp and send or clear it. |
-| `the message box of the chat open in WhatsApp has text, which may be the user's, and opening chat "<name>" by link could erase it. ...` | The chat currently open in WhatsApp has text in its box. Send or clear it first. |
+| `the message box of the chat open in WhatsApp has text, which may be the user's, and opening chat "<name>" by link could erase it. ...` | *Queued.* The chat currently open in WhatsApp has text in its box. Send or clear it first. |
 | `chat "<name>" is not visible in WhatsApp's chat list; open or pin it and ask again` | Groups, and chats WhatsApp has no phone number for, can only be opened from rows on screen. Drafting scrolls the chat list to look for the row, but gives up at the end of the list or after 1,500 scrolls (about 3,000 rows). Open or pin the chat, then ask again. See [the limitations page](limitations.md#chats-far-down-the-chat-list). |
 | `more than one visible chat in WhatsApp's list is named "<name>"; refusing rather than guessing. Ask the user to draft it themselves` | Two rows on screen have the same name. Draft it yourself, or rename one. |
 | `chat "<name>" is archived and WhatsApp's Archived entry is not visible; ask the user to open Archived or unarchive the chat, then try again` | Scroll to the Archived entry at the top of the chat list, or unarchive the chat. See [the limitations page](limitations.md#archived-chats-need-whatsapp-in-english) if WhatsApp is not in English. |
 | WhatsApp is left showing the Archived list after a draft | Drafting goes back to the main chat list only when it can find the Archived list's Back button. Press Back yourself. See [the limitations page](limitations.md#going-back-from-the-archived-list-is-best-effort). |
-| `the message box in chat "<name>" already has text, which may be the user's; it was left as is. Ask the user to send or clear it, then try again` | The box had text when the chat opened, often a saved draft WhatsApp restored. Send or clear it, then ask again. |
+| `the message box in chat "<name>" already has text, which may be the user's; it was left as is. Ask the user to send or clear it, then try again` | *Queued.* The box had text when the chat opened, often a saved draft WhatsApp restored. Send or clear it, then ask again. |
 
 ### While the draft is placed
 

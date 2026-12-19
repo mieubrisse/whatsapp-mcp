@@ -46,7 +46,11 @@ Drafting refuses when WhatsApp has no window, because opening a chat would bring
 
 ### Not while you are using WhatsApp
 
-When WhatsApp is the frontmost app and you have used the keyboard or mouse in the last 3 minutes, drafting refuses so it does not switch chats under you; it works while you use other apps.
+When WhatsApp is the frontmost app and you have used the keyboard or mouse in the last 20 seconds, drafting does not switch chats under you: the draft is queued and placed once you stop, which can take seconds or many minutes. It works at once while you use other apps. See [Queued drafts](safety.md#queued-drafts).
+
+### Whether a draft was sent is inferred
+
+`draft_status` reports whether you sent a placed draft by watching WhatsApp's database and the chat's message box. Clearing a draft and sending something unrelated looks the same as sending an edited draft, and some cases have not been measured on real WhatsApp. See [the draft queue](architecture.md#lifecycle-and-outcomes).
 
 ### Chats far down the chat list
 
@@ -62,9 +66,9 @@ To reach an archived chat without a phone number, drafting opens the Archived li
 
 The "Archived" entry is found by its English label, so with WhatsApp in another language, archived chats without a phone number cannot be reached.
 
-### Chats with a saved draft are refused
+### Chats with text in the message box wait
 
-If a chat already has an unsent draft, drafting refuses, because opening the chat could erase or overwrite text that may be yours.
+If a chat already has an unsent draft or text in its message box, the draft is queued until you send or clear that text, because opening the chat could erase or overwrite text that may be yours. Drafts for one chat are placed one at a time, in order, each once you have sent or cleared the one before.
 
 ### Chats that share a name are refused
 
@@ -80,7 +84,11 @@ These are hidden from `list_chats` and `find_contact` and cannot be drafted into
 
 ### One draft at a time
 
-Drafts are serialised across every whatsapp-mcp process on your Mac, because there is only one WhatsApp window; a draft that waits more than 30 seconds for another gives up.
+Drafts are serialised across every whatsapp-mcp process on your Mac, because there is only one WhatsApp window; a draft that waits more than 30 seconds for another is queued.
+
+### Queued drafts are placed only while a server runs
+
+The server process places queued drafts. If you serve over stdio, the queue is worked only while an MCP client session has a server running; [serving over HTTP](configuration.md#serving-over-http-from-a-launchagent) keeps one running. A draft not placed within 24 hours expires.
 
 Reading
 -------
