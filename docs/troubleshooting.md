@@ -208,6 +208,10 @@ Start with `launchctl print gui/$(id -u)/com.swade1987.whatsapp-mcp.backup` and 
 
 **Fix:** run `whatsapp-mcp setup --skip-model --skip-clients`. See [the backup guide](backup.md#setting-up-the-hourly-job).
 
+### `403 proxied requests are refused on this port; point the proxy at --proxy-http`
+
+A reverse proxy forwards to the server's main port. Point it at the proxy port instead, for example `tailscale serve --bg --https=47614 http://127.0.0.1:47614`, and turn the old route off (`tailscale serve --https=<its port> off`).
+
 ### `cannot read WhatsApp's data: macOS Full Disk Access is missing. ...`
 
 See [The backup fails: Full Disk Access](#the-backup-fails-full-disk-access) above. If the backup runs inside an HTTP server (`--backup-every`), the message names that server's binary instead of the launcher, and the grant goes to it.
@@ -323,9 +327,15 @@ These apply only if you [serve over HTTP from a LaunchAgent](configuration.md#se
 
 The request had no `Authorization: Bearer <token>` header, or the wrong token. Check that the client is registered with the `headersHelper` from `whatsapp-mcp http install`, and that `whatsapp-mcp http headers` prints a header. If you deleted `http-token`, the server made a new one when it next started; a client that cached the old header must reconnect (in Claude Code, `/mcp`).
 
+On the proxy port (`--proxy-http`), the server takes only a client token, never its own, and on its main port only its own token. Check that the proxy forwards to the proxy port, that the client is recorded (`whatsapp-mcp http client list`), and that the token it sends is the one you piped into `http client add`. The log warns `skipped an HTTP client token` when a client's file is not private to your user or does not hold a hash; run `http client add` for that client again. It warns `refused the HTTP client tokens` when the `http-clients` directory is not private to your user; run `chmod 700` on it.
+
 ### `403 requests from web browsers are refused` or `403 host not allowed`
 
-The request carried an `Origin` or `Sec-Fetch-Site` header, which browsers add, or a `Host` other than the server's own address. Connect with an MCP client, not a browser, and use the address `http install` printed.
+The request carried an `Origin` or `Sec-Fetch-Site` header, which browsers add, or a `Host` other than the server's own address. Connect with an MCP client, not a browser, and use the address `http install` printed. Through a proxy, the `Host` is the name the client connected to, so the server must be installed with that exact name and port in `--allow-host`, and the proxy must forward to the proxy port, which is the only one that takes those names. Running `http install` again without `--proxy-addr` and `--allow-host`, for example to move to a new build, turns the proxy port off; run it again with both.
+
+### `403 proxied requests are refused on this port; point the proxy at --proxy-http`
+
+A reverse proxy forwards to the server's main port. Point it at the proxy port instead, for example `tailscale serve --bg --https=47614 http://127.0.0.1:47614`, and turn the old route off (`tailscale serve --https=<its port> off`).
 
 ### `cannot read WhatsApp's data: macOS Full Disk Access is missing. Grant it to <path> ...`
 
@@ -342,6 +352,22 @@ The token is made by `http install`, or by the server on its first start. Run `w
 ### `--http "<addr>": the host must be a loopback IP address such as 127.0.0.1`
 
 The server only listens on loopback addresses, so nothing outside your Mac can reach it. Names such as `localhost` are refused too, because a resolver could point them elsewhere.
+
+### `--allow-host "<name>" is not name:port`, or is an IP address or a loopback name
+
+Give the name the proxy is reached at and its port, exactly as they arrive in the `Host` header, for example `mac.example.ts.net:47614`: no scheme, no path, no trailing dot, and not an IP address or a loopback name.
+
+### `--proxy-http and --allow-host go together`, or `--proxy-http "<addr>" must differ from --http`
+
+The proxy port and the names it takes come as a pair (with `http install`, `--proxy-addr` and `--allow-host`), and the proxy port must be a loopback address other than the main one, such as `127.0.0.1:47614`.
+
+### `whatsapp-mcp http client: give one client name, and the token on stdin`
+
+Flags go before the name (`http client add --state-dir <dir> <name>`), and the token comes piped in on stdin, not as an argument or typed at a terminal. A token must be at least 32 printable characters with no spaces, at most 4096 bytes, and not the server's own token.
+
+### A client on another machine times out
+
+The proxy runs on your Mac, so the server answers other machines only while the Mac is awake and on the network. Wake it, then reconnect the client.
 
 ### `launchctl bootstrap ... failed twice: ... Bootstrap failed: 5: Input/output error`
 

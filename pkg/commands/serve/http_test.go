@@ -32,11 +32,11 @@ const (
 
 func TestCheckLoopback(t *testing.T) {
 	for _, ok := range []string{"127.0.0.1:47613", "127.0.0.2:1", "[::1]:8080"} {
-		require.NoError(t, CheckLoopback(ok), ok)
+		require.NoError(t, CheckLoopback("--http", ok), ok)
 	}
 	for _, bad := range []string{"0.0.0.0:47613", "[::]:1", "localhost:47613", "192.168.1.20:47613", ":47613",
 		"127.0.0.1", "example.com:80", ""} {
-		require.Error(t, CheckLoopback(bad), bad)
+		require.Error(t, CheckLoopback("--http", bad), bad)
 	}
 }
 
@@ -139,8 +139,8 @@ func newHTTPServer(t *testing.T) string {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = st.Close() })
 	ts := httptest.NewUnstartedServer(nil)
-	ts.Config.Handler = Handler(context.Background(), &Server{Store: st, Drafts: &fakeDrafts{}}, testToken,
-		allowedHosts(ts.Listener.Addr()))
+	ts.Config.Handler = Handler(context.Background(), &Server{Store: st, Drafts: &fakeDrafts{}},
+		&Access{Token: testToken}, allowedHosts(ts.Listener.Addr()))
 	ts.Start()
 	t.Cleanup(ts.Close)
 	return ts.URL + "/mcp"
@@ -256,7 +256,8 @@ func TestHTTPLazyStoreReportsMissingAccessThenRecovers(t *testing.T) {
 	require.Error(t, lazy.Ensure())
 
 	ts := httptest.NewUnstartedServer(nil)
-	ts.Config.Handler = Handler(context.Background(), s, testToken, allowedHosts(ts.Listener.Addr()), lazy.Middleware())
+	ts.Config.Handler = Handler(context.Background(), s, &Access{Token: testToken}, allowedHosts(ts.Listener.Addr()),
+		lazy.Middleware())
 	ts.Start()
 	t.Cleanup(ts.Close)
 	cs := connectHTTP(t, ts.URL+"/mcp")
@@ -282,7 +283,9 @@ func TestServeHTTPStopsCleanly(t *testing.T) {
 	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- ServeHTTP(ctx, &Server{Store: st, Drafts: &fakeDrafts{}}, ln, testToken) }()
+	go func() {
+		done <- ServeHTTP(ctx, &Server{Store: st, Drafts: &fakeDrafts{}}, ln, nil, &Access{Token: testToken})
+	}()
 	cs := connectHTTP(t, "http://"+ln.Addr().String()+"/mcp")
 	_, err = cs.ListTools(context.Background(), nil)
 	require.NoError(t, err)

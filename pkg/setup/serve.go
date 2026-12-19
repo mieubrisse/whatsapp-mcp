@@ -32,7 +32,11 @@ type ServeAgent struct {
 	Addr    string // the loopback host:port to serve on
 	// BackupEvery is how often the server also runs the backup; 0 means never.
 	BackupEvery time.Duration
-	Launchctl   func(args ...string) error
+	// ProxyAddr and AllowHosts are passed to the server as --proxy-http and --allow-host, already
+	// checked by serve.CheckProxy; both empty means no proxy listener.
+	ProxyAddr  string
+	AllowHosts []string
+	Launchctl  func(args ...string) error
 }
 
 // ServeAgentResult is what InstallServeAgent did.
@@ -139,9 +143,22 @@ func removeStaleCopy(copyPath, bin string) (string, error) {
 
 // writeAndLoad writes the job definition for res.Bin and (re)loads it.
 func writeAndLoad(a *ServeAgent, res *ServeAgentResult) error {
-	plist, err := renderPlist(launchd.ServePlist,
-		"@BIN@", res.Bin, "@ADDR@", a.Addr, "@BACKUP_EVERY@", a.BackupEvery.String(),
-		"@HOME@", a.Home, "@LOG@", filepath.Join(a.StateDir, "serve.log"))
+	// The proxy options become <string> lines, each value in its own placeholder so renderPlist escapes
+	// it like every other value.
+	var proxyArgs strings.Builder
+	pairs := []string{"@BIN@", res.Bin, "@ADDR@", a.Addr, "@BACKUP_EVERY@", a.BackupEvery.String(),
+		"@HOME@", a.Home, "@LOG@", filepath.Join(a.StateDir, "serve.log")}
+	if a.ProxyAddr != "" {
+		proxyArgs.WriteString("\t\t<string>--proxy-http</string>\n\t\t<string>@PROXY_ADDR@</string>\n")
+		pairs = append(pairs, "@PROXY_ADDR@", a.ProxyAddr)
+	}
+	for i, h := range a.AllowHosts {
+		key := fmt.Sprintf("@ALLOW_HOST_%d@", i)
+		fmt.Fprintf(&proxyArgs, "\t\t<string>--allow-host</string>\n\t\t<string>%s</string>\n", key)
+		pairs = append(pairs, key, h)
+	}
+	template := strings.Replace(launchd.ServePlist, "@PROXY_ARGS@\n", proxyArgs.String(), 1)
+	plist, err := renderPlist(template, pairs...)
 	if err != nil {
 		return err
 	}
