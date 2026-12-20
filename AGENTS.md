@@ -6,11 +6,12 @@ Guidance for AI coding agents working in this repository. Read it, and [CONTRIBU
 What this project is
 --------------------
 
-whatsapp-mcp is a macOS-only Go binary that gives an MCP client read-only access to the WhatsApp desktop app's local databases, transcribes voice notes on the Mac, and places reply drafts in WhatsApp's message box. It never sends a message. [docs/architecture.md](docs/architecture.md) maps each package to what it does, and [docs/design.md](docs/design.md) says why it is built this way.
+whatsapp-mcp is a macOS-only Go binary that gives an MCP client read-only access to the WhatsApp desktop app's local databases, transcribes voice notes on the Mac, and sends messages the client queues, by pressing WhatsApp's own send button through Accessibility while WhatsApp is in the background. [docs/architecture.md](docs/architecture.md) maps each package to what it does, and [docs/design.md](docs/design.md) says why it is built this way.
 
 The repository is public, and the people who use it point it at their private messages. Two rules follow from that, and they outrank everything else on this page.
 
-- **Never send, and never add a way to send.** Drafting is the only write to WhatsApp, and every refusal check in `pkg/draft` exists to protect a user's conversation. Do not weaken one to make a test or a feature easier. [docs/safety.md](docs/safety.md) is the contract.
+- **Send only through the queue, and never add another way to act on WhatsApp.** The send queue in `pkg/draft` is the only write to WhatsApp. Every check there exists to keep a message from going twice, to the wrong chat, over the user's text, or while they are using WhatsApp. Do not weaken one to make a test or a feature easier. Never synthesize keystrokes or clicks, never add a fallback to the send button (no Return key, no other element), and never retry a message once its press is recorded. [docs/safety.md](docs/safety.md) is the contract. The server does not ask the user to approve a message: approval lives in the conversation with the assistant (see [docs/safety.md](docs/safety.md#approval)), and a gate in the server is tracked as KEV-1554.
+- **Never log message text, contact details or chat names.** The queue logs message ids, chat ids, states and durations only.
 - **Never put anyone's real data in the repository or on GitHub.** That covers message text, contact and chat names, phone numbers, WhatsApp JIDs and LIDs, and the encoded values WhatsApp stores in its columns. It applies to code, fixtures, test names, commit messages, issues, pull request descriptions and comments. Invent values instead (the fixtures use `4477009000xx` numbers and short `@lid` IDs). When you have looked at a real database to diagnose a problem, describe what you found in counts and shapes, never in values. A GitHub issue or pull request keeps every earlier version of its description, so a value pasted and then edited out is still public until a maintainer deletes that revision.
 
 Before you open a pull request
@@ -43,7 +44,7 @@ The table below lists where each area is described in detail:
 | An MCP tool's name, inputs, output or description, or the server instructions (`pkg/commands/serve/tools.go`) | [docs/architecture.md](docs/architecture.md), [docs/use-cases.md](docs/use-cases.md), [docs/limitations.md](docs/limitations.md#reading), README.md |
 | How senders, chats or contacts are named or looked up (`pkg/store`) | [docs/limitations.md](docs/limitations.md#reading), [docs/backup.md](docs/backup.md#tables) (the `sender_jid` and `sender_name` columns) |
 | The backup database's tables or columns (`pkg/backup`, `pkg/store/export.go`) | [docs/backup.md](docs/backup.md#tables) and its example queries |
-| Drafting checks and refusals (`pkg/draft`) | [docs/safety.md](docs/safety.md#when-drafting-refuses), [docs/troubleshooting.md](docs/troubleshooting.md#drafting), [docs/limitations.md](docs/limitations.md#drafting) |
+| Sending: the queue, its checks, waits and states (`pkg/draft`) | [docs/safety.md](docs/safety.md#how-a-message-is-sent), [docs/architecture.md](docs/architecture.md), [docs/troubleshooting.md](docs/troubleshooting.md#sending), [docs/limitations.md](docs/limitations.md#sending) |
 | Transcription (`pkg/transcribe`) | [docs/backup.md](docs/backup.md#voice-note-transcription), [docs/limitations.md](docs/limitations.md#voice-notes), [docs/troubleshooting.md](docs/troubleshooting.md#voice-notes) |
 | Setup, the launcher or permissions (`pkg/setup`, `pkg/commands/setup`, `cmd/whatsapp-mcp-backup`) | [docs/installation.md](docs/installation.md), [docs/configuration.md](docs/configuration.md), [docs/backup.md](docs/backup.md) |
 | A file's location on disk | [docs/configuration.md](docs/configuration.md#where-state-lives), [docs/architecture.md](docs/architecture.md#where-state-lives-on-disk) |
@@ -51,7 +52,7 @@ The table below lists where each area is described in detail:
 
 If a change leaves earlier data wrong (a cached transcript, a row in an existing backup), say in the docs whether it heals on its own and, if not, what the user does about it.
 
-The docs are also a website. Link between pages with relative paths such as `safety.md#it-never-sends`, and to anything outside `docs/` with a full GitHub URL. The `docs` check fails on a link to a page or heading that does not exist.
+The docs are also a website. Link between pages with relative paths such as `safety.md#approval`, and to anything outside `docs/` with a full GitHub URL. The `docs` check fails on a link to a page or heading that does not exist.
 
 Tests
 -----
@@ -59,7 +60,7 @@ Tests
 - Unit tests run against a fixture copy of WhatsApp's databases built by `pkg/store/storetest`. Never point a unit test at a real database.
 - When you add a fixture message, add a named constant for it and update `storetest.MessageCount`. Assert counts against that constant, not a literal, so the next fixture change does not break unrelated tests.
 - Add each fixture row to show one case, and say in its comment which case it is.
-- Live tests (`WAMCP_LIVE=1`) read the real app and print real chat names and message text with `-v`. Run one only when the human asks, and never copy its output anywhere.
+- Live tests (`WAMCP_LIVE=1`) read the real app and print real chat names and message text with `-v`. Run one only when the human asks, and never copy its output anywhere. `TestLiveSendOwnChat` (`WAMCP_LIVE_SEND=1`) really sends a message, to the chat named by `WAMCP_LIVE_CHAT_ID` and `WAMCP_LIVE_CHAT_NAME`; it is the probe for the send button, and only the human may run it.
 - `pkg/commands/setup/docs_test.go` reads `docs/installation.md`, so editing that page can fail a Go test.
 
 WhatsApp's database is not what its column names suggest
