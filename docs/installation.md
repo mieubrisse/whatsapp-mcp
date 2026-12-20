@@ -110,7 +110,7 @@ If it does not work:
 - **The server fails to start, or the error mentions "operation not permitted".** The app that runs your client is missing Full Disk Access, or was not restarted after you granted it.
 - **Anything else.** [The troubleshooting guide](troubleshooting.md) lists each error and its fix.
 
-Drafting needs a WhatsApp window open, and it refuses when you were using WhatsApp in the last few minutes, so test it when you are not typing in WhatsApp. [The safety model](safety.md) explains what drafting can and cannot do. It never sends a message.
+Drafting needs a WhatsApp window open. While you are using WhatsApp, a draft is queued and placed once WhatsApp has been in the background for a few seconds, so test it with another app in front. [The safety model](safety.md) explains what drafting can and cannot do. It never sends a message.
 
 Upgrading
 ---------
@@ -199,7 +199,7 @@ Remove the pieces in this order. Each step undoes one thing setup or the install
 
    If the job is not loaded, `launchctl bootout` reports an error; that is fine.
 
-3. **Delete whatsapp-mcp's state directory.** It holds your backup, the voice note transcripts, the model, the backup log and the backup launcher.
+3. **Delete whatsapp-mcp's state directory.** It holds your backup, the voice note transcripts, the draft queue, the model, the backup log and the backup launcher.
 
    This deletes your WhatsApp backup and every transcript, and cannot be undone. To keep the backup, first copy `backup.sqlite` somewhere private, as described in [the backup guide](backup.md#what-the-backup-is-for). If you turned on photo copying, the photos are in their own folder outside the state directory (`~/Pictures/WhatsApp` unless you chose another), which this step does not delete; see [the backup guide](backup.md#photos).
 

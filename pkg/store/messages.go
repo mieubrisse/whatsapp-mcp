@@ -232,3 +232,34 @@ func draftText(raw string) string {
 	}
 	return d.Text
 }
+
+// LatestMessageID returns the highest message ID (ZWAMESSAGE.Z_PK) in a chat, or 0 if it has none.
+// The draft queue records it when it places a draft, to find the messages sent after.
+func (s *Store) LatestMessageID(ctx context.Context, chatID int64) (int64, error) {
+	var id sql.NullInt64
+	err := s.chat.QueryRowContext(ctx, `SELECT MAX(Z_PK) FROM ZWAMESSAGE WHERE ZCHATSESSION = ?`, chatID).Scan(&id)
+	if err != nil {
+		return 0, err
+	}
+	return id.Int64, nil
+}
+
+// OutgoingTexts returns the full, untruncated text of every message the user sent in a chat with an
+// ID above afterID, oldest first. It is for comparing with a draft's text, never for tool output.
+func (s *Store) OutgoingTexts(ctx context.Context, chatID, afterID int64) ([]string, error) {
+	rows, err := s.chat.QueryContext(ctx, `SELECT COALESCE(ZTEXT, '') FROM ZWAMESSAGE
+		WHERE ZCHATSESSION = ? AND Z_PK > ? AND COALESCE(ZISFROMME, 0) <> 0 ORDER BY Z_PK`, chatID, afterID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var texts []string
+	for rows.Next() {
+		var text string
+		if err := rows.Scan(&text); err != nil {
+			return nil, err
+		}
+		texts = append(texts, text)
+	}
+	return texts, rows.Err()
+}

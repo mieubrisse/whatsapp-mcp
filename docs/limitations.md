@@ -42,15 +42,33 @@ whatsapp-mcp never sends a message; you read every draft and press send yourself
 
 ### WhatsApp needs a window open
 
-Drafting refuses when WhatsApp has no window, because opening a chat would bring a windowless WhatsApp to the front; it also refuses when WhatsApp is locked.
+Drafting refuses when WhatsApp has no window, because opening a chat would bring a windowless WhatsApp to the front; it also refuses when WhatsApp is locked. A draft that was already queued waits instead, and is placed once a window is open.
 
 ### Not while you are using WhatsApp
 
-When WhatsApp is the frontmost app and you have used the keyboard or mouse in the last 3 minutes, drafting refuses so it does not switch chats under you; it works while you use other apps.
+While WhatsApp is the frontmost app, drafting never switches chats under you, however long you have been idle: a draft for another chat is queued and placed once WhatsApp has been in the background for 10 seconds, the margin for WhatsApp to save what you left in a chat. A draft for the chat already open is placed once you have not used the Mac for 3 minutes. Either wait can take seconds or many minutes. While you use other apps, drafting does not wait for you. See [Queued drafts](safety.md#queued-drafts).
+
+### Queued drafts move only while a server runs
+
+The queue is worked by the `whatsapp-mcp serve` process, which your MCP client starts over stdio and stops when it closes. So a queued draft is placed only while some MCP client that runs whatsapp-mcp is open: a Claude Code session, Claude Desktop, Cursor, or any other. Close them all and the draft waits in `drafts.sqlite` until one is open again; it does not matter which, because every server using the same [state directory](configuration.md#where-state-lives) shares the queue. The same goes for watching placed drafts and for emptying the box of a canceled one.
+
+A draft not placed within 24 hours expires, counted from when it was queued, including time with no server running. So a draft queued just before you close your client, and not placed before you open one again a day later, expires without ever being placed; the assistant can queue it again.
+
+### Changing a draft after you touch it
+
+`update_draft` and `cancel_draft` change or empty a placed draft's message box only while it holds exactly the text the server placed. Once you have touched it, even to add a space, they leave it alone, and you edit or clear it yourself. Changing a draft in a chat that is not open relies on WhatsApp's saved copy of it; whether WhatsApp saves a draft placed through Accessibility has not been measured by this project.
+
+### A draft that did not verify can be placed twice
+
+A draft whose text was set but did not verify is marked `failed`, and its text may still be in the chat's message box. If the assistant then drafts the same text again, the new draft waits behind the text in the box, and is placed as soon as you send or clear it, so the same message appears a second time. The `failed` reason tells the assistant not to draft the same text again until you have checked the chat. If it does anyway, check the chat before sending anything, and use `cancel_draft` on the second draft.
+
+### Whether you sent a draft is a best guess
+
+`draft_status` reports whether you sent a placed draft by watching WhatsApp's database and the chat's message box. Clearing a draft and sending something unrelated looks the same as sending an edited draft, and some cases have not been measured on real WhatsApp. See [lifecycle and outcomes](architecture.md#lifecycle-and-outcomes).
 
 ### Chats far down the chat list
 
-Groups, and one-to-one chats whose phone number WhatsApp does not store, can only be opened by pressing their row in the chat list, and WhatsApp exposes only the rows on screen. Drafting scrolls the list to find the row, then scrolls it back. The list moves about two rows per scroll (WhatsApp 26.49, December 2026, reported by a community fork and not yet repeated by this project), so a chat far down takes a while to reach. Whether scrolling can raise WhatsApp's window has not been measured. It gives up at the end of the list, after 1,500 scrolls (about 3,000 rows), or after 15 seconds of scrolling, whichever comes first, and stops if you start using WhatsApp while it scrolls. How far down 15 seconds reaches has not been measured. Scrolling back is limited to 15 seconds too, so after a long search the list can be left part of the way down. For a chat further down than that, open or pin it, then ask again.
+Groups, and one-to-one chats whose phone number WhatsApp does not store, can only be opened by pressing their row in the chat list, and WhatsApp exposes only the rows on screen. Drafting scrolls the list to find the row, then scrolls it back. The list moves about two rows per scroll (WhatsApp 26.49, December 2026, reported by a community fork and not yet repeated by this project), so a chat far down takes a while to reach. Whether scrolling can raise WhatsApp's window has not been measured. It gives up at the end of the list, after 1,500 scrolls (about 3,000 rows), or after 15 seconds of scrolling, whichever comes first, and stops, queuing the draft, if WhatsApp comes to the front while it scrolls. How far down 15 seconds reaches has not been measured. Scrolling back is limited to 15 seconds too, so after a long search the list can be left part of the way down. For a chat further down than that, open or pin it, then ask again.
 
 An archived chat is looked for the same way in the Archived list, which drafting opens first. Scrolling the Archived list has not been measured on real WhatsApp either.
 
@@ -62,9 +80,9 @@ To reach an archived chat without a phone number, drafting opens the Archived li
 
 The "Archived" entry is found by its English label, so with WhatsApp in another language, archived chats without a phone number cannot be reached.
 
-### Chats with a saved draft are refused
+### Chats with text in the message box wait
 
-If a chat already has an unsent draft, drafting refuses, because opening the chat could erase or overwrite text that may be yours.
+If a chat already has an unsent draft or text in its message box, the draft is queued until you send or clear that text, because opening the chat could erase or overwrite text that may be yours. Drafts for one chat are placed one at a time, in order, each once you have sent or cleared the one before.
 
 ### Chats that share a name are refused
 
@@ -80,7 +98,7 @@ These are hidden from `list_chats` and `find_contact` and cannot be drafted into
 
 ### One draft at a time
 
-Drafts are serialised across every whatsapp-mcp process on your Mac, because there is only one WhatsApp window; a draft that waits more than 30 seconds for another gives up.
+Drafts are placed one at a time across every whatsapp-mcp process on your Mac, because there is only one WhatsApp window; a draft that waits more than 30 seconds for another is queued.
 
 Reading
 -------

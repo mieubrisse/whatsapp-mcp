@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/urfave/cli/v2"
+	"go.uber.org/zap"
 
 	"github.com/swade1987/whatsapp-mcp/pkg/common"
 	"github.com/swade1987/whatsapp-mcp/pkg/draft"
@@ -67,8 +69,39 @@ func Execute(c *cli.Context) error {
 	env := draft.DefaultEnv()
 	env.LockPath = filepath.Join(state, "draft.lock")
 
-	s := &Server{Store: st, Voice: tr, Drafter: draft.New(st, env)}
+	drafter := draft.New(st, env)
+	q, err := draft.OpenQueue(state, &env, func() (*draft.Drafter, error) { return drafter, nil })
+	if err != nil {
+		return err
+	}
+	defer func() { _ = q.Close() }()
+	defer startQueue(ctx, q)()
+
+	s := &Server{Store: st, Voice: tr, Drafts: q}
 	return Run(ctx, s, &mcp.StdioTransport{})
+}
+
+// queueStopWait bounds how long serve waits, once stopping, for the draft queue's worker to finish
+// what it is doing. Drafting stops at its next check of ctx, which is well within this.
+const queueStopWait = 10 * time.Second
+
+// startQueue runs q's worker until ctx ends or serve returns, and returns the function that stops it
+// and waits for it, so the queue and the store are closed only after it.
+func startQueue(ctx context.Context, q *draft.Queue) func() {
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		q.Run(ctx)
+	}()
+	return func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(queueStopWait):
+			zap.L().Warn("draft queue worker did not stop in time")
+		}
+	}
 }
 
 func init() {
@@ -79,7 +112,7 @@ func init() {
 		Before:      common.Before,
 		Flags: append(common.Flags(),
 			&cli.StringFlag{Name: "container-dir", Usage: "WhatsApp's group container directory", Value: store.DefaultContainerDir()},
-			&cli.StringFlag{Name: "state-dir", Usage: "where transcripts, models and the draft lock live",
+			&cli.StringFlag{Name: "state-dir", Usage: "where transcripts, models, the draft queue and the draft lock live",
 				Value: transcribe.DefaultConfig().StateDir},
 		),
 		Action: Execute,

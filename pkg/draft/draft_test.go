@@ -38,6 +38,7 @@ const (
 	nameTwin     = "Twin"
 	nameTeam     = "Team"
 	nameSomebody = "Somebody"
+	nameElse     = "Somebody Else"
 	nameOldGroup = "Old Group"
 	nameHidden   = "Hidden Group"
 )
@@ -348,6 +349,42 @@ type fakeChats struct {
 	phones map[int64]string
 	drafts map[int64]string
 	dErrs  map[int64]error
+	msgs   []fakeMsg // every chat's messages, in ID order
+	// afterSaved runs after each SavedDraft read, to model WhatsApp writing a
+	// saved draft late.
+	afterSaved func(f *fakeChats, id int64)
+}
+
+// fakeMsg is one message in fakeChats.
+type fakeMsg struct {
+	id, chatID int64
+	fromMe     bool
+	text       string
+}
+
+// receive adds a message to a chat, from the user when fromMe.
+func (f *fakeChats) receive(chatID int64, fromMe bool, text string) {
+	f.msgs = append(f.msgs, fakeMsg{id: int64(len(f.msgs) + 100), chatID: chatID, fromMe: fromMe, text: text})
+}
+
+func (f *fakeChats) LatestMessageID(_ context.Context, chatID int64) (int64, error) {
+	var latest int64
+	for _, m := range f.msgs {
+		if m.chatID == chatID {
+			latest = m.id
+		}
+	}
+	return latest, nil
+}
+
+func (f *fakeChats) OutgoingTexts(_ context.Context, chatID, afterID int64) ([]string, error) {
+	var out []string
+	for _, m := range f.msgs {
+		if m.chatID == chatID && m.fromMe && m.id > afterID {
+			out = append(out, m.text)
+		}
+	}
+	return out, nil
 }
 
 func (f *fakeChats) Chat(_ context.Context, id int64) (store.Chat, error) {
@@ -376,7 +413,11 @@ func (f *fakeChats) PhoneNumber(_ context.Context, id int64) (string, error) {
 }
 
 func (f *fakeChats) SavedDraft(_ context.Context, id int64) (string, error) {
-	return f.drafts[id], f.dErrs[id]
+	saved, err := f.drafts[id], f.dErrs[id]
+	if f.afterSaved != nil {
+		f.afterSaved(f, id)
+	}
+	return saved, err
 }
 
 type harness struct {
@@ -440,7 +481,12 @@ func newHarness(t *testing.T) *harness {
 		Timeout:       200 * time.Millisecond,
 		IdleThreshold: 3 * time.Minute,
 		Settle:        50 * time.Millisecond,
+		SaveSettle:    saveSettle,
 		ScrollFor:     time.Minute,
+		SavedRecheck:  time.Millisecond,
+		// Never seen in front, so other chats can be opened; the queue
+		// harness runs this record on its own clock.
+		front: &foreground{now: time.Now},
 	}
 	h.d = &Drafter{chats: h.chats, env: *h.env}
 	return h
@@ -523,13 +569,67 @@ func TestRefusesWhenIdleUnreadableAndFrontmost(t *testing.T) {
 	assert.False(t, h.navigated())
 }
 
-func TestProceedsWhenFrontmostButIdle(t *testing.T) {
+// TestFrontmostButIdlePlacesOnlyInTheOpenChat: with WhatsApp in front and the Mac idle past the
+// idle window, a draft for the chat already open is placed, and one for any other chat waits:
+// no chat is ever switched under a user who may be reading or watching something in WhatsApp.
+func TestFrontmostButIdlePlacesOnlyInTheOpenChat(t *testing.T) {
+	for _, front := range []string{ax.BundleID, ""} { // "": cannot be determined, may be WhatsApp
+		h := newHarness(t)
+		h.front, h.idle = front, 600
+		h.app.title = nameAlice
+		out, err := h.draft(idAlice, "x")
+		require.NoError(t, err, "front %q", front)
+		assert.True(t, out.Verified)
+		assert.False(t, h.navigated())
+
+		h = newHarness(t)
+		h.front, h.idle = front, 600
+		_, err = h.draft(idAlice, "x")
+		require.ErrorIs(t, err, ErrInUse, "front %q", front)
+		require.ErrorIs(t, err, errNavigationWaits)
+		assert.Contains(t, err.Error(), "would open another chat")
+		assert.False(t, h.navigated(), "front %q: navigated while WhatsApp is in front", front)
+		assert.False(t, h.app.called(opSet))
+	}
+}
+
+// TestUserComesBackJustBeforeTheWrite: WhatsApp is in front with the chat open and the Mac idle,
+// but the user starts using the Mac after the box was checked empty. The draft is not written:
+// the in-use check runs again right before the write.
+func TestUserComesBackJustBeforeTheWrite(t *testing.T) {
 	h := newHarness(t)
-	h.front = ax.BundleID
-	h.idle = 600
-	out, err := h.draft(idAlice, "x")
-	require.NoError(t, err)
-	assert.True(t, out.Verified)
+	h.front, h.idle = ax.BundleID, 600
+	h.app.title = nameAlice
+	h.env.IdleSeconds = func() (float64, error) {
+		h.app.mu.Lock()
+		defer h.app.mu.Unlock()
+		reads := 0
+		for _, c := range h.app.log {
+			if c.op == "ComposerValue" {
+				reads++
+			}
+		}
+		if reads >= 3 { // the user starts typing once the settle window's reads are under way
+			return 0, nil
+		}
+		return 600, nil
+	}
+	_, err := h.draft(idAlice, "x")
+	require.ErrorIs(t, err, ErrInUse)
+	assert.False(t, h.app.called(opSet), "nothing is written once the user is back")
+}
+
+// TestTextArrivingJustBeforeTheWriteRefuses: text that lands in the box after the settle window's
+// last read, and before the write, is seen by one last read and left alone.
+func TestTextArrivingJustBeforeTheWriteRefuses(t *testing.T) {
+	h := newHarness(t)
+	h.app.title = nameAlice
+	h.env.Settle = 0 // one read in the settle window, so the next read is the last look
+	h.app.restore = map[string]string{nameAlice: "the user's own words"}
+	h.app.restoreReads = 1
+	_, err := h.draft(idAlice, "x")
+	require.ErrorIs(t, err, ErrBoxHasText)
+	assert.False(t, h.app.called(opSet), "the user's text is not written over")
 }
 
 func TestUnknownFrontmostTreatedAsWhatsApp(t *testing.T) {
@@ -540,13 +640,6 @@ func TestUnknownFrontmostTreatedAsWhatsApp(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "try again")
 	assert.False(t, h.navigated())
-
-	h = newHarness(t)
-	h.front = ""
-	h.idle = 600
-	out, err := h.draft(idAlice, "x")
-	require.NoError(t, err)
-	assert.True(t, out.Verified)
 }
 
 func TestRefusesWhenSavedDraftExists(t *testing.T) {
@@ -589,7 +682,7 @@ func TestRefusesDuplicateNames(t *testing.T) {
 
 func TestTitleTimeoutLeavesComposerAlone(t *testing.T) {
 	h := newHarness(t)
-	h.app.linkTitle["447700900001"] = "Somebody Else" // the link opens the wrong chat
+	h.app.linkTitle["447700900001"] = nameElse // the link opens the wrong chat
 	_, err := h.draft(idAlice, "x")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "did not open")
@@ -1044,6 +1137,19 @@ func TestScrollsToGroupBelowTheVisibleRows(t *testing.T) {
 	assert.Equal(t, 0, h.app.mainOff, "the chat list is scrolled back to where it was")
 }
 
+// TestScrollsToGroupFarDownALongList: a chat hundreds of rows down, as in a busy account with
+// hundreds of chats, is reached and drafted into, and the list is scrolled back.
+func TestScrollsToGroupFarDownALongList(t *testing.T) {
+	h := newHarness(t)
+	h.app.mainRows = longList(900, nameHidden, "Filler after")
+	h.app.shown = 8
+	out, err := h.draft(idHidden, "hello group")
+	require.NoError(t, err)
+	assert.True(t, out.Verified)
+	assert.Equal(t, []string{nameHidden}, h.app.pressed(), "only the chat's row is pressed")
+	assert.Equal(t, 0, h.app.mainOff, "the chat list is scrolled back to where it was")
+}
+
 // TestScrollBackReturnsToAnEarlierPosition: the list was not at its top, so scrolling back stops
 // where the user left it, not at the top.
 func TestScrollBackReturnsToAnEarlierPosition(t *testing.T) {
@@ -1232,9 +1338,11 @@ func TestScrollBackStopsWhenTheUserComesToWhatsApp(t *testing.T) {
 			h.front = ax.BundleID // arrives during the first scroll back
 		}
 	}
-	out, err := h.draft(idHidden, "x")
-	require.NoError(t, err)
-	assert.True(t, out.Verified)
+	_, err := h.draft(idHidden, "x")
+	// The scroll back runs once the row is pressed, before the text is written, so the user
+	// is back before the write and the draft is not written under them.
+	require.ErrorIs(t, err, ErrInUse)
+	assert.False(t, h.app.called(opSet))
 	assert.Equal(t, h.app.maxOff-1, h.app.mainOff, "one scroll back, then none once the user is in WhatsApp")
 }
 

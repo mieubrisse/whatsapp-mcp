@@ -51,7 +51,7 @@ In scope is anything in this repository that could:
 - write to WhatsApp's database, which whatsapp-mcp opens read-only
 - leak message content, transcripts or the backup off your Mac
 - let message text defeat the server's untrusted-data framing, for example text that passes itself off as tool output or as the server's own instructions (prompt injection; the framing is in `pkg/commands/serve/tools.go`)
-- let message text, or anything else, get around one of the checks that make `draft_message` refuse
+- let message text, or anything else, get around one of the checks that make drafting refuse or wait, or make `update_draft` or `cancel_draft` write over text this server did not place
 
 Out of scope:
 

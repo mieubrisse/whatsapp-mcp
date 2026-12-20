@@ -91,6 +91,9 @@ func TestLiveDraftOwnChat(t *testing.T) {
 	env := DefaultEnv()
 	// Stricter than production: refuse outright if WhatsApp comes to the front.
 	env.IdleThreshold = 24 * time.Hour
+	// A fresh Env counts WhatsApp as in front now, and opens no other chat
+	// until saveSettle has passed.
+	time.Sleep(env.SaveSettle)
 	start := time.Now()
 	out, err := New(s, env).Draft(ctx, liveChatID, liveText)
 	elapsed := time.Since(start)

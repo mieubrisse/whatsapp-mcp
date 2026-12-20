@@ -58,7 +58,11 @@ Two things depend on how your client runs it. macOS grants Full Disk Access and 
 
 ### Why did a draft get refused?
 
-Because whatsapp-mcp could not be sure the draft would land in the right, empty message box without getting in your way, for example because you were using WhatsApp or the chat already had text in it. The error says what to do. Every rule is listed in [the safety model](safety.md#when-drafting-refuses), and common cases are in [the troubleshooting guide](troubleshooting.md).
+Because whatsapp-mcp could not be sure the draft would land in the right chat, for example because two chats share its name or WhatsApp has no window open. The error says what to do. Every rule is listed in [the safety model](safety.md#when-drafting-refuses), and common cases are in [the troubleshooting guide](troubleshooting.md#drafting).
+
+### Why is my draft queued instead of placed?
+
+Because placing it now could get in your way: you are using WhatsApp, the chat's message box already holds text, or another draft is being placed. The draft waits and is placed by itself once it safely can be, which may take seconds or many minutes, and only while an MCP client running whatsapp-mcp is open. Its reason says what it waits for; [the troubleshooting guide](troubleshooting.md#a-draft-stays-queued) lists each one.
 
 ### Can it save my WhatsApp photos?
 

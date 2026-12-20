@@ -123,9 +123,61 @@ Any other error that names a database table or column usually means a WhatsApp u
 Drafting
 --------
 
-`draft_message` refuses whenever it cannot be sure the draft will land in the right, empty message box without getting in your way. Each refusal says what to do next. The messages are written for your AI assistant, so they call you "the user". The reasons behind each rule are in [the safety model](safety.md#when-drafting-refuses).
+Drafting stops whenever it cannot be sure the draft will land in the right, empty message box without getting in your way. When waiting can fix the problem, you see no error: the draft is queued, and its `state` and `reason` (from `draft_message`, `draft_status` or `list_drafts`) say what it waits for. Anything else is an error, or, for a draft that was already queued, state `failed` with the error as its `reason`. The messages are written for your AI assistant, so they call you "the user". The reasons behind each rule are in [the safety model](safety.md#when-drafting-refuses).
+
+### A draft stays queued
+
+A queued draft is placed by itself as soon as it safely can be, which may take seconds or many minutes. Its `reason` says what it waits for.
+
+| `reason` | What to do |
+|---|---|
+| `the user is using WhatsApp; the draft is placed once they are not` | Nothing: it is placed once WhatsApp is not the frontmost app, or you have not touched the Mac for 3 minutes. See [the limitations page](limitations.md#not-while-you-are-using-whatsapp). |
+| `placing it would open another chat while WhatsApp is, or just was, the frontmost app; ...` | Nothing: it is placed once WhatsApp has been in the background for 10 seconds. whatsapp-mcp never switches chats while WhatsApp is in front. Switch to another app if you want it sooner. |
+| `a message box holds text that may be the user's or an earlier draft (in this chat, or in the chat open in WhatsApp); ...` | Send or clear the text in that chat's message box, or in the chat open in WhatsApp. It may be an earlier draft. This is also the reason when the chat's saved draft cannot be read, or read differently twice in a row because WhatsApp was still saving it. |
+| `waiting for an earlier draft in this chat to be sent or cleared` | Send or clear the earlier draft in that chat. |
+| `another draft is being placed; this one follows` | Nothing: another draft, possibly from another MCP client session, is being placed. |
+| `being placed now` | Nothing. |
+| `waiting for WhatsApp: <message>` | The message is one of those under [WhatsApp's state](#whatsapps-state). Fix that, and the draft is placed. |
+| `waiting to read the chat: <error>` | whatsapp-mcp could not read the chat's newest message from WhatsApp's database. It tries again on its own. |
+| `try <n> of 3 failed, and it is tried again: <message>` | WhatsApp did not cooperate on one try, for example it did not open the chat in time. Nothing was set. After three tries the draft fails with the message. |
+| `placement was interrupted before anything was set; it is tried again` | The server stopped part-way, before anything was set. Nothing to do. |
+| Any reason, for a long time, with nothing in it that applies | Check that a whatsapp-mcp server is running: queued drafts move only while one is. Open your MCP client. See [the limitations page](limitations.md#queued-drafts-move-only-while-a-server-runs). |
+
+### A draft ended without being sent
+
+| `state` and `reason` | What it means |
+|---|---|
+| `expired`, `not placed within 24h0m0s; queue it again if it is still wanted` | It waited a day without being placed. Ask for it again if you still want it. |
+| `expired`, `the update was not placed within 24h0m0s; the earlier text may still be in the message box` | An update waited a day. Check the chat: the earlier draft may still be there. |
+| `expired`, `no outcome seen within 72h0m0s of placing it; it may still be in the message box` | whatsapp-mcp stopped watching the draft. It may still be in the box; send or clear it yourself. |
+| `cleared` | The box emptied and you sent nothing in the chat. |
+| `sent_edited` | The box emptied and you sent something else in the chat, most likely the draft after you edited it. See [what the outcomes cannot tell apart](architecture.md#lifecycle-and-outcomes). |
+| `failed`, `the text was set but did not verify, ...` | The text may be in the chat's message box and is never set again. Check the chat before sending anything. |
+| `failed`, `the server stopped while placing this draft, so the text may be in the chat's message box: ...` | A server stopped part-way through placing it. Check the chat before sending anything. |
+| `failed`, with any other message | A refusal waiting cannot fix, or three failed tries. The message is one of those in the tables below. |
+
+### Changing or canceling a draft
+
+| Message or `reason` | What to do |
+|---|---|
+| `update_draft` fails with `draft <id> was not changed: the message box in chat "<name>" no longer holds exactly the draft this server placed (the user may have edited, sent or cleared it), so it was left as is` | You edited the draft, typed your own text, or sent or cleared it. Your text is left alone. Edit the draft yourself, or clear it and ask for a new draft. |
+| state `placed`, reason `the update was not placed; the earlier text was left in the message box, unless opening the chat cleared it: ...` | A queued update could not be placed. Check the chat: the earlier text is normally still there. |
+| `draft <id> is <state>, so it can no longer be changed; create a new draft with draft_message if one is still wanted` | The draft was sent, cleared, expired, canceled or failed. Ask for a new draft. |
+| `draft <id> was already sent, so it can no longer be changed; ...` (or `so it cannot be canceled`) | You sent it. The draft is now `sent`. |
+| `draft <id> is <state>; only a queued or placed draft can be canceled` | It has already finished. |
+| state `canceled`, reason `canceled; the server emptied the message box` | Done. |
+| state `canceled`, reason `canceled; the server empties the message box once it safely can (...)` | It waits as a queued draft would, then empties the box if it still holds exactly the draft. If it cannot within a day, the box is left alone. |
+| state `canceled`, reason `canceled; the message box no longer held exactly the draft, so it was left alone` | You had changed the box. Clear it yourself if you do not want it. |
+| state `canceled`, reason `canceled, but emptying the message box did not verify, ...` | Check the chat before sending anything. |
+| state `canceled`, reason `canceled; the message box could not be emptied within a day, so it was left alone` | The box was never safe to empty within a day of the cancel. Clear it yourself if you do not want the draft. |
+| `draft <id> was not changed: it is in, or being put in, the message box, and another draft placement has been in progress for over 30s. ...` (or `was not canceled`) | Nothing changed. The assistant should call again after `retry_after_s` seconds. |
+| `draft <id> was being placed when a server stopped, ...` | A server stopped part-way through placing it. Within about 10 seconds the draft is marked `failed`. Check the chat before sending anything. |
+| `nothing to draft: the text is empty; to withdraw a draft, use cancel_draft` | The assistant sent no text to `update_draft`. |
+| `no draft has id <id>; list_drafts shows the drafts there are` | The assistant used a wrong id, or the draft finished more than 7 days ago and was deleted. |
 
 ### Before WhatsApp is touched
+
+These are errors from `draft_message`. Nothing is queued.
 
 | Message | What to do |
 |---|---|
@@ -137,31 +189,31 @@ Drafting
 
 ### WhatsApp's state
 
+From `draft_message`, these are errors and nothing is queued. For a draft already queued, the draft waits, with the message after `waiting for WhatsApp:` in its reason.
+
 | Message | What to do |
 |---|---|
 | `WhatsApp is not running: ask the user to open WhatsApp, then try again` | Open the WhatsApp app for Mac. |
 | `WhatsApp has no window open: ask the user to open a WhatsApp window (Window menu, or its Dock icon), then try again` | Open a WhatsApp window. It can stay behind other windows. |
 | `WhatsApp isn't showing its chat list (it may be locked or on another screen); open or unlock it and ask again` | Unlock WhatsApp if you use Lock App, and go back to the main chat list. |
-| `WhatsApp is the frontmost app and the Mac was used <n> s ago, so the user may be using it; try again in a few minutes` | You were using WhatsApp in the last 3 minutes. Switch to another app, or wait, then ask again. See [the limitations page](limitations.md#not-while-you-are-using-whatsapp). |
-| `the frontmost app cannot be determined (it may be WhatsApp) and the Mac was used <n> s ago, ...` | Same as above: macOS did not say which app is in front, so drafting assumes it may be WhatsApp. Try again in a few minutes. |
-| `... and the Mac's idle time cannot be read (<reason>), so the user may be using WhatsApp; try again later` | whatsapp-mcp could not read how long the Mac has been idle from `/usr/sbin/ioreg`. Switch away from WhatsApp so the idle check is not needed, then try again. |
-| `another draft has been in progress for over 30s; try again shortly` | Another draft, possibly from another MCP client session, held the draft lock for 30 seconds. Try again. |
+| `this server may not use Accessibility: ...` | See [Drafting fails: Accessibility](#drafting-fails-accessibility). |
+
+On macOS 26, earlier versions of whatsapp-mcp did not recognise how macOS reports the frontmost app, so they refused every draft with `the frontmost app cannot be determined (it may be WhatsApp) and the Mac was used <n> s ago, ...`, whichever app was in front. If you see that message, update whatsapp-mcp.
 
 ### The chat you are drafting into
 
+From `draft_message`, these are errors and nothing is queued. A draft already queued that meets one is marked `failed` with it.
+
 | Message | What to do |
 |---|---|
-| `chat "<name>" has an unsent draft; opening it by link would erase it. ...` | The chat already has a saved draft, which may be yours. Send or clear it in WhatsApp, or open the chat yourself, then ask again. |
-| `chat "<name>" has an unsent draft; WhatsApp restores it into the message box when the chat opens, and a draft placed then could overwrite it. ...` | Same as above, for a chat opened from the chat list. |
-| `chat "<name>" has an unsent draft (saved draft exists but its text is unreadable); ...` | WhatsApp has a saved draft for the chat that whatsapp-mcp cannot read, so it treats it as yours. Open the chat in WhatsApp and send or clear it. |
-| `the message box of the chat open in WhatsApp has text, which may be the user's, and opening chat "<name>" by link could erase it. ...` | The chat currently open in WhatsApp has text in its box. Send or clear it first. |
 | `chat "<name>" is not visible in WhatsApp's chat list; open or pin it and ask again` | Groups, and chats WhatsApp has no phone number for, can only be opened from rows on screen. Drafting scrolls the chat list to look for the row, but gives up at the end of the list, after 1,500 scrolls (about 3,000 rows), or after 15 seconds of scrolling. Open or pin the chat, then ask again. See [the limitations page](limitations.md#chats-far-down-the-chat-list). |
 | `more than one visible chat in WhatsApp's list is named "<name>"; refusing rather than guessing. Ask the user to draft it themselves` | Two rows on screen have the same name. Draft it yourself, or rename one. |
 | `chat "<name>" is archived and WhatsApp's Archived entry is not visible; ask the user to open Archived or unarchive the chat, then try again` | Scroll to the Archived entry at the top of the chat list, or unarchive the chat. See [the limitations page](limitations.md#archived-chats-need-whatsapp-in-english) if WhatsApp is not in English. |
 | WhatsApp is left showing the Archived list after a draft | Drafting goes back to the main chat list only when it can find the Archived list's Back button. Press Back yourself. See [the limitations page](limitations.md#going-back-from-the-archived-list-is-best-effort). |
-| `the message box in chat "<name>" already has text, which may be the user's; it was left as is. Ask the user to send or clear it, then try again` | The box had text when the chat opened, often a saved draft WhatsApp restored. Send or clear it, then ask again. |
 
 ### While the draft is placed
+
+From `draft_message`, these are errors. A draft already queued is tried again, three tries in all, before it is marked `failed`, except a draft that did not verify, which is marked `failed` at once.
 
 | Message | What to do |
 |---|---|
