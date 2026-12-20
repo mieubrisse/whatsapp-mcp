@@ -24,9 +24,12 @@ VERSION_LDFLAGS = -X '$(MODULE)/pkg/common.SUMMARY=$(GIT_SUMMARY)' \
 
 # Installs whatsapp-mcp and, beside it, the backup launcher that setup copies into the state directory.
 # The launcher runs whatsapp-mcp at the path fixed here, so it keeps working when whatsapp-mcp is rebuilt.
+# -buildvcs=false leaves out Go's own git stamp, which changes when the clone has untracked files and so
+# changes the binary's hash, voiding a macOS permission grant tied to it, with no change to the code.
+# VERSION_LDFLAGS stamps the version and commit instead.
 install:
-	CGO_ENABLED=1 go install -ldflags "$(VERSION_LDFLAGS)" .
-	CGO_ENABLED=0 go build -trimpath -ldflags "-X main.target=$(BIN_DIR)/whatsapp-mcp" \
+	CGO_ENABLED=1 go install -buildvcs=false -ldflags "$(VERSION_LDFLAGS)" .
+	CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags "-X main.target=$(BIN_DIR)/whatsapp-mcp" \
 		-o "$(BIN_DIR)/whatsapp-mcp-backup" ./cmd/whatsapp-mcp-backup
 
 # The targets below run `whatsapp-mcp setup`, the same command a Homebrew install uses, so there is

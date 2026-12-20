@@ -440,6 +440,7 @@ func newHarness(t *testing.T) *harness {
 		Timeout:       200 * time.Millisecond,
 		IdleThreshold: 3 * time.Minute,
 		Settle:        50 * time.Millisecond,
+		ScrollFor:     time.Minute,
 	}
 	h.d = &Drafter{chats: h.chats, env: *h.env}
 	return h
@@ -1101,6 +1102,44 @@ func TestScrollStopsAtTheStepLimit(t *testing.T) {
 	assert.Contains(t, err.Error(), "not visible in WhatsApp's chat list")
 	assert.Equal(t, maxScrollSteps, h.app.maxOff, "scrolled down exactly the step limit")
 	assert.Equal(t, 0, h.app.mainOff, "the chat list is scrolled back")
+}
+
+// TestScrollStopsAtTheTimeLimit: a list so long that the step limit is far away still stops
+// scrolling down once ScrollFor has passed, refuses as not visible, and scrolls back.
+func TestScrollStopsAtTheTimeLimit(t *testing.T) {
+	h := newHarness(t)
+	h.app.mainRows = longList(maxScrollSteps * 3)
+	h.app.shown = 8
+	h.env.ScrollFor = 50 * time.Millisecond
+	h.app.onScroll = func(*fakeApp) { time.Sleep(5 * time.Millisecond) }
+	start := time.Now()
+	_, err := h.draft(idHidden, "x")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "not visible in WhatsApp's chat list")
+	assert.Positive(t, h.app.maxOff, "it scrolled before the limit")
+	assert.Less(t, h.app.maxOff, maxScrollSteps/10, "it stopped long before the step limit")
+	assert.Less(t, time.Since(start), 2*time.Second, "the draft call returned promptly")
+}
+
+// TestScrollBackStopsAtTheTimeLimit: scrolling back is best effort and bounded in time too, so a
+// list that moves back slowly is left where it is rather than holding the drafting lock.
+func TestScrollBackStopsAtTheTimeLimit(t *testing.T) {
+	h := newHarness(t)
+	h.app.mainRows = longList(60, nameHidden)
+	h.app.shown = 8
+	h.env.ScrollFor = 500 * time.Millisecond
+	down := true
+	h.app.onScroll = func(a *fakeApp) {
+		if a.mainOff >= a.maxOff && down {
+			return // scrolling down is fast
+		}
+		down = false
+		time.Sleep(20 * time.Millisecond) // scrolling back is slow
+	}
+	_, err := h.draft(idHidden, "x")
+	require.NoError(t, err)
+	assert.Positive(t, h.app.mainOff, "scrolling back stopped before reaching the top")
+	assert.Less(t, h.app.mainOff, h.app.maxOff, "it did scroll back some of the way")
 }
 
 // TestScrollStopsWhenTheUserComesToWhatsApp: if the user brings WhatsApp forward and uses it

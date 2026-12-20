@@ -161,6 +161,10 @@ make install
 
 The backup launcher setup copied into the state directory is never replaced by a reinstall, so it keeps its Full Disk Access grant. It runs `whatsapp-mcp` from your Go bin directory, so if you later switch to Homebrew, see [the backup guide](backup.md#the-launcher-and-full-disk-access) to point it at the new path.
 
+### Building a binary you grant permissions to
+
+macOS ties a Full Disk Access or Accessibility grant given to a program file to that file's exact contents. By default, Go stamps the commit, and whether the clone has changes, into every binary it builds, and a file git does not track counts as a change: in a clean clone, adding one empty untracked file changes the built binary. `make install` builds with `-buildvcs=false`, so files lying in the clone do not change the binary, and stamps the version and commit through `-ldflags` instead (`whatsapp-mcp --version` shows the version). A new commit still gives a new binary, which needs granting again. If you build whatsapp-mcp yourself and grant the result a permission, pass `-buildvcs=false` too.
+
 Release archives
 ----------------
 

@@ -73,6 +73,10 @@ type Env struct {
 	// draft is set, so a saved draft WhatsApp restores a moment after the
 	// chat opens is seen rather than overwritten.
 	Settle time.Duration
+	// ScrollFor bounds how long drafting spends scrolling the chat list down
+	// to look for a chat's row, and separately how long it spends scrolling
+	// it back, so one draft cannot hold the drafting lock for minutes.
+	ScrollFor time.Duration
 }
 
 // chats is the part of *store.Store drafting reads.
@@ -94,8 +98,15 @@ type Drafter struct {
 func New(s *store.Store, env Env) *Drafter { return &Drafter{chats: s, env: env} } //nolint:gocritic // copied once at startup
 
 // maxScrollSteps bounds how many times the chat list is scrolled down while
-// looking for a chat's row.
-const maxScrollSteps = 100
+// looking for a chat's row. Measured (WhatsApp 26.49, December 2026): the
+// list moves about two rows per scroll, so this reaches about 3,000 rows down.
+// Env.ScrollFor bounds the same search in time.
+const maxScrollSteps = 1500
+
+// scrollFor is the real ScrollFor. Unmeasured: how long one scroll takes, and
+// so how far down the list this reaches. It keeps a draft's scrolling, down
+// and back, to about the time another draft waits for the lock (lockWait).
+const scrollFor = 15 * time.Second
 
 // lockWait bounds how long a draft waits for another one to finish.
 const lockWait = 30 * time.Second
@@ -123,7 +134,8 @@ func DefaultEnv() Env {
 		IdleThreshold: 3 * time.Minute,
 		// Unmeasured: how late WhatsApp's restore can land is not known, so
 		// the window is generous; a draft is not latency-sensitive.
-		Settle: 500 * time.Millisecond,
+		Settle:    500 * time.Millisecond,
+		ScrollFor: scrollFor,
 	}
 }
 
@@ -431,8 +443,8 @@ func matchRow(rows []string, name string) (string, error) {
 // it asks WhatsApp to scroll the last row on screen fully into view, which
 // should move the list on by about a row, and reads the rows again. It stops when
 // the row shows, when the list stops moving (its end, or a WhatsApp that
-// ignores the request), after maxScrollSteps, or when the user may be using
-// WhatsApp. It never presses anything.
+// ignores the request), after maxScrollSteps or Env.ScrollFor, or when the
+// user may be using WhatsApp. It never presses anything.
 //
 // It returns the row ("" if not found) and back, which scrolls the list back
 // to where it was; back must be called, after the row is pressed.
@@ -446,7 +458,8 @@ func (d *Drafter) scrollToRow(ctx context.Context, ui UI, name string) (row stri
 		return "", back, nil
 	}
 	anchor := rows[0]
-	for steps := 0; steps < maxScrollSteps; steps++ {
+	deadline := time.Now().Add(d.env.ScrollFor)
+	for steps := 0; steps < maxScrollSteps && time.Now().Before(deadline); steps++ {
 		if err := d.notInUse(); err != nil {
 			// The user may be in WhatsApp: no more scrolling, back included.
 			return "", func() {}, err
@@ -479,11 +492,12 @@ func (d *Drafter) scrollToRow(ctx context.Context, ui UI, name string) (row stri
 // screen before scrolling, is first on screen again, by asking WhatsApp to
 // scroll the first row on screen fully into view. It is best effort: the draft
 // does not depend on it, so it stops quietly at the first failure, when the
-// list stops moving, after steps more scrolls than it took to get here, or
-// when the user may be using WhatsApp.
+// list stops moving, after steps more scrolls than it took to get here or
+// after Env.ScrollFor, or when the user may be using WhatsApp.
 func (d *Drafter) scrollBack(ctx context.Context, ui UI, anchor string, steps int) {
+	deadline := time.Now().Add(d.env.ScrollFor)
 	rows, err := ui.VisibleChatRows()
-	for i := 0; i < 2*steps && err == nil && len(rows) > 0 && rows[0] != anchor; i++ {
+	for i := 0; i < 2*steps && err == nil && len(rows) > 0 && rows[0] != anchor && time.Now().Before(deadline); i++ {
 		if d.notInUse() != nil || ui.ScrollRowIntoView(rows[0]) != nil {
 			return
 		}

@@ -50,7 +50,7 @@ When WhatsApp is the frontmost app and you have used the keyboard or mouse in th
 
 ### Chats far down the chat list
 
-Groups, and one-to-one chats whose phone number WhatsApp does not store, can only be opened by pressing their row in the chat list, and WhatsApp exposes only the rows on screen. Drafting scrolls the list to find the row, then scrolls it back. This scrolling is not yet verified on real WhatsApp: whether the list moves, and whether it can raise WhatsApp's window, have not been measured. It gives up after 100 scrolls, and stops if you start using WhatsApp while it scrolls. For a chat further down than that, open or pin it, then ask again.
+Groups, and one-to-one chats whose phone number WhatsApp does not store, can only be opened by pressing their row in the chat list, and WhatsApp exposes only the rows on screen. Drafting scrolls the list to find the row, then scrolls it back. The list moves about two rows per scroll (WhatsApp 26.49, December 2026, reported by a community fork and not yet repeated by this project), so a chat far down takes a while to reach. Whether scrolling can raise WhatsApp's window has not been measured. It gives up at the end of the list, after 1,500 scrolls (about 3,000 rows), or after 15 seconds of scrolling, whichever comes first, and stops if you start using WhatsApp while it scrolls. How far down 15 seconds reaches has not been measured. Scrolling back is limited to 15 seconds too, so after a long search the list can be left part of the way down. For a chat further down than that, open or pin it, then ask again.
 
 An archived chat is looked for the same way in the Archived list, which drafting opens first. Scrolling the Archived list has not been measured on real WhatsApp either.
 

@@ -125,7 +125,7 @@ sequenceDiagram
             Note over D: Refuse if the Archived entry is not visible
         end
         opt Row still not visible
-            loop Up to 100 times, until the row shows or the list stops moving
+            loop Up to 1,500 times or 15 seconds, until the row shows or the list stops moving
                 Note over D: Stop if WhatsApp is frontmost and the Mac was used in the last 3 minutes
                 D->>W: Scroll the last visible row fully into view (AXScrollToVisible), read the rows again
             end
@@ -133,7 +133,7 @@ sequenceDiagram
         Note over D: Refuse if the row is still not visible
         D->>W: Press the chat's row
         opt The list was scrolled
-            D->>W: Scroll it back until the row first on screen before is first again
+            D->>W: Scroll it back until the row first on screen before is first again (at most 15 seconds)
         end
         opt The Archived list was opened above
             D->>W: Press the Archived list's Back button (best effort, also when the row was not found; skipped if the user is in WhatsApp)
