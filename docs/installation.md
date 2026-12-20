@@ -76,7 +76,7 @@ Setup prints a line saying whether backups copy photos and where. Photos are cop
 Grant the macOS permissions
 ---------------------------
 
-whatsapp-mcp needs two permissions, and macOS gives them to the app that runs your MCP client, not to whatsapp-mcp: Full Disk Access to read WhatsApp's database, and Accessibility to place a draft in WhatsApp's message box. The hourly backup's launcher needs Full Disk Access as well. A new permission only applies once the app starts again, so the last step is a restart.
+whatsapp-mcp needs two permissions, and macOS gives them to the app that runs your MCP client, not to whatsapp-mcp: Full Disk Access to read WhatsApp's database, and Accessibility to send messages through WhatsApp's window. The hourly backup's launcher needs Full Disk Access as well. A new permission only applies once the app starts again, so the last step is a restart.
 
 For Claude Desktop, setup's **What to do next** list reads as below. Follow it in order:
 
@@ -104,7 +104,7 @@ Make sure WhatsApp is open, then ask your assistant:
 List my most recent WhatsApp chats.
 ```
 
-It should call the `list_chats` tool and show your chats. If your client asks whether to allow the tool, allow it. Once it does, [the example prompts page](use-cases.md) has prompts to try next, from catching up on a chat to drafting a reply.
+It should call the `list_chats` tool and show your chats. If your client asks whether to allow the tool, allow it. Once it does, [the example prompts page](use-cases.md) has prompts to try next, from catching up on a chat to sending a reply.
 
 If it does not work:
 
@@ -112,7 +112,7 @@ If it does not work:
 - **The server fails to start, or the error mentions "operation not permitted".** The app that runs your client is missing Full Disk Access, or was not restarted after you granted it.
 - **Anything else.** [The troubleshooting guide](troubleshooting.md) lists each error and its fix.
 
-Drafting needs a WhatsApp window open, and it refuses when you were using WhatsApp in the last few minutes, so test it when you are not typing in WhatsApp. [The safety model](safety.md) explains what drafting can and cannot do. It never sends a message.
+Sending really sends, so try it first on a chat with yourself. It needs a WhatsApp window open, and a message waits while you are using WhatsApp and is sent once WhatsApp is in the background, so switch to another app after asking. The server has no approval step of its own yet: agree the text with the assistant first, and keep your client's approval prompt on for `send_message`. [The safety model](safety.md) explains how a message is sent and what can stop it.
 
 Upgrading
 ---------

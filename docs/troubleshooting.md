@@ -8,7 +8,7 @@ If your problem is not here, check [the limitations page](limitations.md), which
 Where errors appear
 -------------------
 
-- **Tool errors** (a refused draft, a chat that cannot be found) come back to your AI assistant as the result of the tool call. Most clients show them in the conversation.
+- **Tool errors** (a message that can never be sent, a chat that cannot be found) come back to your AI assistant as the result of the tool call. Most clients show them in the conversation.
 - **Startup errors** stop `whatsapp-mcp serve` before your client can use it. The client then reports that the server failed to start or disconnected, and the reason is in the client's MCP server log as a JSON line with `"msg":"application error"`. Where that log lives depends on the client; see [the configuration guide](configuration.md).
 - **Backup errors** go to `~/Library/Application Support/whatsapp-mcp/backup.log` and to the `backup_runs` table in the backup. See [the backup guide](backup.md#checking-it-is-working).
 
@@ -55,15 +55,15 @@ whatsapp database: open <home>/Library/Group Containers/group.net.whatsapp.Whats
 
 **Fix:** install the WhatsApp app for Mac, open it, sign in and let it load your chats, then restart your MCP client. WhatsApp Web and other WhatsApp clients do not work; see [the limitations page](limitations.md#only-the-whatsapp-app-for-mac-not-whatsapp-web). If you pass `--container-dir` to `serve`, check that the path is right.
 
-### Drafting fails: Accessibility
+### Messages wait: Accessibility
 
 ```text
-this server may not use Accessibility: grant Accessibility to the app that runs your MCP client (System Settings > Privacy & Security > Accessibility), restart it, then try again
+waiting for WhatsApp: this server may not use Accessibility: grant Accessibility to the app that runs it (System Settings > Privacy & Security > Accessibility) and restart it; the message waits until then
 ```
 
-**What it means:** reading works, but macOS blocks the Accessibility calls that drafting needs to find WhatsApp's message box.
+**What it means:** reading works, but macOS blocks the Accessibility calls that sending needs to find WhatsApp's message box and send button. Queued messages wait; nothing is lost.
 
-**Fix:** do what the message says. Add the app that runs your MCP client in System Settings > Privacy & Security > Accessibility, switch it on, then quit and reopen the app so it picks up the new grant.
+**Fix:** do what the message says. Add the app that runs the server (your MCP client app, or the server's own binary if you serve over HTTP) in System Settings > Privacy & Security > Accessibility, switch it on, then quit and reopen it so it picks up the new grant.
 
 ### The backup fails: Full Disk Access
 
@@ -120,58 +120,73 @@ These errors go to your AI assistant, which normally corrects the call itself.
 
 Any other error that names a database table or column usually means a WhatsApp update changed its database layout. Reading cannot work around that, and it needs a fix in whatsapp-mcp; see [the limitations page](limitations.md#a-whatsapp-update-can-break-reading) and open a bug report.
 
-Drafting
---------
+Sending
+-------
 
-`draft_message` refuses whenever it cannot be sure the draft will land in the right, empty message box without getting in your way. Each refusal says what to do next. The messages are written for your AI assistant, so they call you "the user". The reasons behind each rule are in [the safety model](safety.md#when-drafting-refuses).
+`send_message` only queues: it fails at once only when the message can never be sent. Everything else shows up later, as a message's `state` and `reason` in `message_status` or `list_messages`. Queued is normal; the server sends one message at a time, only while WhatsApp is in the background. The messages are written for your AI assistant, so they call you "the user". The reasons behind each rule are in [the safety model](safety.md#how-a-message-is-sent).
 
-### Before WhatsApp is touched
+### `send_message`, `update_message` or `cancel_message` fails
 
 | Message | What to do |
 |---|---|
-| `nothing to draft: the text is empty` | The assistant sent no text. Ask again. |
+| `nothing to send: the text is empty` | The assistant sent no text. Ask again. To withdraw a message, the assistant uses `cancel_message`. |
 | `no chat has id <id>; find the chat id with list_chats or find_contact` | The assistant used a wrong id. It should look the chat up again. |
-| `chat <id> is not a chat the user can type into (it is a <type> session, which WhatsApp's chat list does not show); ...` | Status updates and broadcast lists cannot be drafted into. The assistant should find the person's own chat. |
-| `chat <id> has no name, so its title cannot be confirmed in WhatsApp; the user must draft this one themselves` | Draft it yourself. See [the limitations page](limitations.md#chats-with-no-name-are-refused). |
-| `chats <id>, <id> are all named "<name>", so WhatsApp's title cannot tell them apart; refusing rather than guessing. ...` | Rename one of the chats in WhatsApp, or draft it yourself. |
+| `chat <id> is not a chat the user can type into (it is a <type> session, which WhatsApp's chat list does not show); ...` | Status updates and broadcast lists cannot be sent to. The assistant should find the person's own chat. |
+| `chat <id> has no name, so its title cannot be confirmed in WhatsApp; the user must send this one themselves` | Send it yourself. See [the limitations page](limitations.md#chats-with-no-name-are-refused). |
+| `chats <id>, <id> are all named "<name>", so WhatsApp's title cannot tell them apart; refusing rather than guessing. ...` | Rename one of the chats in WhatsApp, or send it yourself. |
+| `message <id> is being sent now, so it can no longer be changed` (or `canceled`) | Sending has started; it cannot be stopped. Check it with `message_status`. |
+| `message <id> is <state>, so it can no longer be changed ...` | It has finished. Queue a new message if one is still wanted. |
+| `no message has id <id>; ...` | A wrong id, or a message that finished over 7 days ago and was deleted. |
 
-### WhatsApp's state
+### A message stays queued
 
-| Message | What to do |
+| `reason` | What to do |
 |---|---|
-| `WhatsApp is not running: ask the user to open WhatsApp, then try again` | Open the WhatsApp app for Mac. |
-| `WhatsApp has no window open: ask the user to open a WhatsApp window (Window menu, or its Dock icon), then try again` | Open a WhatsApp window. It can stay behind other windows. |
-| `WhatsApp isn't showing its chat list (it may be locked or on another screen); open or unlock it and ask again` | Unlock WhatsApp if you use Lock App, and go back to the main chat list. |
-| `WhatsApp is the frontmost app and the Mac was used <n> s ago, so the user may be using it; try again in a few minutes` | You were using WhatsApp in the last 3 minutes. Switch to another app, or wait, then ask again. See [the limitations page](limitations.md#not-while-you-are-using-whatsapp). |
-| `the frontmost app cannot be determined (it may be WhatsApp) and the Mac was used <n> s ago, ...` | Same as above: macOS did not say which app is in front, so drafting assumes it may be WhatsApp. Try again in a few minutes. Before this was fixed, macOS 26 always gave this refusal, because `lsappinfo` there prints the bundle id in a form whatsapp-mcp did not recognize; update whatsapp-mcp if you see it whatever app is in front. |
-| `... and the Mac's idle time cannot be read (<reason>), so the user may be using WhatsApp; try again later` | whatsapp-mcp could not read how long the Mac has been idle from `/usr/sbin/ioreg`. Switch away from WhatsApp so the idle check is not needed, then try again. |
-| `another draft has been in progress for over 30s; try again shortly` | Another draft, possibly from another MCP client session, held the draft lock for 30 seconds. Try again. |
+| `queued; the server sends it as soon as it safely can` | Nothing: the worker has not looked at it yet. |
+| `waiting while WhatsApp is, or just was, in the foreground; ...` | Nothing: it is sent once WhatsApp has been in the background for 10 seconds. Nothing is sent while WhatsApp is in front, however idle the Mac. See [the limitations page](limitations.md#not-while-you-are-using-whatsapp). If it stays this way whatever app is in front, macOS may not be saying which app is: whatsapp-mcp then assumes it may be WhatsApp. Before this was fixed, macOS 26 always looked like this, because `lsappinfo` there prints the bundle id in a form whatsapp-mcp did not recognize; update whatsapp-mcp. |
+| `waiting because this chat's message box or saved draft holds text that may be the user's; ...` | Send or clear the text in that chat in WhatsApp. If the chat's saved draft cannot be read, or changes between two reads, it is treated the same way. Messages to other chats go ahead meanwhile. |
+| `waiting because the message box of the chat open in WhatsApp holds text that may be the user's; ...` | Send or clear the text in the chat open in WhatsApp, or open another chat. Every message waits until then. |
+| `waiting for an earlier message to this chat to be sent` | Nothing: messages to one chat go in order. Look at the earlier one's reason. |
+| `waiting for another send to finish` | Nothing: another server process is using WhatsApp's window. |
+| `waiting so that sends are at least 5s apart` | Nothing: pacing. |
+| `waiting: 30 messages were sent in the last hour, the most allowed; ...` | Nothing: it goes out when the hour's oldest send is an hour old. |
+| `waiting for WhatsApp: WhatsApp is not running; ...` | Open the WhatsApp app for Mac. |
+| `waiting for WhatsApp: WhatsApp has no window open: ...` | Open a WhatsApp window (Window menu, or its Dock icon). It can stay behind other windows. |
+| `waiting for WhatsApp: WhatsApp isn't showing its chat list (it may be locked or on another screen); ...` | Unlock WhatsApp if you use Lock App, and go back to the main chat list. |
+| `waiting for WhatsApp: this server may not use Accessibility: ...` | Grant Accessibility to the app that runs the server, and restart it. See [the configuration guide](configuration.md#macos-permissions). |
+| `waiting for WhatsApp: WhatsApp's window closed while sending ...` | Open a WhatsApp window. |
+| `try <n> of 3 failed, and it is tried again: ...` | WhatsApp did not cooperate on one try, for example it did not open the chat in time. Nothing was pressed. After three tries it fails with the reason. |
+| `queued` for a long time with no reason that applies | Check that a server is running: the queue is worked by the `serve` process. Over stdio, that means an open MCP client session. |
 
-### The chat you are drafting into
+### A message is sending, unconfirmed or expired
 
-| Message | What to do |
+| State | What to do |
 |---|---|
-| `chat "<name>" has an unsent draft; opening it by link would erase it. ...` | The chat already has a saved draft, which may be yours. Send or clear it in WhatsApp, or open the chat yourself, then ask again. |
-| `chat "<name>" has an unsent draft; WhatsApp restores it into the message box when the chat opens, and a draft placed then could overwrite it. ...` | Same as above, for a chat opened from the chat list. |
-| `chat "<name>" has an unsent draft (saved draft exists but its text is unreadable); ...` | WhatsApp has a saved draft for the chat that whatsapp-mcp cannot read, so it treats it as yours. Open the chat in WhatsApp and send or clear it. |
-| `the message box of the chat open in WhatsApp has text, which may be the user's, and opening chat "<name>" by link could erase it. ...` | The chat currently open in WhatsApp has text in its box. Send or clear it first. |
-| `chat "<name>" is not visible in WhatsApp's chat list; open or pin it and ask again` | Groups, and chats WhatsApp has no phone number for, can only be opened from rows on screen. Drafting scrolls the chat list to look for the row, but gives up at the end of the list or after 1,500 scrolls (about 3,000 rows). Open or pin the chat, then ask again. See [the limitations page](limitations.md#chats-far-down-the-chat-list). |
-| `more than one visible chat in WhatsApp's list is named "<name>"; refusing rather than guessing. Ask the user to draft it themselves` | Two rows on screen have the same name. Draft it yourself, or rename one. |
-| `chat "<name>" is archived and WhatsApp's Archived entry is not visible; ask the user to open Archived or unarchive the chat, then try again` | Scroll to the Archived entry at the top of the chat list, or unarchive the chat. See [the limitations page](limitations.md#archived-chats-need-whatsapp-in-english) if WhatsApp is not in English. |
-| WhatsApp is left showing the Archived list after a draft | Drafting goes back to the main chat list only when it can find the Archived list's Back button. Press Back yourself. See [the limitations page](limitations.md#going-back-from-the-archived-list-is-best-effort). |
-| `the message box in chat "<name>" already has text, which may be the user's; it was left as is. Ask the user to send or clear it, then try again` | The box had text when the chat opened, often a saved draft WhatsApp restored. Send or clear it, then ask again. |
+| `sending` | Nothing: it is being sent, or the send button was pressed and the server is looking for the message in WhatsApp's database. It ends `sent` or `unconfirmed` within about a minute. |
+| `unconfirmed` | The send button was pressed, or the text left the message box before the server pressed it (you may have sent or deleted it), but the message did not appear in WhatsApp's database within 60 seconds. Check the chat: it may have gone out, or its text may still be in the message box. It is never sent again. |
+| `sending`, reason starting `pressing WhatsApp's send button in chat "<name>" returned an error ...` | The press failed part-way, so the message may have gone. It is confirmed like any other and never pressed again. |
+| `expired` | It was not sent within 24 hours of being queued, usually because WhatsApp was in front or a box held text all that time. Queue it again if it is still wanted. |
 
-### While the draft is placed
+### A message failed
 
-| Message | What to do |
+| `reason` | What to do |
 |---|---|
-| `WhatsApp did not open chat "<name>" within 5s (<what it saw>); the message box was not touched. ...` | WhatsApp did not show the chat in time. Ask again; if it keeps happening, open the chat yourself first. |
-| `WhatsApp switched from chat "<name>" to "<other>" while drafting; try again` | Someone or something changed the open chat mid-draft. Nothing was written if this came before the draft was placed. Ask again. |
-| `WhatsApp switched from chat ... The draft may be in the wrong chat: ask the user to check both before sending anything` | The chat changed just after the text was set. Check both chats in WhatsApp and clear the draft from the wrong one before sending anything. |
-| `the draft did not verify: the message box in chat "<name>" holds "<text>" instead of the draft. Ask the user to check it before sending anything` | The text read back from the box did not match. Look at the box before sending. |
-| `WhatsApp's window changed while drafting; try again (could not <step>)` | WhatsApp redrew its window during a step. Ask again. |
-| `WhatsApp's window closed while drafting: ask the user to open a WhatsApp window, then try again (<step>)` | Open a WhatsApp window and ask again. |
-| `could not <step>: an element WhatsApp normally shows is missing (<element>). ...` | First make sure WhatsApp shows its chat list and a chat. If it does and the error persists, a WhatsApp update has probably renamed part of its window; see [the limitations page](limitations.md#a-whatsapp-update-can-break-drafting) and open a bug report with the full message. |
+| `a server stopped while sending this message, before pressing send, so its text may be in the chat's message box: ...` | Check the chat. If the text is in its box, send or clear it yourself. |
+| `WhatsApp's send button was not found as exactly one pressable button ...` | Nothing was pressed, and the text was taken back out of the box. The send button's identifier has not been verified on real WhatsApp, or an update changed it; see [the safety model](safety.md#the-send-button) and open a bug report with the full message. |
+| `... The text was set in chat "<name>"'s message box and <why>, so it may still be there: ask the user to check the chat. ...` | A check failed after the text was set, and the box held something other than exactly that text, so it was left alone. Check the chat, and clear the text if it is there. |
+| `chat "<name>" is not visible in WhatsApp's chat list, even after scrolling it; ...` | Groups, and chats WhatsApp has no phone number for, can only be opened from rows on screen. The server scrolls the chat list to look for the row, but gives up at the end of the list or after 1,500 scrolls (about 3,000 rows). Open or pin the chat, then queue the message again. See [the limitations page](limitations.md#chats-far-down-the-chat-list). |
+| `more than one visible chat in WhatsApp's list is named "<name>"; refusing rather than guessing. ...` | Two rows on screen have the same name. Send it yourself, or rename one. |
+| `chat "<name>" is archived and WhatsApp's Archived entry is not visible; ...` | Scroll to the Archived entry at the top of the chat list, or unarchive the chat, then queue it again. See [the limitations page](limitations.md#archived-chats-need-whatsapp-in-english) if WhatsApp is not in English. |
+| `gave up after 3 tries: WhatsApp did not open chat "<name>" within 5s ...` | WhatsApp did not show the chat in time, three times. Open the chat yourself, then queue the message again. |
+| `gave up after 3 tries: WhatsApp switched from chat "<name>" to another chat while sending` | Something changed the open chat mid-send. Nothing was pressed. Queue it again. |
+| `gave up after 3 tries: WhatsApp's window changed while sending (could not <step>)` | WhatsApp redrew its window during a step. Queue it again. |
+| `gave up after 3 tries: could not <step>: an element WhatsApp normally shows is missing (<element>)` | First make sure WhatsApp shows its chat list and a chat. If it does and the error persists, a WhatsApp update has probably renamed part of its window; see [the limitations page](limitations.md#a-whatsapp-update-can-break-sending) and open a bug report with the full message. |
+
+### Other
+
+| What you see | What to do |
+|---|---|
+| WhatsApp is left showing the Archived list after a send | The server goes back to the main chat list only when it can find the Archived list's Back button. Press Back yourself. See [the limitations page](limitations.md#going-back-from-the-archived-list-is-best-effort). |
 
 Backup job
 ----------
@@ -292,7 +307,7 @@ Check these in order:
 Other errors
 ------------
 
-Rarer errors, from drafting, reading or the backup, name the step that failed and the underlying reason, for example `could not read the chat list: ...; try again`. Try once more. If the same error comes back, open a bug report with the full message.
+Rarer errors, from sending, reading or the backup, name the step that failed and the underlying reason, for example `could not read the chat list: ...; try again`. Try once more. If the same error comes back, open a bug report with the full message.
 
 Serving over HTTP
 -----------------
@@ -368,6 +383,6 @@ The [bug report form](https://github.com/swade1987/whatsapp-mcp/issues/new?templ
      "SELECT run_id, started_at, status, version, error FROM backup_runs ORDER BY run_id DESC LIMIT 5;"
    ```
 
-Issues are public. Before you paste anything, remove message text, contact and chat names, and phone numbers. Errors and logs can contain all of them: a drafting error quotes the chat's name, a failed read-back quotes the text in the message box, and your MCP client's log can hold whole tool results, which means message content. Paths in logs and in `launchctl print` output also contain your macOS username. Replace each with a made-up value.
+Issues are public. Before you paste anything, remove message text, contact and chat names, and phone numbers. Errors and logs can contain all of them: a send error quotes the chat's name, `message_status` and `list_messages` return the message text, and your MCP client's log can hold whole tool results, which means message content. Paths in logs and in `launchctl print` output also contain your macOS username. Replace each with a made-up value.
 
-To report a security problem, such as a way around the drafting safeguards, do not open an issue. Follow [the security policy](https://github.com/swade1987/whatsapp-mcp/blob/main/SECURITY.md) instead.
+To report a security problem, such as a way around the sending safeguards, do not open an issue. Follow [the security policy](https://github.com/swade1987/whatsapp-mcp/blob/main/SECURITY.md) instead.

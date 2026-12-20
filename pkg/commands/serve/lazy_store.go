@@ -18,18 +18,19 @@ import (
 // checks Full Disk Access each time a file is opened, so a long-running server can read the data as
 // soon as the grant is given, without a restart.
 type lazyStore struct {
-	mu   sync.Mutex
-	dir  string
-	srv  *Server
-	env  draft.Env
-	open func(string) (*store.Store, error)
+	mu     sync.Mutex
+	dir    string
+	srv    *Server
+	env    draft.Env
+	sender *draft.Sender
+	open   func(string) (*store.Store, error)
 }
 
 func newLazyStore(dir string, srv *Server, env draft.Env) *lazyStore { //nolint:gocritic // copied once at startup
 	return &lazyStore{dir: dir, srv: srv, env: env, open: store.Open}
 }
 
-// Ensure opens the store into srv, with a drafter over it, unless that is already done.
+// Ensure opens the store into srv, and a sender over it, unless that is already done.
 func (l *lazyStore) Ensure() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -41,8 +42,18 @@ func (l *lazyStore) Ensure() error {
 		return explainOpen(err)
 	}
 	l.srv.Store = st
-	l.srv.Drafter = draft.New(st, l.env)
+	l.sender = draft.New(st, l.env)
 	return nil
+}
+
+// Sender opens the store if need be and returns the sender over it, for the send queue.
+func (l *lazyStore) Sender() (*draft.Sender, error) {
+	if err := l.Ensure(); err != nil {
+		return nil, err
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.sender, nil
 }
 
 // Close closes the store if it was opened. If an open is still in progress, which happens while macOS

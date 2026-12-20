@@ -1,7 +1,7 @@
 Example prompts
 ===============
 
-Once whatsapp-mcp is set up, you talk to it through your AI assistant in plain language. This page shows prompts that work with the five tools in v1.0.0, grouped by what you want to do, and says which tool each one relies on. The names in it are made up.
+Once whatsapp-mcp is set up, you talk to it through your AI assistant in plain language. This page shows prompts that work with its tools, grouped by what you want to do, and says which tool each one relies on. The names in it are made up.
 
 The assistant chooses the tools and their arguments, so you do not need to name them. Naming a chat the way it appears in WhatsApp helps it find the right one. For what the tools cannot do, see [the limitations page](limitations.md).
 
@@ -79,32 +79,41 @@ Which WhatsApp chat has the number +44 7700 900123?
 
 These use `find_contact`, which finds chats by part of a name or by a phone number, archived chats included. A number is matched on its digits, and WhatsApp stores numbers with their country code, so leave out a leading 0. For each match it returns the chat's ID, name and type (a one-to-one chat or a group), and whether WhatsApp has a phone number for it. The assistant uses the ID with the other tools. It does not return the phone number itself.
 
-Drafting a reply
-----------------
+Sending a reply
+---------------
 
 ```text
-Draft a reply to Sam saying I can make Thursday at 7 and will bring the tickets.
+Send Sam a reply saying I can make Thursday at 7 and will bring the tickets. Show me the text first.
 ```
 
 ```text
-Read my chat with the Five-a-side group, then draft a reply confirming I'm in for Saturday.
+Read my chat with the Five-a-side group, then send a reply confirming I'm in for Saturday. Check the wording with me before you send it.
 ```
 
-These use `find_contact` or `list_chats` to find the chat, then `draft_message`. The draft is placed in WhatsApp's message box for that chat, and never sent. You read it in WhatsApp, change it if you like, and send it yourself. whatsapp-mcp has no way to send a message. See [the limitations page](limitations.md#no-sending-by-design).
+These use `find_contact` or `list_chats` to find the chat, then `send_message`. The server has no approval step of its own, so agree the exact text and chat with the assistant before it calls `send_message`, or keep your MCP client's approval prompt on for that tool. See [the safety model](safety.md#approval).
 
-After placing the text, `draft_message` reads the message box back and checks the chat's title, and reports `verified` only when both match. It refuses rather than risk the wrong chat or your own text, so a draft can fail with a reason, for example:
+`send_message` only queues the message and returns at once. The server sends it by itself when it safely can: not while you are using WhatsApp, not while the chat has text in its message box, at least 5 seconds after the last send and no more than 30 in an hour. It then checks WhatsApp's own database to confirm the message went out. If it cannot be sure, it marks the message `unconfirmed` and never sends it again. [The safety model](safety.md#how-a-message-is-sent) describes each step and why a message waits or fails.
 
-- WhatsApp is not open, or has no window open.
-- You have used WhatsApp in the last 3 minutes while it was the frontmost app. Ask again a few minutes later.
-- The chat already has an unsent draft, or text in its message box.
-- Two chats share the chat's name.
+Each message gets an id, so you or the assistant can follow it up:
 
-[The safety model](safety.md#when-drafting-refuses) lists every refusal and what to do about each.
+```text
+Did my message to Sam go out?
+```
+
+```text
+Change the message to Sam before it goes: say 7:30, not 7.
+```
+
+```text
+Which messages are still waiting? Cancel the one to the Five-a-side group.
+```
+
+These use `message_status`, `list_messages`, `update_message` and `cancel_message`. A message is `queued`, then `sending`, then `sent`, `unconfirmed` or `failed`; a queued message can instead be `canceled`, or `expired` after 24 hours. `update_message` and `cancel_message` work only while the message is still queued. While a message waits, its `reason` says why and `retry_after_s` says when it is worth checking again. See [the send queue](architecture.md#the-send-queue).
 
 Working with the hourly backup
 ------------------------------
 
-None of the five tools reads the backup. They read WhatsApp's own data, so a message WhatsApp has deleted is gone from what they return. The backup keeps it.
+None of the tools reads the backup. They read WhatsApp's own data, so a message WhatsApp has deleted is gone from what they return. The backup keeps it.
 
 If your assistant can run shell commands (Claude Code can), you can ask it to query the backup database with `sqlite3`. Ask it to open the file read-only, as [the backup guide](backup.md#reading-it) describes, so a mistaken query cannot change anything:
 

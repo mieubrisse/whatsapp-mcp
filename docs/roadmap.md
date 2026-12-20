@@ -1,7 +1,7 @@
 Roadmap
 =======
 
-Where whatsapp-mcp may go next. Nothing here has a date, and nothing here is a promise: items move when someone has the time and a safe way to build them. [The safety model](safety.md) applies to everything below, so no item will ever add sending.
+Where whatsapp-mcp may go next. Nothing here has a date, and nothing here is a promise: items move when someone has the time and a safe way to build them. [The safety model](safety.md) applies to everything below.
 
 Other platforms
 ---------------

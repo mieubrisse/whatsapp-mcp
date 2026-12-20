@@ -368,3 +368,24 @@ func TestLinkMessagesAreText(t *testing.T) {
 	}
 	t.Fatal("link message not returned")
 }
+
+func TestLatestMessageIDAndOutgoingTexts(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	id, err := s.LatestMessageID(ctx, storetest.ChatGroup)
+	require.NoError(t, err)
+	require.Equal(t, storetest.MsgGroupContact, id, "the highest ID, not the newest date")
+	id, err = s.LatestMessageID(ctx, storetest.ChatNoPhone)
+	require.NoError(t, err)
+	require.Zero(t, id, "a chat with no messages")
+
+	texts, err := s.OutgoingTexts(ctx, storetest.ChatGroup, 0)
+	require.NoError(t, err)
+	require.Equal(t, []string{"My reply"}, texts, "only the user's own messages")
+	texts, err = s.OutgoingTexts(ctx, storetest.ChatGroup, storetest.MsgFromMe)
+	require.NoError(t, err)
+	require.Empty(t, texts, "only messages after the given ID")
+	texts, err = s.OutgoingTexts(ctx, storetest.ChatDirect, 0)
+	require.NoError(t, err)
+	require.Empty(t, texts)
+}

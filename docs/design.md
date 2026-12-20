@@ -8,14 +8,17 @@ Observations marked *measured* were made against the WhatsApp app for Mac, versi
 The goals that shaped everything
 --------------------------------
 
-whatsapp-mcp exists so an AI assistant can read your WhatsApp chats and prepare replies that you send yourself. Four outcomes count as failures even if every feature works:
+whatsapp-mcp exists so an AI assistant can read your WhatsApp chats and send the replies you agree with it. Five outcomes count as failures even if every feature works:
 
-- a message sent that you did not press send on;
+- a message sent twice, or one you did not ask your assistant to send;
+- a message sent to the wrong chat;
 - text or clicks landing in an app other than WhatsApp;
-- a draft placed in the wrong chat, or over text you had typed;
+- text you had typed sent, overwritten or erased;
 - any write to WhatsApp's own data.
 
-A fifth constraint came from how people use it: drafting must not interrupt whatever you are doing on the Mac, because the assistant often works while you do.
+Another constraint came from how people use it: sending must not interrupt whatever you are doing on the Mac, because the assistant often works while you do.
+
+At first whatsapp-mcp only placed drafts in WhatsApp's message box for you to read and send yourself, and it could not press send at all. In December 2026 that changed: the drafting now happens in your conversation with the assistant, and the server sends the text you agreed (see [Send from a queue, not drafts in the box](#send-from-a-queue-not-drafts-in-the-box)).
 
 Read the local database, not the WhatsApp protocol
 --------------------------------------------------
@@ -26,60 +29,84 @@ Read the local database, not the WhatsApp protocol
 
 | Option | Why not |
 |---|---|
-| An unofficial protocol client, such as one built on whatsmeow or Baileys, registered as a linked device | It opens a second connection to WhatsApp's servers that WhatsApp did not authorise. WhatsApp's terms bar using the service through unauthorized or automated means, and WhatsApp can disable or suspend accounts that break them. It would also hold credentials able to send, which is exactly the capability this project refuses to have. |
+| An unofficial protocol client, such as one built on whatsmeow or Baileys, registered as a linked device | It opens a second connection to WhatsApp's servers that WhatsApp did not authorise. WhatsApp's terms bar using the service through unauthorized or automated means, and WhatsApp can disable or suspend accounts that break them. It would also hold credentials able to send anything, outside the checks the app's own window allows. |
 | The WhatsApp Business Platform (Cloud API) | It serves business phone numbers, not your personal chats. |
 | Exporting chats by hand | Manual, one chat at a time, and stale the moment it finishes. |
 
-The desktop app already keeps a full copy of your chats, so reading it adds no connection, no credentials and no new way to send. The cost is that the database layout is undocumented and can change in any WhatsApp update. whatsapp-mcp accepts that: a changed layout makes a read fail with an error naming the missing table or column, and nothing is ever written.
+The desktop app already keeps a full copy of your chats, so reading it adds no connection and no credentials. The cost is that the database layout is undocumented and can change in any WhatsApp update. whatsapp-mcp accepts that: a changed layout makes a read fail with an error naming the missing table or column, and nothing is ever written.
 
 *Measured:* the database opens with SQLite's `mode=ro` while WhatsApp is running, and its own chat list hides status sessions and broadcasts, so whatsapp-mcp hides them too. Otherwise a person's status updates, which carry their name, would look like a second chat with the same name.
 
 Chats are identified by their database key in every tool. Names are for display and lookup only, because two chats can share one.
 
-Place drafts through Accessibility, not keystrokes or scripts
--------------------------------------------------------------
+Drive WhatsApp through Accessibility, not keystrokes or scripts
+---------------------------------------------------------------
 
-**Decision:** navigate and set the message box through the macOS Accessibility API, called natively from Go through cgo. One-to-one chats with a known phone number are opened with `open -g whatsapp://send?phone=...`; everything else is opened by pressing its row in the chat list.
+**Decision:** navigate, set the message box and press its send button through the macOS Accessibility API, called natively from Go through cgo. One-to-one chats with a known phone number are opened with `open -g whatsapp://send?phone=...`; everything else is opened by pressing its row in the chat list.
 
 **Alternatives considered:**
 
-| Option | Reaches every chat | Doesn't interrupt you | Leaves WhatsApp's data alone | Draft can be verified | No synthetic input |
+| Option | Reaches every chat | Doesn't interrupt you | Leaves WhatsApp's data alone | Text can be verified before sending | No synthetic input |
 |---|---|---|---|---|---|
-| **Accessibility: background navigation, set the box's value** (chosen) | Mostly (see below) | Yes | Yes | Yes: title check and read-back | Yes |
-| Write the draft into WhatsApp's database (`ZSAVEDINPUT`) | Yes | Yes | No | No: the running app likely ignores it | Yes |
+| **Accessibility: background navigation, set the box's value, press the send button** (chosen) | Mostly (see below) | Yes | Yes | Yes: title check and read-back | Yes |
+| Write the text into WhatsApp's database (`ZSAVEDINPUT`) | Yes | Yes | No | No: the running app likely ignores it | Yes |
 | Copy to the clipboard for you to paste | No: you find the chat | Yes | Yes | No | Yes |
 | Simulated typing and clicking (AppleScript `keystroke`, `CGEventPost`) | Yes | No | Yes | Yes | No |
 
-Synthetic keystrokes go to whichever app has keyboard focus, not to WhatsApp. During early prototyping that is what happened: text meant for WhatsApp was typed into the app in front. That ruled out every approach built on simulated input, and it is why a test now scans the source for those APIs (see [the safety model](safety.md#it-never-sends)).
+Synthetic keystrokes go to whichever app has keyboard focus, not to WhatsApp. During early prototyping that is what happened: text meant for WhatsApp was typed into the app in front. That ruled out every approach built on simulated input, and it is why a test now scans the source for those APIs (see [the safety model](safety.md#what-it-can-do-to-whatsapp)).
 
 Accessibility can do the job in the background. *Measured:* WhatsApp's chat title, message box and chat list each carry a stable Accessibility identifier; the message box's value can be set and read back; pressing a chat-list row opens that chat without bringing WhatsApp forward; and `open -g` with a phone link does the same for one-to-one chats.
+
+The send button is pressed the same way, by `AXPress` on the one element with the identifier `ChatBar_SendButton`. Unlike the findings above, that identifier is **not measured**: it comes from another project that drives WhatsApp for Mac ([arraypress/swift-whatsapp-messages](https://github.com/arraypress/swift-whatsapp-messages)), which marks it unverified. Pressing Return in the box was not considered: it is synthetic input. If the button is not found as exactly one pressable button, nothing is pressed and the message fails; there is no fallback. See [the safety model](safety.md#the-send-button).
 
 Two further findings shaped the implementation:
 
 - **Native calls, not scripting.** Looking elements up through JavaScript for Automation took up to tens of seconds and sometimes returned nothing; the same lookups through the C Accessibility API took about a tenth of a second (*measured*). The tree search also skips the message list, which is by far the largest subtree.
 - **AppKit is not used to find the frontmost app.** Its view of running apps is refreshed by the main run loop, which a Go process does not run, so it goes stale. The server asks LaunchServices (`lsappinfo`) in a fresh process each time instead.
 
-The cost is reach. *Measured:* WhatsApp's chat list exposes only the rows on screen, offers no scroll action of its own, and its search box cannot be filled without typing. A group, which has no phone link, can only be opened by pressing its row, so the row has to be on screen. *Measured:* each row on screen offers `AXScrollToVisible`, which asks the app to scroll that element fully into view. Drafting asks this of the last row on screen, which should move the list on by about a row, and repeats until the chat's row shows, then scrolls back the same way from the first row. This adds a second action besides pressing, chosen because it opens nothing and can be asked only of an element that is already on screen. *Measured* (December 2026): the list moves about two rows per request. With a limit of 100 requests a chat about 25 rows down was reached and one about 200 down was not, so the limit is now 1,500, about 3,000 rows. It costs time, not safety: every request is the same action on an on-screen row, and the in-use check runs before each one. If the list does not move at all, the rows never change, the search stops after one try, and drafting refuses as it did before.
+The cost is reach. *Measured:* WhatsApp's chat list exposes only the rows on screen, offers no scroll action of its own, and its search box cannot be filled without typing. A group, which has no phone link, can only be opened by pressing its row, so the row has to be on screen. *Measured:* each row on screen offers `AXScrollToVisible`, which asks the app to scroll that element fully into view. The server asks this of the last row on screen, which should move the list on by about a row, and repeats until the chat's row shows, then scrolls back the same way from the first row. This adds a second action besides pressing, chosen because it opens nothing and can be asked only of an element that is already on screen. *Measured* (December 2026): the list moves about two rows per request. With a limit of 100 requests a chat about 25 rows down was reached and one about 200 down was not, so the limit is now 1,500, about 3,000 rows. It costs time, not safety: every request is the same action on an on-screen row, and the in-use check runs before each one. If the list does not move at all, the rows never change, the search stops after one try, and the message fails as it would without scrolling.
 
-Two faster ways to reach a chat far down were considered and not taken. WhatsApp's own search needs text typed into its search box, which cannot be set without synthetic input (above), and synthetic input is what the safety model rules out. A deep link that opens a chat by its JID would reach groups the way `send?phone=` reaches one-to-one chats; the app registers an `openchat` link handler, but its parameters, and whether it clears a saved draft as `send?phone=` does, are unmeasured, so it is not used. WhatsApp updates can also rename identifiers, in which case drafting fails loudly rather than drafting into the wrong place.
+Two faster ways to reach a chat far down were considered and not taken. WhatsApp's own search needs text typed into its search box, which cannot be set without synthetic input (above), and synthetic input is what the safety model rules out. A deep link that opens a chat by its JID would reach groups the way `send?phone=` reaches one-to-one chats; the app registers an `openchat` link handler, but its parameters, and whether it clears a saved draft as `send?phone=` does, are unmeasured, so it is not used. WhatsApp updates can also rename identifiers, in which case sending fails loudly rather than sending to the wrong place.
 
 Archived chats are a separate screen. *Measured:* pressing the Archived entry replaces the chat list with a different container (`WAArchivedChatsViewController`), whose rows are found the same way, and its navigation bar has a Back button (`BackButton`) beside an "Archived" heading. In two runs in one test chat on one WhatsApp version, both reaching a row already on screen in the Archived list, pressing the Archived entry, the chat's row and then Back kept WhatsApp's one window open, unminimised and in the background at every step, and the chat stayed open on the main chat list ([#39](https://github.com/swade1987/whatsapp-mcp/issues/39)). Two runs on one version are all the evidence there is, so going back is best effort, it is skipped if you start using WhatsApp meanwhile, and the title check after it still decides.
 
-Refuse first, draft second
---------------------------
+Check first, send second
+------------------------
 
-**Decision:** `draft_message` refuses at the first doubt and explains why, rather than trying to recover. Every check is listed in [the safety model](safety.md#when-drafting-refuses).
+**Decision:** each send attempt stops at the first doubt, rather than trying to recover, and the queue decides whether the message waits, is tried again or fails. Every check is listed in [the safety model](safety.md#how-a-message-is-sent).
 
-A refused draft costs you a few seconds: you draft it yourself, or ask again later. A wrong draft costs much more: a reply in the wrong conversation, or your own half-written message overwritten. So the design trades availability for certainty, and each rule traces to a specific hazard:
+A message that waits costs you some minutes. A wrong one costs much more: a reply in the wrong conversation, a message sent twice, or your own half-written message sent or overwritten. So the design trades speed for certainty, and each rule traces to a specific hazard:
 
-- **The link erases saved drafts.** *Measured:* opening a chat with `whatsapp://send?phone=` clears any unsent draft WhatsApp saved for that chat. So the link is used only on a chat with no saved draft, and only when the chat open in WhatsApp has an empty message box.
+- **The link erases saved drafts.** *Measured:* opening a chat with `whatsapp://send?phone=` clears any unsent draft WhatsApp saved for that chat. So no chat is opened while its saved draft holds text, or while the chat open in WhatsApp has text in its message box.
 - **WhatsApp restores saved drafts late.** A saved draft can appear in the message box a moment after the chat opens, possibly after the title has already changed. So the box must read empty on every poll for a settle window before anything is set.
-- **The link brings a windowless WhatsApp to the front.** *Measured.* So a missing window is refused before any navigation.
-- **You might be using WhatsApp.** Three options were weighed: always refuse while WhatsApp is frontmost, never refuse, or refuse only when WhatsApp is frontmost *and* the Mac has had keyboard or mouse input recently. The last was chosen, with a 3-minute threshold: it protects you while you are typing in WhatsApp, and still drafts when you have walked away with WhatsApp in front.
-- **Several assistants may draft at once.** Each MCP client session usually starts its own server process, and there is one WhatsApp window, so a file lock serialises drafts across processes.
+- **The link brings a windowless WhatsApp to the front.** *Measured.* So a missing window makes every message wait.
+- **You might be using WhatsApp.** When it only placed drafts, the server weighed three options: always refuse while WhatsApp is frontmost, never refuse, or refuse only when WhatsApp is frontmost *and* the Mac had keyboard or mouse input in the last 20 seconds; it chose the last for the open chat, and never opened another chat while WhatsApp was in front. Sending removes the middle ground: a message sent in the chat you are reading surprises you, and your next keystrokes land after it. So nothing is sent while WhatsApp is frontmost, however idle the Mac, nor for 10 seconds after, while WhatsApp may still be saving a chat's draft. The idle time now feeds only the check-back hint.
+- **Several assistants may send at once.** Each MCP client session usually starts its own server process, and there is one WhatsApp window, so file locks serialise the window and the queue across processes.
 - **The title is the only proof of which chat is open.** So chats with no name, or a name another chat shares, are refused rather than guessed at.
 
-The text is set once, read back for an exact match, and the title is checked again afterwards. There is no retry loop, because a retry that went wrong could make things worse.
+The text is set once, read back for an exact match, and the title is checked again before the press. If a check fails after the text is set, the server takes the text back out of the box, but only while it holds exactly that text.
+
+Send from a queue, not drafts in the box
+----------------------------------------
+
+**Decision** (December 2026): replace placing drafts with a queue of messages the server sends. `send_message` queues a message and returns at once; a worker sends one at a time, only while WhatsApp is in the background; `update_message` and `cancel_message` work until sending starts. The drafting builds' `draft_message`, `update_draft` and `cancel_draft` are gone, and their queue is never read.
+
+Placing drafts kept you as the one who pressed send, but cost you a trip to WhatsApp for every reply, and the server could only guess, from the database and the box, whether a draft had gone out. You and the assistant already agree the text in your conversation, so the box added a second review of text you had approved. Sending removes that step, and with it the guessing: the server knows when it pressed, and confirms the result.
+
+What it adds is the risk the old design ruled out: a message sent that should not have been. The design answers that in three ways:
+
+- **Approval stays with you, in the conversation.** The server's instructions and tool descriptions tell the assistant to send only text you approved word for word. That is not a control the server enforces; a gate in the server is tracked as KEV-1554. See [the safety model](safety.md#approval).
+- **At most once.** The press is recorded in the queue database before it happens. The record is taken back only when the checks made after it, or the search for the send button, stop the send before the press action runs; once the press action may have run, the message is never pressed again, whatever follows. A press that returns an error may have sent, so it is confirmed, not retried. One attempt runs at a time across every process.
+- **No new way to act.** The only new action is `AXPress` on the send button, found by identifier only and pinned by the same source and symbol tests as the other presses.
+
+Other choices in the queue:
+
+- **Queueing, not waiting.** A user can be in WhatsApp for long stretches, and an assistant retrying a refusal either holds its session open for an unknown time or gives up too early. Pushing back to the assistant's session when a message goes needs a channel MCP clients do not offer generally (Claude Code's channels, checked December 2026, are a research preview for stdio plugin servers, unavailable over HTTP). So the tools return at once, with a check-back hint (the Copernican rule: a wait is likely to last about as long again as it already has), so assistants check back at sensible times rather than polling.
+- **Strict order within a chat, a head-of-line rule across chats.** Messages to one chat must arrive in the order they were written. A head waiting only on text in its own chat's box holds up only that chat; any other wait holds up everything, so no message overtakes another for a reason that might affect both.
+- **Pacing.** At least 5 seconds between sends and at most 30 an hour, so a burst goes out at a human pace and the account is not flagged as automated. Messages over the cap wait.
+- **Confirmation from the database.** The chat's newest message id is recorded before each attempt, and the message counts as `sent` when a message from you with its text appears after it. Not seen within 60 seconds, it is `unconfirmed`, never resent. Text that leaves the box before the press is treated the same way, since the user may have sent it.
+
+See [the send queue](architecture.md#the-send-queue).
 
 Transcribe voice notes locally
 ------------------------------

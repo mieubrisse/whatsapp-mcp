@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+
+### ⚠ BREAKING CHANGES
+
+* **draft:** whatsapp-mcp now sends messages. `draft_message`, `update_draft` and `cancel_draft` are removed, and so are placed drafts: the server no longer leaves text in WhatsApp's message box for you to send. In their place, `send_message` queues a message and the server sends it by itself by pressing WhatsApp's send button (the element `ChatBar_SendButton`, pressed through Accessibility; not yet verified on real WhatsApp). `message_status`, `list_messages`, `update_message` and `cancel_message` follow a message up and change or cancel it while it is queued. Messages wait while you are using WhatsApp or while the chat has text in its message box, are sent at least 5 seconds apart and no more than 30 in an hour, and are confirmed from WhatsApp's database; one that cannot be confirmed is marked `unconfirmed` and never sent again. The server has no approval step of its own yet, so keep your MCP client's approval prompt on for `send_message`. The queue is kept in `outbox.sqlite`; an older `drafts.sqlite` is never read and is safe to delete. See [docs/safety.md](docs/safety.md).
+
 ## [1.1.0](https://github.com/swade1987/whatsapp-mcp/compare/v1.0.1...v1.1.0) (2026-12-19)
 
 

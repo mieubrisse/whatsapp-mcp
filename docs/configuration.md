@@ -155,7 +155,7 @@ macOS permissions
 whatsapp-mcp needs two macOS permissions:
 
 - **Full Disk Access**, to read WhatsApp's database. macOS protects the folder WhatsApp keeps it in, `~/Library/Group Containers/group.net.whatsapp.WhatsApp.shared`, and every tool needs it, because the server started over stdio stops at startup if it cannot open the database. A server started with `--http` stays up and fails each tool call instead.
-- **Accessibility**, to place drafts. `draft_message` finds WhatsApp's message box and sets its text through the macOS Accessibility API ([the safety model](safety.md#it-never-sends) lists exactly what it touches). Reading works without it.
+- **Accessibility**, to send messages. The server finds WhatsApp's message box, sets its text and presses its send button through the macOS Accessibility API ([the safety model](safety.md#what-it-can-do-to-whatsapp) lists exactly what it touches). Reading works without it; queued messages wait until it is granted.
 
 ### Which app needs them
 
@@ -170,7 +170,7 @@ When your MCP client starts the server over stdio, macOS does not give these per
 
 If you [serve over HTTP from a LaunchAgent](#serving-over-http-from-a-launchagent), this table does not apply: no client app starts the server, so you grant both permissions to the LaunchAgent's own copy of `whatsapp-mcp` instead, and your terminal and client apps need neither.
 
-The hourly backup is the exception. A launchd job does not run inside any of these apps, so it gets Full Disk Access of its own, through a small launcher program in the state directory, `whatsapp-mcp-backup`. It does not need Accessibility, because it never drafts. [The backup guide](backup.md#granting-full-disk-access-to-the-launcher) walks through that grant, and [the design decisions page](design.md#the-backup-launcher-and-full-disk-access) explains why the launcher exists.
+The hourly backup is the exception. A launchd job does not run inside any of these apps, so it gets Full Disk Access of its own, through a small launcher program in the state directory, `whatsapp-mcp-backup`. It does not need Accessibility, because it never sends. [The backup guide](backup.md#granting-full-disk-access-to-the-launcher) walks through that grant, and [the design decisions page](design.md#the-backup-launcher-and-full-disk-access) explains why the launcher exists.
 
 Setup's list of next steps names the right app for each client it configured. For Claude Code it also checks the terminal you ran it in and lists a grant only if that terminal is missing one. It cannot check Claude Desktop or Cursor from a terminal, so it lists their grants whenever it added or changed their entry.
 
@@ -198,7 +198,7 @@ The client entries above pass no options, and a standard install needs none. The
 
 | Option | Default | What it does |
 |---|---|---|
-| `--state-dir <dir>` | `~/Library/Application Support/whatsapp-mcp` | Where the server finds the Whisper model (`models/ggml-large-v3-turbo.bin`) and keeps the transcript cache and the draft lock. Setup always puts the model in the default directory, and the hourly backup always uses it, so if you change this, move the model into `<dir>/models/` yourself. The backup stays in the default directory. |
+| `--state-dir <dir>` | `~/Library/Application Support/whatsapp-mcp` | Where the server finds the Whisper model (`models/ggml-large-v3-turbo.bin`) and keeps the transcript cache, the send queue and its locks. Setup always puts the model in the default directory, and the hourly backup always uses it, so if you change this, move the model into `<dir>/models/` yourself. The backup stays in the default directory. |
 | `--container-dir <dir>` | `~/Library/Group Containers/group.net.whatsapp.WhatsApp.shared` | Where to read WhatsApp's database from. |
 | `--http <host:port>` | none (stdio) | Serve over streamable HTTP on this loopback address instead of stdio. Every request must carry the bearer token. See [Serving over HTTP from a LaunchAgent](#serving-over-http-from-a-launchagent). |
 | `--backup-every <duration>` | `0` (never) | With `--http`, also run the backup inside the server this often, for example `1h`. |
@@ -313,7 +313,10 @@ whatsapp-mcp keeps its own files in one directory, `~/Library/Application Suppor
 |---|---|---|
 | `models/ggml-large-v3-turbo.bin` | setup | The Whisper model, about 1.6 GB. |
 | `transcripts.sqlite` | server and backup | The voice note transcript cache (mode 0600), so each note is transcribed once. |
-| `draft.lock` | server | A lock file that stops two drafts running at once, for example from two client sessions. |
+| `draft.lock` | server | A lock file that stops two server processes using WhatsApp's window at once, for example from two client sessions. |
+| `outbox.sqlite` | server | The send queue (mode 0600): messages waiting to be sent, and what became of each, kept 7 days after it finishes. See [the send queue](architecture.md#the-send-queue). |
+| `send-queue.lock` | server | A lock file that lets one server process at a time work the send queue. |
+| `drafts.sqlite`, `draft-queue.lock` | older server | Left by a drafting build, if you ran one. Never read; you can delete them once no such server runs. |
 | `backup.sqlite` | backup | Your backup. See [the backup guide](backup.md#where-it-lives). |
 | `backup.sqlite.lock` | backup | A lock file that stops two backups of the same file running at once. It sits beside the backup, wherever `--backup-file` puts it. |
 | `no-backup-transcription` | setup `--no-backup-transcription`, or you | Optional. While it exists, the hourly job and any backup run without `--max-transcriptions` transcribe no voice notes. See [the backup guide](backup.md#voice-note-transcription). |

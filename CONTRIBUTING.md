@@ -6,7 +6,7 @@ This guide covers how to set up a development machine, run the tests safely, and
 Start with an issue
 -------------------
 
-Open an issue before you write code, unless the change is a typo or a broken link. Agreeing on the problem first saves you from building something that cannot be merged, for example a feature that sends messages (whatsapp-mcp never sends, by design) or one that needs a platform other than macOS.
+Open an issue before you write code, unless the change is a typo or a broken link. Agreeing on the problem first saves you from building something that cannot be merged, for example a feature that sends messages without passing the send queue's checks, or one that needs a platform other than macOS.
 
 Before you open one, check [docs/limitations.md](docs/limitations.md), [docs/faq.md](docs/faq.md) and [docs/roadmap.md](docs/roadmap.md), and search the existing issues.
 
@@ -15,7 +15,7 @@ Do not report a security problem in a public issue. Follow [SECURITY.md](SECURIT
 Development setup
 -----------------
 
-whatsapp-mcp builds and runs only on macOS. The draft code calls the macOS Accessibility API through cgo (`pkg/draft/ax`), so you need:
+whatsapp-mcp builds and runs only on macOS. The sending code calls the macOS Accessibility API through cgo (`pkg/draft/ax`), so you need:
 
 - macOS with the WhatsApp desktop app installed, if you want to run it or the live tests
 - Go, at the version in `go.mod`
@@ -62,21 +62,21 @@ A few tests run against the real WhatsApp app and its data on your machine. They
 | `TestLiveCounts` | `pkg/store` | Opens WhatsApp's databases read-only and checks every chat can be looked up. |
 | `TestLiveTranscribe` | `pkg/transcribe` | Transcribes the newest voice note it finds. Needs `ffmpeg`, `whisper-cli` and the model. |
 | `TestLiveReadsTitleAndComposer` | `pkg/draft/ax` | Reads the open chat's title and message box through Accessibility. Changes nothing, and skips while WhatsApp is the frontmost app. |
-| `TestLiveListChats` | `pkg/commands/serve` | Starts a built binary as an MCP server and calls `list_chats`. Also needs `WAMCP_BIN` set to the path of the binary. Never drafts. |
-| `TestLiveDraftOwnChat` | `pkg/draft` | Places a test draft in one chat through the real app, then clears it. The only live test that changes anything. |
+| `TestLiveListChats` | `pkg/commands/serve` | Starts a built binary as an MCP server and calls `list_chats`. Also needs `WAMCP_BIN` set to the path of the binary. Never sends. |
+| `TestLiveSendOwnChat` | `pkg/draft` | Sends one real test message to one chat through the real app, and confirms it in WhatsApp's database. The only live test that changes anything. It is also the probe for the send button, which has not yet been verified on real WhatsApp. |
 
-`TestLiveDraftOwnChat` drafts only into the one chat you name, and it needs both of these set as well as `WAMCP_LIVE=1`:
+`TestLiveSendOwnChat` sends only to the one chat you name, and it needs `WAMCP_LIVE_SEND=1` and both of these set as well as `WAMCP_LIVE=1`:
 
 - `WAMCP_LIVE_CHAT_ID`: the chat's ID, as `list_chats` reports it
 - `WAMCP_LIVE_CHAT_NAME`: that chat's exact name
 
-Pick a chat you own and do not mind being used for tests. Your own "message yourself" chat is a good choice. The test refuses to run unless the chat with that ID has that name, and it skips rather than risk disturbing you: when WhatsApp is frontmost or has no window, or when the chat already has a saved draft or text in its message box. It clears the box afterwards only if the box still holds exactly the test text.
+Pick a chat you own and do not mind a test message landing in: the test really sends. Your own "message yourself" chat is the right choice. The test refuses to run unless the chat with that ID has that name, and it skips rather than risk disturbing you: when WhatsApp is frontmost or has no window, or when the chat already has a saved draft. The send itself also waits for every check in [the safety model](docs/safety.md#how-a-message-is-sent), so text in the chat's message box makes it fail rather than send over it.
 
 Run one live test at a time, with WhatsApp open but in the background:
 
 ```sh
 WAMCP_LIVE=1 go test ./pkg/store -run TestLive -v
-WAMCP_LIVE=1 WAMCP_LIVE_CHAT_ID=<id> WAMCP_LIVE_CHAT_NAME='<name>' go test ./pkg/draft -run TestLiveDraftOwnChat -v
+WAMCP_LIVE=1 WAMCP_LIVE_SEND=1 WAMCP_LIVE_CHAT_ID=<id> WAMCP_LIVE_CHAT_NAME='<name>' go test ./pkg/draft -run TestLiveSendOwnChat -v
 ```
 
 With `-v`, live tests print real chat names and message text. Do not paste their output into an issue, a pull request or a log you share.
@@ -84,7 +84,7 @@ With `-v`, live tests print real chat names and message text. Do not paste their
 Documentation site
 ------------------
 
-The pages in `docs/` are also published as a website at https://swade1987.github.io/whatsapp-mcp/, built with [Zensical](https://zensical.org). There is one copy of every page: edit the Markdown in `docs/`, and the site's home page comes from `README.md`. Link between pages with relative paths such as `safety.md#it-never-sends`, so a link works both on GitHub and on the site. Link to a file outside `docs/` with its full GitHub URL, because the site holds only the pages in `docs/`.
+The pages in `docs/` are also published as a website at https://swade1987.github.io/whatsapp-mcp/, built with [Zensical](https://zensical.org). There is one copy of every page: edit the Markdown in `docs/`, and the site's home page comes from `README.md`. Link between pages with relative paths such as `safety.md#approval`, so a link works both on GitHub and on the site. Link to a file outside `docs/` with its full GitHub URL, because the site holds only the pages in `docs/`.
 
 To preview the site, install Zensical once and serve it:
 

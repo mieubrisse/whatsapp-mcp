@@ -139,7 +139,7 @@ func newHTTPServer(t *testing.T) string {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = st.Close() })
 	ts := httptest.NewUnstartedServer(nil)
-	ts.Config.Handler = Handler(context.Background(), &Server{Store: st, Drafter: &fakeDrafter{}},
+	ts.Config.Handler = Handler(context.Background(), &Server{Store: st, Outbox: &fakeOutbox{}},
 		&Access{Token: testToken}, allowedHosts(ts.Listener.Addr()))
 	ts.Start()
 	t.Cleanup(ts.Close)
@@ -234,7 +234,7 @@ func TestHTTPServesTools(t *testing.T) {
 	cs := connectHTTP(t, url)
 	res, err := cs.ListTools(context.Background(), nil)
 	require.NoError(t, err)
-	require.Len(t, res.Tools, 5)
+	require.Len(t, res.Tools, 9)
 	got := call(t, cs, toolList, map[string]any{})
 	require.False(t, got.IsError, text(got))
 	require.Contains(t, text(got), nameAlice)
@@ -264,7 +264,7 @@ func TestHTTPLazyStoreReportsMissingAccessThenRecovers(t *testing.T) {
 
 	res, err := cs.ListTools(context.Background(), nil)
 	require.NoError(t, err, "listing tools needs no access to WhatsApp's data")
-	require.Len(t, res.Tools, 5)
+	require.Len(t, res.Tools, 9)
 	got := call(t, cs, toolList, map[string]any{})
 	require.True(t, got.IsError)
 	require.Contains(t, text(got), "Full Disk Access")
@@ -284,7 +284,7 @@ func TestServeHTTPStopsCleanly(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- ServeHTTP(ctx, &Server{Store: st, Drafter: &fakeDrafter{}}, ln, nil, &Access{Token: testToken})
+		done <- ServeHTTP(ctx, &Server{Store: st, Outbox: &fakeOutbox{}}, ln, nil, &Access{Token: testToken})
 	}()
 	cs := connectHTTP(t, "http://"+ln.Addr().String()+"/mcp")
 	_, err = cs.ListTools(context.Background(), nil)

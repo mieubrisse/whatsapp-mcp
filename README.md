@@ -7,7 +7,7 @@ whatsapp-mcp
 [![License: MIT](https://img.shields.io/github/license/swade1987/whatsapp-mcp)](LICENSE)
 [![Documentation](https://img.shields.io/badge/docs-website-blue)](https://swade1987.github.io/whatsapp-mcp/)
 
-whatsapp-mcp is an [MCP](https://modelcontextprotocol.io) server for macOS that lets your AI assistant work with your WhatsApp chats. It reads the database the WhatsApp app for Mac keeps on your Mac, read-only, so your assistant can list your chats, read them, search your messages and find contacts. Voice notes are transcribed on your Mac with whisper.cpp. When you want a reply, your assistant can place a draft in the chat's message box, and you read it and press send yourself. whatsapp-mcp never sends a message.
+whatsapp-mcp is an [MCP](https://modelcontextprotocol.io) server for macOS that lets your AI assistant work with your WhatsApp chats. It reads the database the WhatsApp app for Mac keeps on your Mac, read-only, so your assistant can list your chats, read them, search your messages and find contacts. Voice notes are transcribed on your Mac with whisper.cpp. When you want a reply, you agree the text with your assistant, and it queues the message; whatsapp-mcp sends it through the WhatsApp app, one message at a time, while WhatsApp is in the background, and never over text you typed.
 
 whatsapp-mcp is an independent project. It is not affiliated with, endorsed by, or sponsored by WhatsApp or Meta.
 
@@ -18,7 +18,7 @@ flowchart LR
     client["Your AI assistant<br/>(MCP client)"] <--> server["whatsapp-mcp"]
     server -- "reads, read-only" --> db[("WhatsApp's database<br/>on your Mac")]
     server -- "transcribes voice notes locally" --> whisper["ffmpeg and whisper.cpp"]
-    server -- "places a draft, never sends" --> app["WhatsApp app for Mac"]
+    server -- "sends queued messages" --> app["WhatsApp app for Mac"]
 ```
 
 Quick start
@@ -35,14 +35,15 @@ Instead of each MCP client starting the server, you can run it as a LaunchAgent 
 
 Setup downloads the speech recognition model (about 1.6 GB), registers whatsapp-mcp with the MCP clients it finds, and installs an hourly backup of your chats. Setup ends with a list of what is left for you to do. Follow every step on it: grant Full Disk Access and Accessibility to the app that runs your MCP client, give the backup launcher Full Disk Access, and restart the app. The hourly backup can also copy your WhatsApp photos into a folder per chat on your Mac, where they stay; that is off until you [turn it on](docs/backup.md#photos).
 
-Then ask your assistant about your chats, for example "What has Sam said in WhatsApp today?". For more prompts, from reading voice notes to drafting a reply, read the [example prompts](docs/use-cases.md).
+Then ask your assistant about your chats, for example "What has Sam said in WhatsApp today?". For more prompts, from reading voice notes to sending a reply, read the [example prompts](docs/use-cases.md).
 
 If you want to know more about installing, read the [installation guide](docs/installation.md).
 
 Safety
 ------
 
-- whatsapp-mcp cannot send a message: no code path presses send, and a test scans the source for anything that could. Drafting refuses whenever it cannot be sure the text lands in the right, empty message box.
+- whatsapp-mcp sends only what your assistant queued with `send_message`. Approve the text in your conversation with the assistant: the server does not ask again before sending. Each message is sent at most once, by pressing WhatsApp's own send button through Accessibility, only after the chat's title, an empty message box and an exact read-back of the text are confirmed, and never while WhatsApp is in front of you. A test scans the source for synthetic keystrokes and clicks, and for any action on WhatsApp beyond the five the safety model lists. A queued message can be changed or canceled until its turn comes.
+- **The send button's identifier is not yet verified on a real WhatsApp.** Until it is, messages may fail with "send button was not found"; nothing is pressed when they do. See [the safety model](docs/safety.md#the-send-button).
 - It opens WhatsApp's database read-only and, apart from downloading the model during setup, makes no network connections.
 - Anything your assistant reads goes to the model your MCP client uses. If that client also has tools that can send data out, such as web fetch, email or a shell, a message written to instruct your assistant could make it use them. Read the [section on untrusted message text](docs/safety.md#message-text-is-untrusted-input) before you use whatsapp-mcp alongside such tools.
 

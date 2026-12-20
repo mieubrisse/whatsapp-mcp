@@ -12,15 +12,15 @@ whatsapp-mcp reads the database of the WhatsApp app for Mac and drives it throug
 
 ### Only the WhatsApp app for Mac, not WhatsApp Web
 
-It needs the native WhatsApp app for Mac (bundle identifier `net.whatsapp.WhatsApp`), because whatsapp-mcp reads the database that app keeps on disk and drafts through its window; WhatsApp Web runs in a browser and offers neither.
+It needs the native WhatsApp app for Mac (bundle identifier `net.whatsapp.WhatsApp`), because whatsapp-mcp reads the database that app keeps on disk and sends through its window; WhatsApp Web runs in a browser and offers neither.
 
 ### A WhatsApp update can break reading
 
 WhatsApp's database layout is undocumented and can change in any update; when a table or column moves, the affected tool usually fails with an error naming it, and nothing is written.
 
-### A WhatsApp update can break drafting
+### A WhatsApp update can break sending
 
-Drafting finds WhatsApp's chat title, message box and chat list by their Accessibility identifiers; if an update renames one, drafting fails with "an element WhatsApp normally shows is missing" rather than guessing. Reading is unaffected.
+Sending finds WhatsApp's chat title, message box, send button and chat list by their Accessibility identifiers; if an update renames one, messages fail with "an element WhatsApp normally shows is missing" or "WhatsApp's send button was not found" rather than guessing, and nothing is pressed. Reading is unaffected.
 
 Setup
 -----
@@ -31,56 +31,72 @@ Voice note transcription uses Whisper's multilingual `large-v3-turbo` model (`gg
 
 ### Two macOS permissions are needed
 
-Reading needs Full Disk Access and drafting needs Accessibility, both granted to the app that runs your MCP client, because macOS protects WhatsApp's data and other apps' windows. See [the configuration guide](configuration.md).
+Reading needs Full Disk Access and sending needs Accessibility, both granted to the app that runs your MCP client, because macOS protects WhatsApp's data and other apps' windows. See [the configuration guide](configuration.md).
 
-Drafting
---------
+Sending
+-------
 
-### No sending, by design
+### The send button has not been verified on real WhatsApp
 
-whatsapp-mcp never sends a message; you read every draft and press send yourself. See [the safety model](safety.md).
+The server presses WhatsApp's send button found by its Accessibility identifier, `ChatBar_SendButton`. That identifier comes from another project and has not been checked against real WhatsApp, nor has whether the button appears when the box's text is set through Accessibility rather than typed. If it is wrong, every message fails with "WhatsApp's send button was not found", nothing is pressed, and the text is taken back out of the box. See [the safety model](safety.md#the-send-button).
+
+### No approval step in the server
+
+A queued message is sent when its turn comes, with no further question to you. Approval happens in your conversation with the assistant, and your client's per-tool approval prompt is where you see the exact text. A gate in the server is tracked as KEV-1554. See [the safety model](safety.md#approval).
 
 ### WhatsApp needs a window open
 
-Drafting refuses when WhatsApp has no window, because opening a chat would bring a windowless WhatsApp to the front; it also refuses when WhatsApp is locked.
+Messages wait while WhatsApp has no window, because opening a chat would bring a windowless WhatsApp to the front; they also wait while WhatsApp is locked or not running.
 
 ### Not while you are using WhatsApp
 
-When WhatsApp is the frontmost app and you have used the keyboard or mouse in the last 3 minutes, drafting refuses so it does not switch chats under you; it works while you use other apps.
+While WhatsApp is the frontmost app, nothing is sent, however long you have been idle, not even to the chat already open; nor for 10 seconds after it leaves the front, while WhatsApp may still be saving what you left in a chat. The wait can take seconds or many minutes. Messages go out while you use other apps. See [When a message waits](safety.md#when-a-message-waits).
+
+### One message at a time, at a human pace
+
+The server sends one message at a time, at least 5 seconds apart and at most 30 an hour, and waits for each to be confirmed (up to 60 seconds) before the next. A long queue takes a while to drain; messages over the hourly cap wait rather than fail.
+
+### Whether a message went out is inferred
+
+After pressing send, the server looks for a message from you with the same text in WhatsApp's database. It does the same when its text leaves the box before it presses send, since you may have sent it by hand. One not seen within 60 seconds is reported `unconfirmed`: it may or may not have gone out, and you need to check the chat. How long WhatsApp takes to write a sent message to its database, and whether it stores exactly the text that was set, have not been measured.
+
+### Messages cannot be changed once sending starts
+
+`update_message` and `cancel_message` work only while a message is `queued`. Once it is `sending`, a message is sent or failed; there is no unsend.
 
 ### Chats far down the chat list
 
-Groups, and one-to-one chats whose phone number WhatsApp does not store, can only be opened by pressing their row in the chat list, and WhatsApp exposes only the rows on screen. Drafting scrolls the list to find the row, then scrolls it back. The list moves about two rows per scroll (measured), so a chat far down takes a while: hundreds of scrolls down and as many back. Whether scrolling can raise WhatsApp's window has not been measured. It gives up at the end of the list or after 1,500 scrolls, about 3,000 rows, and stops if you start using WhatsApp while it scrolls. For a chat further down than that, open or pin it, then ask again.
+Groups, and one-to-one chats whose phone number WhatsApp does not store, can only be opened by pressing their row in the chat list, and WhatsApp exposes only the rows on screen. The server scrolls the list to find the row, then scrolls it back. The list moves about two rows per scroll (measured), so a chat far down takes a while: hundreds of scrolls down and as many back. Whether scrolling can raise WhatsApp's window has not been measured. It gives up at the end of the list or after 1,500 scrolls, about 3,000 rows, and stops if you start using WhatsApp while it scrolls. A message to a chat further down than that fails; open or pin the chat, then queue it again.
 
-An archived chat is looked for the same way in the Archived list, which drafting opens first. Scrolling the Archived list has not been measured on real WhatsApp either.
+An archived chat is looked for the same way in the Archived list, which the server opens first. Scrolling the Archived list has not been measured on real WhatsApp either.
 
 ### Going back from the Archived list is best effort
 
-To reach an archived chat without a phone number, drafting opens the Archived list, presses the chat's row, then presses the list's Back button to return to the main chat list. If the Archived list was scrolled to find the row, it is scrolled back first. Back is not pressed if you start using WhatsApp meanwhile, which leaves the Archived list showing. If Back cannot be found or pressed, the draft is still placed and checked, and WhatsApp is left on the Archived list; press Back yourself. Going back has been checked in two runs in one test chat on one WhatsApp version, both reaching a row already on screen in the Archived list.
+To reach an archived chat without a phone number, the server opens the Archived list, presses the chat's row, then presses the list's Back button to return to the main chat list. If the Archived list was scrolled to find the row, it is scrolled back first. Back is not pressed if you start using WhatsApp meanwhile, which leaves the Archived list showing. If Back cannot be found or pressed, the send goes ahead, and WhatsApp is left on the Archived list; press Back yourself. Going back has been checked in two runs in one test chat on one WhatsApp version, both reaching a row already on screen in the Archived list.
 
 ### Archived chats need WhatsApp in English
 
 The "Archived" entry is found by its English label, so with WhatsApp in another language, archived chats without a phone number cannot be reached.
 
-### Chats with a saved draft are refused
+### Chats with text in the message box wait
 
-If a chat already has an unsent draft, drafting refuses, because opening the chat could erase or overwrite text that may be yours.
+If a chat has an unsent draft or text in its message box, its messages wait until you send or clear that text, because opening the chat could erase or overwrite text that may be yours. Text in the box of whichever chat is open in WhatsApp holds up every message, for the same reason.
 
 ### Chats that share a name are refused
 
-WhatsApp's title is the only way to confirm the right chat is open, so when two chats have the same name, drafting refuses rather than guess; rename one in WhatsApp to draft into it.
+WhatsApp's title is the only way to confirm the right chat is open, so when two chats have the same name, `send_message` refuses rather than guess; rename one in WhatsApp to send to it.
 
 ### Chats with no name are refused
 
-Without a name there is no title to confirm, so drafting into an unnamed chat is left to you.
+Without a name there is no title to confirm, so sending to an unnamed chat is left to you.
 
 ### Status updates and broadcast lists
 
-These are hidden from `list_chats` and `find_contact` and cannot be drafted into, because WhatsApp's own chat list does not show them.
+These are hidden from `list_chats` and `find_contact` and cannot be sent to, because WhatsApp's own chat list does not show them.
 
-### One draft at a time
+### Queued messages are sent only while a server runs
 
-Drafts are serialised across every whatsapp-mcp process on your Mac, because there is only one WhatsApp window; a draft that waits more than 30 seconds for another gives up.
+The server process sends queued messages. If you serve over stdio, the queue is worked only while an MCP client session has a server running; [serving over HTTP](configuration.md#serving-over-http-from-a-launchagent) keeps one running. A message not sent within 24 hours expires.
 
 Reading
 -------

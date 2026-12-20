@@ -37,6 +37,7 @@ int wa_press_row(AXUIElementRef list, const char *description);
 int wa_scroll_row(AXUIElementRef list, const char *description);
 int wa_press_archived(AXUIElementRef list);
 int wa_press_archived_back(AXUIElementRef window);
+int wa_press_send(AXUIElementRef window, int *pressed);
 
 // What archived_back_in_bar reads from each child of a navigation bar.
 typedef struct {
