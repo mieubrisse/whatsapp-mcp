@@ -255,13 +255,18 @@ func (s *Sender) Send(ctx context.Context, chatID int64, text string, press Pres
 	if err != nil {
 		return err
 	}
+	if left != nil {
+		// Once a switch may have been made (an error from the row press
+		// included), the chat left behind is checked however the send ends,
+		// so a switch that changed its saved draft is never missed.
+		defer func() {
+			if left.tried {
+				s.checkLeftBehind(ctx, left, chat.ID)
+			}
+		}()
+	}
 	if err := s.navigate(ctx, ui, &chat, left, keepDraft); err != nil {
 		return err
-	}
-	if left != nil {
-		// The switch is made: whatever happens next, the chat left behind
-		// is checked, so a switch that changed its saved draft is never missed.
-		defer s.checkLeftBehind(ctx, left, chat.ID)
 	}
 	if err := s.waitForTitle(ctx, ui, chat.Name); err != nil {
 		return err

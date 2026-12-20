@@ -30,6 +30,7 @@ import (
 type leftDraft struct {
 	chatID int64
 	text   string
+	tried  bool // a switch away from it was started, so it may have happened
 }
 
 // leaveSwitch says whether sends may switch away from saved text. It starts
@@ -87,6 +88,7 @@ func (s *Sender) leaveByRow(ctx context.Context, ui UI, chat *store.Chat, left *
 		return mark(ErrBoxHasText, errors.New("the message box of the chat open in WhatsApp changed while sending; it was "+
 			"left as is, and every message waits until it holds still"))
 	}
+	left.tried = true
 	return s.openByRowOnly(ctx, ui, chat, func(err error) error {
 		return mark(ErrBoxHasText, fmt.Errorf("the message box of the chat open in WhatsApp has text, and chat %q "+
 			"can be opened without the risk of losing it only from its row, which was not found (%v); every message "+
