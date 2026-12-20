@@ -7,7 +7,7 @@ In short:
 
 - It sends only messages your assistant queued with `send_message`, and only text you approved. The approval happens in your conversation with the assistant; the server does not ask you again (see [Approval](#approval)).
 - It sends each message at most once, to the chat whose title it has confirmed, with the exact text read back from the message box, by pressing WhatsApp's own send button through Accessibility. It never types, clicks, or presses a key.
-- It sends nothing while WhatsApp is in front of you, or within 10 seconds of it being in front, and never writes over text you typed.
+- It sends nothing while WhatsApp is in front of you, or within 10 seconds of it being in front, and never writes over or clears text you typed. It switches away from a chat with your text in its box only once WhatsApp has saved that text as the chat's draft.
 - It opens WhatsApp's database read-only and never modifies WhatsApp's data.
 - Your messages are processed on your Mac. Voice notes are transcribed locally.
 - It tells your AI assistant that message text is untrusted, because anyone who can message you can write it.
@@ -25,7 +25,7 @@ What it can do to WhatsApp
 whatsapp-mcp changes WhatsApp's state in exactly five ways, all in `pkg/draft`. That holds because of what the code is able to do to WhatsApp at all, not because of a check that could be skipped.
 
 1. **It sets the message box's text.** It sets the Accessibility value (`AXValue`) of the message box element (`ChatBar_ComposerTextView`): to the message's text, or, to take back text it set itself when a check fails before the press, to nothing. Setting a text field's value types nothing and presses no key.
-2. **It presses the send button.** It performs the Accessibility press action (`AXPress`) on the one element in WhatsApp's window whose identifier (`AXIdentifier`) is `ChatBar_SendButton`, and only if that element has the button role and offers `AXPress`. If no element has that identifier, or more than one does, or the search of the window stops at its limit of 6,000 elements before it could tell, or the one element is not a pressable button, nothing is pressed and the message fails. There is no fallback: no Return key, no click, no other button. See [The send button](#the-send-button).
+2. **It presses the send button.** It performs the Accessibility press action (`AXPress`) on the one element in WhatsApp's window whose identifier (`AXIdentifier`) is `ChatBar_SendButton`, and only if that element has the button role and offers `AXPress`. If no element has that identifier, or more than one does, or the search of the window stops at its limit of 6,000 elements before it could tell, or the one element is not a pressable button, nothing is pressed, the text is taken back out, and the message is tried again, at most three tries in all. There is no fallback: no Return key, no click, no other button. See [The send button](#the-send-button).
 3. **It presses a chat in the chat list.** It performs `AXPress` on the chat-list row whose name matches the chat, on the "Archived" entry to reach an archived chat, and afterwards on the Archived list's Back button to return to the main chat list. It presses a Back button only if it has the identifier `BackButton`, offers `AXPress`, and sits in a navigation bar beside a heading labelled "Archived", so no other Back button is pressed.
 4. **It scrolls the chat list.** When the chat's row is not on screen, it performs the Accessibility scroll-into-view action (`AXScrollToVisible`) on the last chat-list row on screen, which asks WhatsApp to show that row in full, then reads the rows again. It repeats this until the chat's row shows or the list stops moving, at most 1,500 times. Afterwards it scrolls the list back the same way, until the row that was first on screen before is first again. For an archived chat it scrolls the Archived list the same way, and scrolls it back before pressing that list's Back button. Scrolling opens nothing and presses nothing, and it stops as soon as WhatsApp is the frontmost app. *Measured* (WhatsApp 26.49, December 2026): the list moves about two rows per scroll; 1,500 scrolls reach about 3,000 rows down. **Not yet verified on real WhatsApp:** whether scrolling can raise WhatsApp's window.
 5. **It opens a one-to-one chat by link.** It runs `/usr/bin/open -g whatsapp://send?phone=<digits>`. Despite the word `send` in the link, this only opens that chat; no text is passed in the link. `-g` opens it without making WhatsApp the active app, so your keyboard input keeps going to the app you are using, although WhatsApp's window may move up in the window stacking order (see the comment in `pkg/draft/ax/front.go`).
@@ -34,15 +34,20 @@ It never sends keyboard or mouse events, never uses AppleScript, never makes Wha
 
 ### The send button
 
-The send button is found by its Accessibility identifier, `ChatBar_SendButton`, in C (`count_send` and `wa_press_send` in `pkg/draft/ax/ax_darwin.c`), and pressed in Go by `(*App).PressSend` in `pkg/draft/ax/ax.go`. **Not yet verified on real WhatsApp.** The identifier comes from a public project that drives WhatsApp for Mac the same way ([arraypress/swift-whatsapp-messages](https://github.com/arraypress/swift-whatsapp-messages)), which itself marks it unverified, and which notes that the button is present only while the message box holds text. Three things need a live probe before the queue is trusted:
+The send button is found by its Accessibility identifier, `ChatBar_SendButton`, in C (`count_send` and `wa_press_send` in `pkg/draft/ax/ax_darwin.c`), and pressed in Go by `(*App).PressSend` in `pkg/draft/ax/ax.go`. The identifier comes from a public project that drives WhatsApp for Mac the same way ([arraypress/swift-whatsapp-messages](https://github.com/arraypress/swift-whatsapp-messages)), which itself marks it unverified, and which notes that the button is present only while the message box holds text. *Measured* (December 2026, the first two live sends, both to group chats): in one, the button with that identifier was found after the box's value was set through Accessibility, and pressing it sent exactly the text. In the other, no element with that identifier was found at the moment of the press, and nothing was pressed. Why is not yet known. Candidates are the button showing only a moment after the text is set, and a state of the chat's message bar that has no such button. So:
 
-1. that the button with that identifier appears once the message box's value is set through Accessibility, not only after real typing;
-2. that pressing it sends exactly the text that was set;
-3. that the identifier is unique in the window.
+- After the text reads back in the box, the server reads the send button, pressing nothing (`wa_send_button_state`, `(*App).SendButtonState`), until it shows as one pressable button, for up to 5 seconds. Only then is the press recorded. The server logs how long the button took to show, or, if it never did, what it found instead: how many elements carry the identifier, whether the search was cut short, and whether the element is a button that offers `AXPress`. The failure reason says the same in words.
+- A message whose send button did not show is tried again, up to three tries in all, since the button has shown on other tries. Each try takes its text back out of the box first.
 
-`TestLiveSendOwnChat` in `pkg/draft/live_test.go` is that probe. It sends one message to a chat you name for the purpose (your own "message yourself" chat), confirms it in WhatsApp's database, and checks the box is empty afterwards. It runs only with `WAMCP_LIVE=1`, `WAMCP_LIVE_SEND=1`, `WAMCP_LIVE_CHAT_ID` and `WAMCP_LIVE_CHAT_NAME` set. If the identifier is wrong, every message fails with "WhatsApp's send button was not found", nothing is pressed, and the text is taken back out of the box.
+Three things still need a live probe:
 
-`wa_press_send` reports whether it reached the press. An error from before the press means nothing was pressed; an error returned by the press itself (`ErrPressUncertain`) means the message may have gone, so it is never sent again (see [Sending at most once](#sending-at-most-once)).
+1. how long after the box's value is set the button appears, and whether some states of the message bar never show it;
+2. that pressing it always sends exactly the text that was set;
+3. that the identifier is unique in the window in every state.
+
+`TestLiveSendOwnChat` in `pkg/draft/live_test.go` is that probe. It sends one message to a chat you name for the purpose (your own "message yourself" chat), confirms it in WhatsApp's database, and checks the box is empty afterwards. It runs only with `WAMCP_LIVE=1`, `WAMCP_LIVE_SEND=1`, `WAMCP_LIVE_CHAT_ID` and `WAMCP_LIVE_CHAT_NAME` set. If the identifier is wrong, every message fails with "WhatsApp's send button did not show as one pressable button", nothing is pressed, and the text is taken back out of the box.
+
+`wa_send_button_state` performs no action: it only reads, and the source scan holds it to that like any other function (no `AXUIElementPerformAction` or `AXUIElementSetAttributeValue` outside the table below). `wa_press_send` reports whether it reached the press. An error from before the press means nothing was pressed; an error returned by the press itself (`ErrPressUncertain`) means the message may have gone, so it is never sent again (see [Sending at most once](#sending-at-most-once)).
 
 ### Tests that pin this down
 
@@ -99,17 +104,30 @@ A message that lands in the wrong chat, goes twice, overwrites something you typ
 2. Reach WhatsApp through Accessibility. Refuse if it has no window or is not showing its chat list (locked).
 3. Refuse while WhatsApp is, or may be, the frontmost app, or was in the last 10 seconds, or the server has not watched which app is frontmost without a break for those 10 seconds (`mayNavigate` in `pkg/draft/foreground.go`; see [Watching the foreground](#watching-the-foreground)).
 4. Take the cross-process lock, and repeat checks 2 and 3 under it.
-5. Read the chat's saved draft twice, 2 seconds apart. Refuse unless both reads are empty and agree.
-6. Refuse if the message box of the chat open in WhatsApp holds text.
-7. Open the chat, unless it is already open: by link for a chat with a phone number, otherwise by pressing its row (after the Archived entry for an archived chat, and after scrolling the list if the row is not on screen). `mayNavigate` runs again before each step.
+5. Read the chat's saved draft twice, 2 seconds apart. Refuse unless both reads agree and are empty or exactly the message's text. A saved draft that is the message's text is kept: the chat is then opened by its row, which restores the draft into the box, never by link, which erases it, and a chat only the link can reach waits.
+6. Read the message box of the chat open in WhatsApp. If that chat is the message's chat, refuse unless the box is empty or holds exactly the message's text. If it is another chat and its box holds text, go on only if WhatsApp has already saved exactly that text as that chat's draft (see [Leaving text in another chat](#leaving-text-in-another-chat)); otherwise refuse.
+7. Open the chat, unless it is already open: by link for a chat with a phone number, otherwise by pressing its row (after the Archived entry for an archived chat, and after scrolling the list if the row is not on screen). When text is left behind in the chat open before, the chat is opened by its row only. `mayNavigate` runs again before each step.
 8. Wait for WhatsApp's title for the open chat to match the chat's name. On a timeout, stop without touching the box.
-9. Require the message box to read empty on every read for 500 ms, so a saved draft WhatsApp restores a moment after the chat opens is seen rather than overwritten.
-10. Check `mayNavigate`, the title, and that the box is empty, then set the text at once, with nothing slow (no subprocess) between the last read and the set. Require the box to read back exactly the text.
-11. Check that the server is not stopping, `mayNavigate`, the title, and that the box still holds exactly the text.
-12. Record in the queue database that the press is about to happen. If that write fails, nothing is pressed.
-13. Make the checks of step 11 again, since the write may have taken a while, reading the box last, and press the send button straight after. If one fails, the text is removed and the record is taken back, since nothing was pressed; but if the box is already empty, the record stands (see [Sending at most once](#sending-at-most-once)). If it cannot be taken back, the message is treated as pressed and never sent again.
+9. Require the message box to read empty, or exactly the message's text, on every read for 500 ms, so a saved draft WhatsApp restores a moment after the chat opens is seen rather than overwritten. If text was left behind in another chat, check that chat's saved draft still holds it.
+10. Check `mayNavigate`, the title, and the box, then set the text at once, with nothing slow (no subprocess) between the last read and the set, and require the box to read back exactly the text. If the box already holds exactly the text, it is not set again, and it is sent as it stands.
+11. Wait, for up to 5 seconds, for the send button to show as one pressable button (see [The send button](#the-send-button)).
+12. Check that the server is not stopping, `mayNavigate`, the title, and that the box still holds exactly the text.
+13. Record in the queue database that the press is about to happen. If that write fails, nothing is pressed.
+14. Make the checks of step 12 again, since the write may have taken a while, reading the box last, and press the send button straight after. If one fails, the text is removed and the record is taken back, since nothing was pressed; but if the box is already empty, the record stands (see [Sending at most once](#sending-at-most-once)). If it cannot be taken back, the message is treated as pressed and never sent again.
 
-If any check after the text is set (steps 11 to 13) fails, the server empties the box, but only while the chat is still the one open and its box holds exactly the text it set; it then checks the box reads empty. Otherwise the box is left alone, and the message fails with a warning to check the chat. It empties the box even if WhatsApp has just come to the front: the read of the box and the write that empties it are not one step, so a key you press in the instant between them would be lost.
+If any check after the text is set (steps 11 to 14) fails, the server empties the box, but only while the chat is still the one open and its box holds exactly the text it set; it then checks the box reads empty. Otherwise the box is left alone, and the message fails with a warning to check the chat. Text the server found in the box rather than set (step 10) is never emptied. It empties the box even if WhatsApp has just come to the front: the read of the box and the write that empties it are not one step, so a key you press in the instant between them would be lost. A failure reason says plainly whether the text was taken back out, never reached the box, was left as found, or may still be there.
+
+### Leaving text in another chat
+
+You may leave text in the box of the chat open in WhatsApp and go elsewhere, while a message waits for another chat. WhatsApp keeps text left in a chat's box as that chat's saved draft (`ZSAVEDINPUT`), so switching away need not lose it. The server does not take that on trust:
+
+- It switches away only when the open chat's saved draft already holds exactly the text in its box, on two reads 2 seconds apart, after WhatsApp has been in the background for 10 seconds. So the text is saved before anything moves. The open chat is found by its title, which must name exactly one chat.
+- It reads the box again just before switching, and it must still hold exactly that text.
+- It opens the message's chat by pressing its row, never by link: the link is measured to erase the opened chat's saved draft, and what it does to the chat left behind is unmeasured. A chat that only the link can reach waits.
+- After the switch, however the send ends, it reads the saved draft of the chat it left three more times, 2 seconds apart, and logs that it was kept (chat ids and the text's length only). If any read differs, the server turns switching away off, logs an error, and every message waits behind text in another chat's box again, with a reason that says to restart the server.
+- If WhatsApp has not saved the text, every message waits as before, until it does, or you send or clear the text, or open another chat.
+
+**Not yet measured:** whether WhatsApp writes the saved draft of the chat still open while it is in the background, or only when you leave the chat. If only when you leave it, text in the open chat still holds up every message, as before this rule.
 
 What remains is a window of a few tens of milliseconds between the last box read and the press, while the server finds the send button in WhatsApp's window. A chat switch landing exactly there would press the send button of the chat then open. Closing it would take the title, box and press in one Accessibility call, and is not done.
 
@@ -117,14 +135,14 @@ The rule about WhatsApp being in front holds for every send, the chat already op
 
 ### When a message waits
 
-Most refusals are ones that waiting fixes. The message stays `queued`, its `reason` says what it waits for, and the worker tries again every 5 seconds. Text in a box holds up only that chat when it is in the chat's own box or saved draft; any other wait holds up the whole queue (see [Order](#order)).
+Most refusals are ones that waiting fixes. The message stays `queued`, its `reason` says what it waits for, and the worker tries again every 5 seconds. Text in a box holds up only that chat when it is in the chat's own box or saved draft; any other wait holds up the whole queue (see [Order](#order)). Text that is exactly the message's own never holds it up.
 
 | Rule | Why | Holds up |
 |---|---|---|
 | WhatsApp is, or may be, the frontmost app, or was in the last 10 seconds | You may be using it (above). WhatsApp may also save the text you left in a chat's box as that chat's saved draft some time after you leave it; until it has, the saved draft the server reads may be stale. 10 seconds (`saveSettle` in `pkg/draft/foreground.go`) is a margin, not a measured save time. If the frontmost app cannot be determined, it is treated as possibly WhatsApp. A server that has just started counts WhatsApp as in front at that moment, since it cannot know where you were. | Every message |
-| The message box of the chat open in WhatsApp holds text, and it is not the message's chat | It may be yours and not yet saved, and opening another chat could lose it. | Every message |
-| The message's chat has a saved draft, one that cannot be read, or one that reads differently 2 seconds later | It may be your text, or WhatsApp may still be writing it. Opening the chat by link erases a saved draft, and opening it from the list restores it into the box. | That chat's messages |
-| The message's chat is open and its box holds text, or text appears in its box within 500 ms of opening it | It may be yours. | That chat's messages |
+| The message box of the chat open in WhatsApp holds text, it is not the message's chat, and WhatsApp has not saved that text as that chat's draft (or the message's chat can be reached only by link) | It may be yours and not yet saved, and opening another chat could lose it. See [Leaving text in another chat](#leaving-text-in-another-chat). | Every message |
+| The message's chat has a saved draft other than the message's text, one that cannot be read, or one that reads differently 2 seconds later | It may be your text, or WhatsApp may still be writing it. Opening the chat by link erases a saved draft, and opening it from the list restores it into the box. | That chat's messages |
+| The message's chat is open and its box holds text other than the message's, or such text appears in its box within 500 ms of opening it | It may be yours. | That chat's messages |
 | WhatsApp is not running, has no window, is not showing its chat list, or the server may not use Accessibility | There is nothing to send through, and opening a chat in a windowless WhatsApp would bring it to the front. | Every message |
 | Another send has held the lock for over 30 seconds, or another server process is working the queue | Sends are serialized across every server process on your Mac. | Every message |
 | Pacing: the last press was under 5 seconds ago, or 30 presses were made in the last hour | A human pace, so the account is not flagged as automated. Messages over the cap wait; they are not refused. | Every message |
@@ -133,7 +151,7 @@ A queued message expires after 24 hours (`queuedExpiry` in `pkg/draft/queue.go`)
 
 ### When a message fails
 
-A refusal waiting cannot fix marks the message `failed` with the reason: no such chat, a name another chat shares, a chat whose row cannot be found in the chat list even after scrolling, an archived chat whose Archived entry is not visible, two visible rows with the chat's name, or no send button. A refusal that may pass on its own before anything is pressed (WhatsApp slow to open the chat, its window changing mid-send) is tried again, at most three times in all (`maxSendAttempts`), then the message fails.
+A refusal waiting cannot fix marks the message `failed` with the reason: no such chat, a name another chat shares, a chat whose row cannot be found in the chat list even after scrolling, an archived chat whose Archived entry is not visible, or two visible rows with the chat's name. A refusal that may pass on its own before anything is pressed (WhatsApp slow to open the chat, its window changing mid-send, the send button not showing) is tried again, at most three times in all (`maxSendAttempts`), then the message fails.
 
 A message whose text may be left in a message box (it was set, a later check failed, and it could not be taken back out because the box held something else) fails at once, with a warning to check the chat. It is never set again.
 
@@ -157,7 +175,7 @@ Order
 
 - The worker sends one message at a time, across every chat and every server process.
 - Messages to one chat go strictly in the order queued: a later message to a chat is never tried while an earlier one is queued.
-- The head-of-line rule: when the oldest queued message of a chat waits only because of text in that chat's own message box or saved draft, it holds up that chat alone, and the worker goes on to the oldest message of the next chat. Every other wait (WhatsApp in front, text in another chat's open box, WhatsApp out of reach, the lock, pacing) holds up the whole queue, so later messages are not sent around it.
+- The head-of-line rule: when the oldest queued message of a chat waits only because of text other than its own in that chat's message box or saved draft, it holds up that chat alone, and the worker goes on to the oldest message of the next chat. Text in another chat's open box that WhatsApp has saved as that chat's draft holds up nothing. Every other wait (WhatsApp in front, unsaved text in another chat's open box, WhatsApp out of reach, the lock, pacing) holds up the whole queue, so later messages are not sent around it.
 - `message_status` and `list_messages` give each queued message's reason, including "waiting for an earlier message to this chat to be sent".
 
 ### Watching the foreground

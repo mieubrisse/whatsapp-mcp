@@ -747,6 +747,31 @@ static int count_send(AXUIElementRef el, int depth, int *visited, int *matches, 
 	return rc;
 }
 
+// Reads, pressing nothing, what wa_press_send would find: how many elements
+// carry the send button's identifier, whether the search stopped at the node
+// limit, and whether the first is a button that offers AXPress. The sender
+// polls it after setting the text, because the button may appear only once
+// WhatsApp has noticed the text, and so a failure says which of these broke.
+int wa_send_button_state(AXUIElementRef window, int *matches, int *truncated, int *is_button, int *pressable) {
+	AXUIElementRef first = NULL;
+	int visited = 0;
+	int found = 0;
+	bool button = false;
+	bool press = false;
+	int rc = count_send(window, 0, &visited, &found, &first);
+	if (rc == WA_OK && first != NULL && (rc = attr_equals(first, kAXRoleAttribute, kAXButtonRole, &button)) == kAXErrorSuccess) {
+		rc = has_press(first, &press);
+	}
+	if (first != NULL) {
+		CFRelease(first);
+	}
+	*matches = found;
+	*truncated = visited >= kMaxNodes;
+	*is_button = button;
+	*pressable = press;
+	return rc;
+}
+
 // Presses WhatsApp's send button: the one element in the window with the
 // identifier ChatBar_SendButton, which must have the button role and offer
 // AXPress. No other element is ever chosen: none found, two found, a walk cut

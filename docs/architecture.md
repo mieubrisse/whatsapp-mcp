@@ -111,14 +111,15 @@ sequenceDiagram
     S->>L: Take the exclusive lock
     Note over S: Repeat the window, chat list and mayNavigate checks under the lock
     S->>DB: The chat's saved draft, read twice, 2 seconds apart
-    Note over S: Wait (this chat only) unless both reads are empty and agree
+    Note over S: Wait (this chat only) unless both reads agree and are empty or the message's text
     S->>W: Read the open chat's message box
-    Note over S: Wait if it holds text: this chat only if it is the message's chat, else every message
+    Note over S: The message's chat: wait (this chat only) if it holds other text
+    Note over S: Another chat: go on only if its saved draft reads twice as exactly that text, else wait (every message)
     alt The chat is already open
         Note over S: No navigation
-    else The chat has a phone number
+    else The chat has a phone number, and no text is left behind
         S->>M: open -g whatsapp://send?phone=DIGITS (after mayNavigate)
-    else No phone number (groups and some contacts)
+    else No phone number (groups and some contacts), or text is left behind
         S->>W: Find the row: Archived entry for an archived chat, scroll the list if needed (mayNavigate before each step)
         S->>W: Press the chat's row, then scroll back and press Back as needed
     end
@@ -129,12 +130,17 @@ sequenceDiagram
     loop For a 500 ms settle window
         S->>W: Read the message box
     end
-    Note over S: Wait (this chat only) if the box holds text at any read
-    Note over S: mayNavigate; re-read the title; the box is still empty
-    S->>W: Set the message box's value (once)
+    Note over S: Wait (this chat only) if the box holds other text at any read
+    S->>DB: Text left behind: the chat left still has it as its saved draft? (logged; if not, switching stops)
+    Note over S: mayNavigate; re-read the title; the box is still empty, or exactly the text
+    S->>W: Set the message box's value (once, unless it already holds exactly the text)
     loop Up to 5 seconds
         S->>W: Read the message box back
     end
+    loop Up to 5 seconds
+        S->>W: Read the send button, pressing nothing
+    end
+    Note over S: Stop, taking the text back out, unless it shows as one pressable button
     Note over S: Last checks: not stopping, mayNavigate, the title, the box holds exactly the text
     S->>Q: Record the press (pressed_at) in outbox.sqlite
     Note over S: If the record fails, nothing is pressed
@@ -145,7 +151,7 @@ sequenceDiagram
     Note over Q: Later passes look for the message in WhatsApp's database, after the baseline
 ```
 
-If a check fails after the text is set and before the press, the box is emptied, but only while the chat is still open and its box holds exactly the text the server set. If it holds anything else, it is left alone, and the message fails with a warning to check the chat.
+If a check fails after the text is set and before the press, the box is emptied, but only while the chat is still open and its box holds exactly the text the server set. If it holds anything else, it is left alone, and the message fails with a warning to check the chat. Text the server found in the box rather than set is never emptied.
 
 A few things the diagram compresses:
 
@@ -153,7 +159,8 @@ A few things the diagram compresses:
 - **The frontmost app is read from LaunchServices** (`/usr/bin/lsappinfo`) in a fresh process each time. If it cannot be determined, the code treats it as possibly WhatsApp. Each read that finds WhatsApp (or cannot tell) is recorded, in memory shared by the server's tool calls and its queue worker, as the last time WhatsApp was seen in front; `mayNavigate` (`pkg/draft/foreground.go`) lets nothing be opened or sent within 10 seconds of it. A server counts WhatsApp as seen in front when it starts. Idle time (`HIDIdleTime` from `/usr/sbin/ioreg`) is read only for the check-back hint: sending waits for WhatsApp to be in the background however idle the Mac is.
 - **Names are compared exactly**, after stripping the invisible left-to-right and right-to-left marks WhatsApp puts in some labels and the surrounding spaces.
 - **The link is `open -g`**, which opens the chat without bringing WhatsApp forward. It only works for one-to-one chats with a known phone number. Everything else is opened by pressing its row in the chat list, which only exposes the rows currently on screen, so the server scrolls the list to bring a row into view. See [the limitations page](limitations.md#chats-far-down-the-chat-list).
-- **The send button is found by its identifier**, `ChatBar_SendButton`, and must be the one such element, with the button role and `AXPress`. This has not yet been verified on real WhatsApp; see [the safety model](safety.md#the-send-button).
+- **The send button is found by its identifier**, `ChatBar_SendButton`, and must be the one such element, with the button role and `AXPress`. The server waits for it to show before recording the press, because it was not found on one of the first two live sends; see [the safety model](safety.md#the-send-button).
+- **Text left in another chat is kept** only once WhatsApp has saved it as that chat's draft; see [the safety model](safety.md#leaving-text-in-another-chat).
 
 The send queue
 --------------
@@ -174,8 +181,8 @@ The result of an attempt:
 - **Pressed**: the message stays `sending` while it is confirmed.
 - **The press returned an error**: the message may have gone, so it stays `sending` and is confirmed like any other. It is never pressed again.
 - **A wait** (WhatsApp in front, text in a box, WhatsApp out of reach, the lock): the message goes back to `queued` with the reason.
-- **Text may be left in a box, the message can never be sent, or the send button was not found**: `failed` at once.
-- **Anything else, with nothing pressed**: back to `queued`, and tried again; the third failed try marks it `failed`. A wait does not count as a try.
+- **Text may be left in a box, or the message can never be sent**: `failed` at once.
+- **Anything else, with nothing pressed** (the send button not showing among them): back to `queued`, and tried again; the third failed try marks it `failed`. A wait does not count as a try.
 
 The worker stops with the server: on shutdown it finishes the attempt in hand and records its result (an attempt stopped before the press goes back to the queue), and the server waits up to 10 seconds for it before closing the queue.
 
@@ -183,7 +190,7 @@ The worker stops with the server: on shutdown it finishes the attempt in hand an
 
 - One send attempt at a time, across every chat and every server process.
 - Messages to one chat go strictly in the order queued. A later message to a chat is not tried while an earlier one is queued; its reason says it waits for an earlier message.
-- When the oldest queued message of a chat waits only because of text in that chat's own message box or saved draft, it holds up that chat alone, and the pass moves on to the oldest message of the next chat. Every other wait holds up the whole queue: the pass stops there, and every later message gets the same reason.
+- When the oldest queued message of a chat waits only because of text other than its own in that chat's message box or saved draft, it holds up that chat alone, and the pass moves on to the oldest message of the next chat. Text in another chat's open box that WhatsApp has saved as that chat's draft holds up nothing. Every other wait holds up the whole queue: the pass stops there, and every later message gets the same reason.
 
 ### Lifecycle and outcomes
 

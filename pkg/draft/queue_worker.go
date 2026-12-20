@@ -365,13 +365,14 @@ func (q *Queue) record(ctx context.Context, e *entry, sendErr error, pressed, st
 			sendErr.Error()+"; "+reasonConfirming, e.id)
 		zap.L().Warn("message send press returned an error", zap.Int64("message_id", e.id), zap.Int64("chat_id", e.chatID))
 		return err
-	case errors.Is(sendErr, ErrTextLeft), errors.Is(sendErr, ErrCannotSend), errors.Is(sendErr, ErrNoSendButton), pressed:
+	case errors.Is(sendErr, ErrTextLeft), errors.Is(sendErr, ErrCannotSend), pressed:
 		return q.resolve(ctx, e, StateFailed, sendErr.Error())
 	}
 	// Nothing was pressed and no text of this server's is left in a box, so
-	// the message can be tried again. A try counts towards maxSendAttempts
-	// when it failed for a reason other than waiting, or when it set the text
-	// and removed it, so the box is not written over and over.
+	// the message can be tried again: a send button that did not show among
+	// them, since it showed on other tries. A try counts towards
+	// maxSendAttempts when it failed for a reason other than waiting, or when
+	// it set the text and removed it, so the box is not written over and over.
 	attempts := e.attempts
 	if errors.Is(sendErr, errRemoved) || (!waits(sendErr) && !stopped) {
 		attempts++
