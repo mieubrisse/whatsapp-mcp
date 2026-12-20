@@ -53,6 +53,28 @@ func TestInstallServeAgentCopiesBinaryAndLoadsJob(t *testing.T) {
 	}, f.calls)
 }
 
+func TestInstallServeAgentPassesProxyOptions(t *testing.T) {
+	f := newBackupFixture(t)
+	a := newServeAgent(t, f)
+	res, err := InstallServeAgent(a)
+	require.NoError(t, err)
+	plist, err := os.ReadFile(res.Plist)
+	require.NoError(t, err)
+	require.NotContains(t, string(plist), "--proxy-http")
+	require.NotContains(t, string(plist), "--allow-host")
+	require.NotContains(t, string(plist), "@")
+
+	a.ProxyAddr = "127.0.0.1:47614"
+	a.AllowHosts = []string{"mac.example.ts.net:47614", "b&c.example:1"}
+	res, err = InstallServeAgent(a)
+	require.NoError(t, err)
+	plist, err = os.ReadFile(res.Plist)
+	require.NoError(t, err)
+	require.Contains(t, string(plist), "<string>0s</string>\n\t\t<string>--proxy-http</string>\n\t\t<string>127.0.0.1:47614</string>\n"+
+		"\t\t<string>--allow-host</string>\n\t\t<string>mac.example.ts.net:47614</string>\n"+
+		"\t\t<string>--allow-host</string>\n\t\t<string>b&amp;c.example:1</string>\n\t</array>")
+}
+
 func TestInstallServeAgentRemovesLegacyLabel(t *testing.T) {
 	f := newBackupFixture(t)
 	legacy := filepath.Join(f.home, "Library", "LaunchAgents", legacyServeAgentLabel+".plist")

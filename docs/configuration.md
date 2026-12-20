@@ -202,6 +202,8 @@ The client entries above pass no options, and a standard install needs none. The
 | `--container-dir <dir>` | `~/Library/Group Containers/group.net.whatsapp.WhatsApp.shared` | Where to read WhatsApp's database from. |
 | `--http <host:port>` | none (stdio) | Serve over streamable HTTP on this loopback address instead of stdio. Every request must carry the bearer token. See [Serving over HTTP from a LaunchAgent](#serving-over-http-from-a-launchagent). |
 | `--backup-every <duration>` | `0` (never) | With `--http`, also run the backup inside the server this often, for example `1h`. |
+| `--proxy-http <host:port>` | none | With `--http`, also listen on this second loopback address for a reverse proxy on your Mac to forward to. It admits only client tokens, never the server's own. Needs `--allow-host`. See [Reaching the server from another machine](#reaching-the-server-from-another-machine). |
+| `--allow-host <name:port>` | none | With `--proxy-http`, a `Host` the proxy forwards its clients' requests with; that listener admits no other. Repeatable. |
 | `--backup-max-transcriptions <n>` | `0` | With `--backup-every`, the most voice notes each of those backups transcribes. The default transcribes none in the background. |
 | `--log-level <level>`, `-l <level>` | `info` | How much the server logs: `debug`, `info`, `warn` or `error`. The `LOGLEVEL` environment variable sets the same thing. |
 
@@ -227,8 +229,10 @@ This copies the `whatsapp-mcp` you ran to `~/Library/Application Support/whatsap
 | `--addr <host:port>` | `127.0.0.1:47613` | Where to listen. Only a loopback IP address is accepted. |
 | `--backup-every <duration>` | `0` (never) | Also run the backup inside the server this often, for example `1h`. Background transcription stays off. With it on you can remove the hourly job, whose launcher then no longer needs its own grant. |
 | `--in-place` | off | Run the `whatsapp-mcp` you ran where it is, instead of copying it. See [Running the binary in place](#running-the-binary-in-place). |
+| `--proxy-addr <host:port>` | none | Pass `--proxy-http` to the server. Needs `--allow-host`. See [Reaching the server from another machine](#reaching-the-server-from-another-machine). |
+| `--allow-host <name:port>` | none | Pass `--allow-host` to the server. Repeatable. |
 
-The copy lives outside Homebrew, so `brew upgrade` never replaces it. To move to a new build, run `whatsapp-mcp http install` again from that build.
+The copy lives outside Homebrew, so `brew upgrade` never replaces it. To move to a new build, run `whatsapp-mcp http install` again from that build, with the same options: install writes the job from the options you give it, so leaving out `--proxy-addr` and `--allow-host` turns access from other machines off.
 
 ### Running the binary in place
 
@@ -255,11 +259,40 @@ claude mcp add-json --scope user whatsapp '{"type":"http","url":"http://127.0.0.
 
 `http install` prints this command with your own path filled in. `whatsapp-mcp http headers` prints `{"Authorization":"Bearer <token>"}`. Register at user scope: Claude Code runs a project-scoped helper only after you trust that project. Any client that can send a fixed header can use the server the same way.
 
+### Reaching the server from another machine
+
+The server listens only on loopback, but a reverse proxy on your Mac can forward to it from another machine you own, for example `tailscale serve` from your Tailscale network. The proxy forwards to a second loopback port of its own, which admits only client tokens: each other machine gets one, and only the token's SHA-256 is kept on your Mac. The server's own token works only on its main port, which refuses any request carrying the headers a proxy adds (`X-Forwarded-*`, `Forwarded`, `Tailscale-*`), so a proxy pointed there by mistake gets nothing.
+
+1. Give the server the proxy's port, and the name the proxy forwards. `tailscale serve` passes on the `Host` the client asked for, which is your Mac's MagicDNS name with the port, so install with that name:
+
+   ```console
+   whatsapp-mcp http install --proxy-addr 127.0.0.1:47614 --allow-host <your-mac>.<tailnet>.ts.net:47614
+   ```
+
+2. Publish that port to your tailnet only, never with Funnel. Point the proxy at the proxy port, never at the main one, whose token any program on your Mac can read:
+
+   ```console
+   tailscale serve --bg --https=47614 http://127.0.0.1:47614
+   ```
+
+3. Give the other machine a token: generate at least 32 random letters and digits, keep them in your password manager, and record the token as a client by piping it in, so it never appears on a command line:
+
+   ```console
+   <command that prints the token> | whatsapp-mcp http client add <name>
+   ```
+
+   `whatsapp-mcp http client list` shows the clients, and `whatsapp-mcp http client remove <name>` stops accepting one. Both take effect on the next request, with no restart. Put any `--state-dir` before the name.
+
+4. On the other machine, send `Authorization: Bearer <token>` to `https://<your-mac>.<tailnet>.ts.net:47614/mcp`. With Claude Code, register an HTTP server whose `headersHelper` prints that header from a file only you can read.
+
+The other machine can reach the server only while your Mac is awake and on the tailnet. While it is not, a connection times out rather than being refused, so give the client a short connection timeout.
+
 ### What protects the server
 
-- It listens only on a loopback address, so other machines cannot reach it.
+- It listens only on loopback addresses, so other machines can reach it only through a proxy you run, and then only with a client token.
 - Every request must carry `Authorization: Bearer <token>`. The token is 32 random bytes, created on first run in `~/Library/Application Support/whatsapp-mcp/http-token` with mode 0600. A token file that other users can read, or that is a symlink, is refused; delete it and run the server again to make a new one.
-- A request that carries an `Origin` or `Sec-Fetch-Site` header, which web browsers add, is refused, as is one whose `Host` is not the server's own address or `localhost` with its port. A web page you visit therefore cannot use the server, even through DNS rebinding.
+- A request that carries an `Origin` or `Sec-Fetch-Site` header, which web browsers add, is refused, as is one whose `Host` the port does not take: on the main port the server's own address or `localhost` with its port, on the proxy port only the names `--allow-host` gives. A web page you visit therefore cannot use the server, even through DNS rebinding.
+- Which token a request may use depends on the port it arrived on, never on anything the request says: the server's own token only on the main port, a client token only on the proxy port. A proxy forwards whatever `Host` its client sends, so this is what keeps the server's token, which any program on your Mac can read, useless from another machine. The main port also refuses any request that carries a proxy's forwarding headers, in case a proxy is pointed at it. A client token file, or the `http-clients` directory, that is not private to your user is ignored.
 
 The token does not stop a program running as your user: such a program can read the token file. Without the server, it would also need Full Disk Access to read WhatsApp's data. Run the server only if you accept that.
 
@@ -290,6 +323,7 @@ whatsapp-mcp keeps its own files in one directory, `~/Library/Application Suppor
 | `whatsapp-mcp-backup` | setup | The launcher the hourly job runs, which holds its Full Disk Access grant. |
 | `bin/whatsapp-mcp` | `http install` | Only if you serve over HTTP: the copy the LaunchAgent runs, which holds its Full Disk Access and Accessibility grants. |
 | `http-token` | `http install` or `serve --http` | Only if you serve over HTTP: the bearer token clients send (mode 0600). |
+| `http-clients/<name>.sha256` | `http client add` | Only if other machines reach the server through a proxy: the SHA-256 of each one's token (mode 0600). |
 | `serve.log` | the HTTP LaunchAgent | Only if you serve over HTTP: the server's log. |
 
 Outside that directory, whatsapp-mcp changes only these files:
