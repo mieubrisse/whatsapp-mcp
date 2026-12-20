@@ -127,7 +127,7 @@ func newProxiedServer(t *testing.T) *proxied {
 	t.Cleanup(func() { _ = st.Close() })
 	state := t.TempDir()
 	require.NoError(t, AddClient(state, clientName, clientToken))
-	s := &Server{Store: st, Drafts: &fakeDrafts{}}
+	s := &Server{Store: st, Outbox: &fakeOutbox{}}
 	acc := &Access{Token: testToken, ProxyHosts: []string{proxyHost}, ClientsDir: ClientsDir(state)}
 
 	main := httptest.NewUnstartedServer(nil)
@@ -251,7 +251,7 @@ func TestServeHTTPServesBothListeners(t *testing.T) {
 	acc := &Access{Token: testToken, ProxyHosts: []string{proxyHost}, ClientsDir: ClientsDir(state)}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- ServeHTTP(ctx, &Server{Store: st, Drafts: &fakeDrafts{}}, ln, proxyLn, acc) }()
+	go func() { done <- ServeHTTP(ctx, &Server{Store: st, Outbox: &fakeOutbox{}}, ln, proxyLn, acc) }()
 
 	code, _ := post(t, "http://"+ln.Addr().String()+"/mcp", nil)
 	require.Equal(t, http.StatusOK, code)

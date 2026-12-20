@@ -48,7 +48,11 @@ const (
 	opPress  = "PressChatRow"
 	opScroll = "ScrollRowIntoView"
 	opSet    = "SetComposerValue"
+	opSend   = "PressSend"
 )
+
+// usersWords stands for text the user typed, which must never be touched.
+const usersWords = "the user's words"
 
 // otherApp is the bundle id of an app that is not WhatsApp.
 const otherApp = "com.example.Editor"
@@ -108,6 +112,14 @@ type fakeApp struct {
 	scrolls     int
 	fatal       func(format string, args ...any)
 	backTitle   string // the chat the Archived list's Back button switches to, if any
+	// onSend, when set, receives the open chat's title and the box's text on
+	// each press of the send button that sends; the harness records it as a
+	// message from the user. sendIgnored makes the press do nothing.
+	onSend      func(title, text string)
+	sendIgnored bool
+	// beforeSend runs at the start of each PressSend, to model the user
+	// arriving just before the press.
+	beforeSend func(a *fakeApp)
 }
 
 func (a *fakeApp) record(ui int, op, arg string) error {
@@ -330,6 +342,29 @@ func (u *fakeUI) PressArchivedBack() error {
 	return nil
 }
 
+// PressSend models WhatsApp's send button: it sends the open chat's box text
+// (if any) and empties the box. errs[opSend] is returned before anything is
+// sent, as a button that is not found would be, unless it wraps
+// ax.ErrPressUncertain, which models a press that ran and failed.
+func (u *fakeUI) PressSend() error {
+	u.app.mu.Lock()
+	defer u.app.mu.Unlock()
+	if u.app.beforeSend != nil {
+		u.app.beforeSend(u.app)
+	}
+	err := u.app.record(u.id, opSend, "")
+	if err != nil && !errors.Is(err, ax.ErrPressUncertain) {
+		return err
+	}
+	if box := u.app.composers[u.app.title]; box != "" && !u.app.sendIgnored {
+		if u.app.onSend != nil {
+			u.app.onSend(u.app.title, box)
+		}
+		u.app.composers[u.app.title] = ""
+	}
+	return err
+}
+
 func (u *fakeUI) PressArchived() error {
 	u.app.mu.Lock()
 	defer u.app.mu.Unlock()
@@ -421,12 +456,15 @@ func (f *fakeChats) SavedDraft(_ context.Context, id int64) (string, error) {
 }
 
 type harness struct {
-	d     *Drafter
+	d     *Sender
 	app   *fakeApp
 	chats *fakeChats
 	env   *Env
 	front string
 	idle  float64
+	// recorded counts calls of the press hook; recordErr makes it fail.
+	recorded  int
+	recordErr error
 }
 
 func newHarness(t *testing.T) *harness {
@@ -487,14 +525,33 @@ func newHarness(t *testing.T) *harness {
 		// harness runs this record on its own clock.
 		front: &foreground{now: time.Now},
 	}
-	h.d = &Drafter{chats: h.chats, env: *h.env}
+	h.d = &Sender{chats: h.chats, env: *h.env}
+	ids := map[string]int64{}
+	for id, c := range h.chats.chats {
+		ids[c.Name] = id
+	}
+	h.app.onSend = func(title, text string) {
+		if id, ok := ids[normalize(title)]; ok {
+			h.chats.receive(id, true, text)
+		}
+	}
 	return h
 }
 
-// draft runs one draft with the harness's current environment.
-func (h *harness) draft(id int64, text string) (Outcome, error) {
+// send runs one send with the harness's current environment. It counts the
+// press hook's calls in h.recorded, and fails the hook with h.recordErr.
+func (h *harness) send(id int64, text string) error {
 	h.d.env = *h.env
-	return h.d.Draft(context.Background(), id, text)
+	return h.d.Send(context.Background(), id, text, func() error {
+		h.recorded++
+		return h.recordErr
+	})
+}
+
+// sentTexts returns the texts the user's side has sent to chat id.
+func (h *harness) sentTexts(id int64) []string {
+	out, _ := h.chats.OutgoingTexts(context.Background(), id, 0)
+	return out
 }
 
 // navigated reports whether anything that can change the open chat was called.
@@ -505,14 +562,135 @@ func (h *harness) navigated() bool {
 func TestHappyPathVerified(t *testing.T) {
 	h := newHarness(t)
 	h.app.lag = 3 // the title updates a moment after the link opens
-	out, err := h.draft(idAlice, "hello Alice")
+	err := h.send(idAlice, "hello Alice")
 	require.NoError(t, err)
-	assert.Equal(t, Outcome{ChatID: idAlice, ChatName: nameAlice, Text: "hello Alice", Verified: true}, out)
-	assert.Equal(t, "hello Alice", h.app.composers[nameAlice])
+	assert.Equal(t, []string{"hello Alice"}, h.sentTexts(idAlice))
+	assert.Empty(t, h.app.composers[nameAlice], "the press emptied the box")
+	assert.Empty(t, h.sentTexts(1000), "nothing else sent")
+	assert.Equal(t, 1, h.recorded, "the press is recorded once")
 	assert.Empty(t, h.app.composers[nameSomebody], "other chats untouched")
 	assert.True(t, h.app.called("OpenLink"))
 	assert.False(t, h.app.called(opPress))
 	assert.True(t, h.app.called("Close"), "the UI handle is closed")
+	ops := h.app.ops()
+	assert.Equal(t, 1, countOp(ops, opSend), "pressed once")
+	assert.Equal(t, opSend, ops[len(ops)-2], "nothing after the press but Close: %v", ops)
+}
+
+// TestRecordedBeforeThePress: the press hook runs after every check and before the press, and a
+// failing hook means nothing is pressed and the box is emptied.
+func TestRecordedBeforeThePress(t *testing.T) {
+	h := newHarness(t)
+	pressedAtRecord := true
+	h.d.env = *h.env
+	err := h.d.Send(context.Background(), idAlice, "x", func() error {
+		pressedAtRecord = h.app.called(opSend)
+		return nil
+	})
+	require.NoError(t, err)
+	assert.False(t, pressedAtRecord, "recorded before the press")
+
+	h = newHarness(t)
+	h.recordErr = errors.New("disk full")
+	err = h.send(idAlice, "x")
+	require.ErrorIs(t, err, errRemoved)
+	assert.Contains(t, err.Error(), "disk full")
+	assert.False(t, h.app.called(opSend))
+	assert.Empty(t, h.app.composers[nameAlice], "our text was removed")
+	assert.Empty(t, h.sentTexts(idAlice))
+}
+
+// TestSendButtonMissingSendsNothing: no send button (WhatsApp changed) fails closed: nothing is
+// pressed, no key is sent instead, and our text is taken back out of the box.
+func TestSendButtonMissingSendsNothing(t *testing.T) {
+	for _, e := range []error{fmt.Errorf("%w: send button", ax.ErrNotFound), ax.ErrAmbiguous} {
+		h := newHarness(t)
+		h.app.errs[opSend] = e
+		err := h.send(idAlice, "x")
+		require.ErrorIs(t, err, ErrNoSendButton)
+		require.ErrorIs(t, err, errRemoved)
+		assert.Empty(t, h.sentTexts(idAlice))
+		assert.Empty(t, h.app.composers[nameAlice])
+		assert.Equal(t, 1, countOp(h.app.ops(), opSend), "one try, no fallback")
+	}
+}
+
+// TestUncertainPressIsMaybeSent: a press that ran and errored may have sent, so the text is not
+// touched afterwards and the error says it may have gone.
+func TestUncertainPressIsMaybeSent(t *testing.T) {
+	h := newHarness(t)
+	h.app.errs[opSend] = fmt.Errorf("%w: %w", ax.ErrPressUncertain, ax.AXError(-25200))
+	err := h.send(idAlice, "x")
+	require.ErrorIs(t, err, ErrMaybeSent)
+	require.NotErrorIs(t, err, errRemoved)
+	assert.Equal(t, []string{"x"}, h.sentTexts(idAlice), "the fake sent it")
+	assert.Equal(t, 1, countOp(h.app.ops(), opSet), "the box is not touched after the press")
+}
+
+// TestOtherPressErrorRemovesOurText: a press error that is neither missing nor uncertain (the
+// window closing, say) removes our text when it is still there.
+func TestOtherPressErrorRemovesOurText(t *testing.T) {
+	h := newHarness(t)
+	h.app.errs[opSend] = ax.AXError(-25204)
+	err := h.send(idAlice, "x")
+	require.ErrorIs(t, err, errRemoved)
+	assert.Empty(t, h.app.composers[nameAlice])
+	assert.Empty(t, h.sentTexts(idAlice))
+}
+
+// TestUserArrivingBeforeThePressStopsIt: WhatsApp coming forward after the text is set stops the
+// send before the press, and our text is removed.
+func TestUserArrivingBeforeThePressStopsIt(t *testing.T) {
+	h := newHarness(t)
+	h.app.afterRead = func(a *fakeApp) {
+		if slices.ContainsFunc(a.log, func(c call) bool { return c.op == opSet }) {
+			h.front = ax.BundleID
+		}
+	}
+	err := h.send(idAlice, "x")
+	require.ErrorIs(t, err, ErrInUse)
+	require.ErrorIs(t, err, errRemoved)
+	assert.False(t, h.app.called(opSend))
+	assert.Zero(t, h.recorded)
+	assert.Empty(t, h.app.composers[nameAlice])
+}
+
+// TestUserTextAfterSetIsLeftAlone: if the box holds other text after our set (the user typed),
+// nothing is pressed and the user's text is left; the error says our text may be there.
+func TestUserTextAfterSetIsLeftAlone(t *testing.T) {
+	h := newHarness(t)
+	reads := 0
+	h.app.afterRead = func(a *fakeApp) {
+		if slices.ContainsFunc(a.log, func(c call) bool { return c.op == opSet }) {
+			reads++
+			if reads == 1 { // just after the read-back, before the last check
+				a.composers[nameAlice] = "x and the user's words"
+			}
+		}
+	}
+	err := h.send(idAlice, "x")
+	require.ErrorIs(t, err, ErrTextLeft)
+	assert.False(t, h.app.called(opSend))
+	assert.Equal(t, "x and the user's words", h.app.composers[nameAlice])
+	assert.Equal(t, 1, countOp(h.app.ops(), opSet), "never written over")
+}
+
+// TestRefusesWhitespaceOnlyText: there is nothing to send.
+func TestRefusesWhitespaceOnlyText(t *testing.T) {
+	h := newHarness(t)
+	err := h.send(idTeam, " \n\t")
+	require.ErrorIs(t, err, ErrCannotSend)
+	assert.False(t, h.app.called("HasWindow"))
+}
+
+func countOp(ops []string, op string) int {
+	n := 0
+	for _, o := range ops {
+		if o == op {
+			n++
+		}
+	}
+	return n
 }
 
 func TestHappyPathWithRealStore(t *testing.T) {
@@ -521,18 +699,18 @@ func TestHappyPathWithRealStore(t *testing.T) {
 	t.Cleanup(func() { _ = s.Close() })
 	h := newHarness(t)
 	h.d = New(s, *h.env)
-	out, err := h.draft(storetest.ChatDirect, "hi")
+	err = h.send(storetest.ChatDirect, "hi")
 	require.NoError(t, err)
-	assert.True(t, out.Verified)
-	assert.Equal(t, nameAlice, out.ChatName)
+	assert.True(t, h.app.called(opSend))
+	assert.Equal(t, []string{"hi"}, h.sentTexts(idAlice), "sent in the chat titled Alice")
 }
 
 func TestOpenChatUsesLiveBoxNotLink(t *testing.T) {
 	h := newHarness(t)
-	h.app.title = lrm + nameDave
-	out, err := h.draft(idDave, "x")
+	h.app.title = lrm + nameAlice
+	err := h.send(idAlice, "x")
 	require.NoError(t, err)
-	assert.True(t, out.Verified)
+	assert.True(t, h.app.called(opSend))
 	assert.False(t, h.navigated(), "an already-open chat is not navigated to")
 }
 
@@ -540,7 +718,7 @@ func TestRefusesWithoutWindowBeforeNavigating(t *testing.T) {
 	for _, id := range []int64{idAlice, idTeam, idOldGroup} {
 		h := newHarness(t)
 		h.app.window = false
-		_, err := h.draft(id, "x")
+		err := h.send(id, "x")
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "open a WhatsApp window")
 		assert.False(t, h.navigated(), "chat %d: navigated without a window", id)
@@ -552,9 +730,9 @@ func TestRefusesWhenFrontmostAndActive(t *testing.T) {
 	h := newHarness(t)
 	h.front = ax.BundleID
 	h.idle = 10
-	_, err := h.draft(idAlice, "x")
+	err := h.send(idAlice, "x")
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "try again")
+	assert.Contains(t, err.Error(), "only while WhatsApp is in the background")
 	assert.False(t, h.navigated())
 	assert.False(t, h.app.called(opSet))
 }
@@ -563,32 +741,26 @@ func TestRefusesWhenIdleUnreadableAndFrontmost(t *testing.T) {
 	h := newHarness(t)
 	h.front = ax.BundleID
 	h.env.IdleSeconds = func() (float64, error) { return 0, errors.New("no ioreg") }
-	_, err := h.draft(idAlice, "x")
+	err := h.send(idAlice, "x")
 	require.Error(t, err)
 	assert.False(t, h.navigated())
 }
 
-// TestFrontmostButIdlePlacesOnlyInTheOpenChat: with WhatsApp in front and the Mac idle past the
-// idle window, a draft for the chat already open is placed, and one for any other chat waits:
-// no chat is ever switched under a user who may be reading or watching something in WhatsApp.
-func TestFrontmostButIdlePlacesOnlyInTheOpenChat(t *testing.T) {
+// TestFrontmostButIdleSendsNothing: with WhatsApp in front, however long the Mac has been idle,
+// nothing is sent, the chat already open included: the user may be reading it, and their next
+// keystrokes would land after a message they did not see go.
+func TestFrontmostButIdleSendsNothing(t *testing.T) {
 	for _, front := range []string{ax.BundleID, ""} { // "": cannot be determined, may be WhatsApp
-		h := newHarness(t)
-		h.front, h.idle = front, 600
-		h.app.title = nameAlice
-		out, err := h.draft(idAlice, "x")
-		require.NoError(t, err, "front %q", front)
-		assert.True(t, out.Verified)
-		assert.False(t, h.navigated())
-
-		h = newHarness(t)
-		h.front, h.idle = front, 600
-		_, err = h.draft(idAlice, "x")
-		require.ErrorIs(t, err, ErrInUse, "front %q", front)
-		require.ErrorIs(t, err, errNavigationWaits)
-		assert.Contains(t, err.Error(), "would open another chat")
-		assert.False(t, h.navigated(), "front %q: navigated while WhatsApp is in front", front)
-		assert.False(t, h.app.called(opSet))
+		for _, open := range []string{nameAlice, nameSomebody} {
+			h := newHarness(t)
+			h.front, h.idle = front, 600
+			h.app.title = open
+			err := h.send(idAlice, "x")
+			require.ErrorIs(t, err, ErrInUse, "front %q, open %q", front, open)
+			assert.False(t, h.navigated(), "front %q: navigated while WhatsApp is in front", front)
+			assert.False(t, h.app.called(opSet))
+			assert.False(t, h.app.called(opSend))
+		}
 	}
 }
 
@@ -596,15 +768,15 @@ func TestUnknownFrontmostTreatedAsWhatsApp(t *testing.T) {
 	h := newHarness(t)
 	h.front = ""
 	h.idle = 10
-	_, err := h.draft(idAlice, "x")
+	err := h.send(idAlice, "x")
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "try again")
+	assert.Contains(t, err.Error(), "only while WhatsApp is in the background")
 	assert.False(t, h.navigated())
 }
 
 func TestRefusesWhenSavedDraftExists(t *testing.T) {
 	h := newHarness(t)
-	_, err := h.draft(idDave, "x")
+	err := h.send(idDave, "x")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "unsent draft")
 	assert.False(t, h.app.called("OpenLink"))
@@ -613,7 +785,7 @@ func TestRefusesWhenSavedDraftExists(t *testing.T) {
 
 func TestRefusesWhenSavedDraftUnreadable(t *testing.T) {
 	h := newHarness(t)
-	_, err := h.draft(idUnreadble, "x")
+	err := h.send(idUnreadble, "x")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "unsent draft")
 	assert.False(t, h.app.called("OpenLink"))
@@ -623,16 +795,16 @@ func TestRefusesWhenSavedDraftUnreadable(t *testing.T) {
 func TestRefusesWhenComposerHasText(t *testing.T) {
 	h := newHarness(t)
 	h.app.composers[nameTeam] = "the user's half-written reply"
-	_, err := h.draft(idTeam, "x")
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "already has text")
+	err := h.send(idTeam, "x")
+	require.ErrorIs(t, err, ErrChatHasText)
+	assert.Contains(t, err.Error(), "has text")
 	assert.False(t, h.app.called(opSet))
 	assert.Equal(t, "the user's half-written reply", h.app.composers[nameTeam])
 }
 
 func TestRefusesDuplicateNames(t *testing.T) {
 	h := newHarness(t)
-	_, err := h.draft(idTwinA, "x")
+	err := h.send(idTwinA, "x")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "7")
 	assert.Contains(t, err.Error(), "8")
@@ -643,7 +815,7 @@ func TestRefusesDuplicateNames(t *testing.T) {
 func TestTitleTimeoutLeavesComposerAlone(t *testing.T) {
 	h := newHarness(t)
 	h.app.linkTitle["447700900001"] = nameElse // the link opens the wrong chat
-	_, err := h.draft(idAlice, "x")
+	err := h.send(idAlice, "x")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "did not open")
 	ops := h.app.ops()
@@ -655,23 +827,23 @@ func TestTitleMatchIgnoresDirectionMarks(t *testing.T) {
 	h := newHarness(t)
 	name := "Zoë 🎉 \"Q\""
 	h.app.rowTitle[lrm+name+lrm] = rlm + " " + name + lrm + " "
-	out, err := h.draft(idMarked, "x")
+	err := h.send(idMarked, "x")
 	require.NoError(t, err)
-	assert.True(t, out.Verified)
+	assert.True(t, h.app.called(opSend))
 
 	// Exact otherwise: a different character is a different chat.
 	h = newHarness(t)
 	h.app.rowTitle[lrm+name+lrm] = "Zoe 🎉 \"Q\""
-	_, err = h.draft(idMarked, "x")
+	err = h.send(idMarked, "x")
 	require.Error(t, err)
 	assert.False(t, h.app.called(opSet))
 }
 
 func TestArchivedGroupPressesArchivedThenRow(t *testing.T) {
 	h := newHarness(t)
-	out, err := h.draft(idOldGroup, "x")
+	err := h.send(idOldGroup, "x")
 	require.NoError(t, err)
-	assert.True(t, out.Verified)
+	assert.True(t, h.app.called(opSend))
 	ops := h.app.ops()
 	ia, ir := indexOf(ops, "PressArchived"), indexOf(ops, opPress)
 	require.GreaterOrEqual(t, ia, 0)
@@ -681,16 +853,16 @@ func TestArchivedGroupPressesArchivedThenRow(t *testing.T) {
 
 func TestNotVisibleGroupError(t *testing.T) {
 	h := newHarness(t)
-	_, err := h.draft(idHidden, "x")
+	err := h.send(idHidden, "x")
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "not visible in WhatsApp's chat list; open or pin it and ask again")
+	assert.Contains(t, err.Error(), "not visible in WhatsApp's chat list, even after scrolling it; ask the user to open or pin it")
 	assert.False(t, h.app.called(opSet))
 }
 
 func TestAmbiguousRowRefuses(t *testing.T) {
 	h := newHarness(t)
 	h.app.errs[opPress] = ax.ErrAmbiguous
-	_, err := h.draft(idTeam, "x")
+	err := h.send(idTeam, "x")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "more than one")
 	assert.False(t, h.app.called(opSet))
@@ -699,9 +871,11 @@ func TestAmbiguousRowRefuses(t *testing.T) {
 func TestReadBackMismatchIsError(t *testing.T) {
 	h := newHarness(t)
 	h.app.setFilter = func(s string) string { return s[:len(s)-1] }
-	_, err := h.draft(idTeam, "hello")
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), `"hell"`)
+	err := h.send(idTeam, "hello")
+	require.ErrorIs(t, err, ErrTextLeft, "a box that is not exactly our text is never emptied")
+	assert.Contains(t, err.Error(), "did not read back exactly")
+	assert.False(t, h.app.called(opSend))
+	assert.Equal(t, "hell", h.app.composers[nameTeam])
 	n := 0
 	for _, o := range h.app.ops() {
 		if o == opSet {
@@ -714,9 +888,9 @@ func TestReadBackMismatchIsError(t *testing.T) {
 func TestWindowChurnReportedAsChange(t *testing.T) {
 	h := newHarness(t)
 	h.app.errs["ComposerValue"] = fmt.Errorf("%w: %w", ax.ErrNotRunning, ax.AXError(-25202))
-	_, err := h.draft(idTeam, "x")
+	err := h.send(idTeam, "x")
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "WhatsApp's window changed while drafting; try again")
+	assert.Contains(t, err.Error(), "WhatsApp's window changed while sending (could not")
 	assert.NotContains(t, err.Error(), "not running")
 	assert.False(t, h.app.called(opSet))
 }
@@ -730,14 +904,14 @@ func TestErrorsNameTheFix(t *testing.T) {
 	}{
 		{"not running", func(h *harness) {
 			h.env.OpenUI = func() (UI, error) { return nil, ax.ErrNotRunning }
-		}, idAlice, "open WhatsApp"},
+		}, idAlice, "WhatsApp is not running"},
 		{"not trusted", func(h *harness) {
 			h.env.OpenUI = func() (UI, error) { return nil, ax.ErrNotTrusted }
-		}, idAlice, "grant Accessibility to the app that runs your MCP client"},
+		}, idAlice, "grant Accessibility to the app that runs it"},
 		{"no window", func(h *harness) { h.app.window = false }, idAlice, "open a WhatsApp window"},
-		{"active", func(h *harness) { h.front, h.idle = ax.BundleID, 1 }, idAlice, "try again"},
-		{"saved draft", func(*harness) {}, idDave, "send or clear it"},
-		{"composer", func(h *harness) { h.app.composers[nameTeam] = "x" }, idTeam, "send or clear it"},
+		{"active", func(h *harness) { h.front, h.idle = ax.BundleID, 1 }, idAlice, "only while WhatsApp is in the background"},
+		{"saved draft", func(*harness) {}, idDave, "sends or clears it"},
+		{"composer", func(h *harness) { h.app.composers[nameTeam] = "x" }, idTeam, "sends or clears it"},
 		{"duplicate", func(*harness) {}, idTwinA, "rename one"},
 		{"unknown chat", func(*harness) {}, 999, "list_chats"},
 		{"not visible", func(*harness) {}, idHidden, "open or pin it"},
@@ -746,7 +920,7 @@ func TestErrorsNameTheFix(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			h := newHarness(t)
 			c.set(h)
-			_, err := h.draft(c.id, "x")
+			err := h.send(c.id, "x")
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), c.want)
 		})
@@ -755,7 +929,7 @@ func TestErrorsNameTheFix(t *testing.T) {
 
 func TestRefusesEmptyText(t *testing.T) {
 	h := newHarness(t)
-	_, err := h.draft(idTeam, "")
+	err := h.send(idTeam, "")
 	require.Error(t, err)
 	assert.False(t, h.app.called("HasWindow"))
 }
@@ -766,9 +940,6 @@ func TestLockSerialises(t *testing.T) {
 	h.app.lag = 2
 	h.env.Timeout = 5 * time.Second
 	h.d.env = *h.env
-	// All three open by row: each draft leaves its text in the open chat's box, and the link
-	// path rightly refuses while the open box has text (TestLinkPathRefusesWhenOpenBoxHasText).
-	delete(h.chats.phones, idAlice)
 	ids := []int64{idAlice, idTeam, idMarked}
 	var wg sync.WaitGroup
 	errs := make([]error, len(ids))
@@ -776,7 +947,7 @@ func TestLockSerialises(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, errs[i] = h.d.Draft(context.Background(), id, fmt.Sprintf("draft %d", id))
+			errs[i] = h.d.Send(context.Background(), id, fmt.Sprintf("message %d", id), func() error { return nil })
 		}()
 	}
 	wg.Wait()
@@ -804,18 +975,20 @@ func TestLockSerialises(t *testing.T) {
 	}
 	h.app.mu.Unlock()
 	for i, err := range errs {
-		require.NoError(t, err, "draft %d", ids[i])
+		require.NoError(t, err, "message %d", ids[i])
+		assert.Equal(t, []string{fmt.Sprintf("message %d", ids[i])}, h.sentTexts(ids[i]))
 	}
 }
 
 func TestLockReleasedAfterRefusal(t *testing.T) {
 	h := newHarness(t)
 	h.app.composers[nameTeam] = "busy"
-	_, err := h.draft(idTeam, "x")
-	require.Error(t, err)
-	out, err := h.draft(idMarked, "y") // by row: Team's box still has text, which the link path refuses
+	err := h.send(idTeam, "x")
+	require.ErrorIs(t, err, ErrChatHasText)
+	h.app.composers[nameTeam] = "" // the user sends or clears it
+	err = h.send(idMarked, "y")
 	require.NoError(t, err)
-	assert.True(t, out.Verified)
+	assert.True(t, h.app.called(opSend))
 }
 
 func lastIndexOf(xs []string, x string) int {
@@ -847,7 +1020,7 @@ func TestParseIdle(t *testing.T) {
 func TestChatSwitchBeforeSetRefuses(t *testing.T) {
 	h := newHarness(t)
 	h.app.afterRead = func(a *fakeApp) { a.title = nameSomebody } // switched right after the empty-box check
-	_, err := h.draft(idTeam, "x")
+	err := h.send(idTeam, "x")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "switched")
 	assert.False(t, h.app.called(opSet))
@@ -863,7 +1036,7 @@ func TestChatSwitchAfterSetReported(t *testing.T) {
 			}
 		}
 	}
-	_, err := h.draft(idTeam, "x")
+	err := h.send(idTeam, "x")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "switched")
 	assert.True(t, h.app.called(opSet), "the switch must come after the set to test the post-set check")
@@ -873,10 +1046,10 @@ func TestRefusesWhenChatListMissing(t *testing.T) {
 	for _, id := range []int64{idAlice, idTeam, idOldGroup} {
 		h := newHarness(t)
 		h.app.errs["VisibleChatRows"] = fmt.Errorf("%w: ChatListView_TableView", ax.ErrNotFound)
-		_, err := h.draft(id, "x")
+		err := h.send(id, "x")
 		require.Error(t, err)
 		assert.Contains(t, err.Error(),
-			"WhatsApp isn't showing its chat list (it may be locked or on another screen); open or unlock it and ask again")
+			"WhatsApp isn't showing its chat list (it may be locked or on another screen); the message waits until it is")
 		assert.False(t, h.navigated(), "chat %d: navigated while the chat list was missing", id)
 		assert.False(t, h.app.called("ChatTitle"))
 		assert.False(t, h.app.called(opSet))
@@ -886,7 +1059,7 @@ func TestRefusesWhenChatListMissing(t *testing.T) {
 func TestRefusesWhenChatListEmpty(t *testing.T) {
 	h := newHarness(t)
 	h.app.mainRows = nil
-	_, err := h.draft(idAlice, "x")
+	err := h.send(idAlice, "x")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "isn't showing its chat list")
 	assert.False(t, h.navigated())
@@ -912,9 +1085,9 @@ func TestTitleTimeoutChurnWording(t *testing.T) {
 	h := newHarness(t)
 	h.app.linkTitle["447700900001"] = nameSomebody // never reaches Alice
 	h.app.titleFail = fmt.Errorf("%w: %w", ax.ErrNotRunning, ax.AXError(-25202))
-	_, err := h.draft(idAlice, "x")
+	err := h.send(idAlice, "x")
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "WhatsApp's window changed while drafting")
+	assert.Contains(t, err.Error(), "WhatsApp's window changed while sending")
 	assert.NotContains(t, err.Error(), "not running")
 	assert.False(t, h.app.called(opSet))
 }
@@ -923,10 +1096,10 @@ func TestRowPathRefusesWhenSavedDraftExists(t *testing.T) {
 	for _, id := range []int64{idTeam, idOldGroup} {
 		h := newHarness(t)
 		h.chats.drafts[id] = "the user's group draft"
-		_, err := h.draft(id, "x")
+		err := h.send(id, "x")
 		require.Error(t, err, "chat %d", id)
 		assert.Contains(t, err.Error(), "unsent draft")
-		assert.Contains(t, err.Error(), "send or clear it")
+		assert.Contains(t, err.Error(), "sends or clears it")
 		assert.False(t, h.navigated(), "chat %d: navigated despite a saved draft", id)
 		assert.False(t, h.app.called(opSet))
 	}
@@ -935,7 +1108,7 @@ func TestRowPathRefusesWhenSavedDraftExists(t *testing.T) {
 func TestRowPathRefusesWhenSavedDraftUnreadable(t *testing.T) {
 	h := newHarness(t)
 	h.chats.dErrs[idTeam] = store.ErrUnreadableDraft
-	_, err := h.draft(idTeam, "x")
+	err := h.send(idTeam, "x")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "unsent draft")
 	assert.False(t, h.navigated())
@@ -956,10 +1129,10 @@ func TestLaggingDraftRestoreIsNotOverwritten(t *testing.T) {
 			// lands inside it even on a loaded machine. It costs no time when the check works:
 			// waitEmpty returns as soon as it reads the restored text.
 			h.env.Settle = 5 * time.Second
-			out, err := h.draft(idTeam, "x")
+			err := h.send(idTeam, "x")
 			require.Error(t, err)
-			assert.False(t, out.Verified)
-			assert.Contains(t, err.Error(), "already has text")
+			assert.False(t, h.app.called(opSend))
+			assert.Contains(t, err.Error(), "has text")
 			assert.False(t, h.app.called(opSet), "set over a restoring draft")
 			assert.Equal(t, "the user's restored text", h.app.composers[nameTeam])
 		})
@@ -976,7 +1149,7 @@ func TestRefusesStatusAndBroadcastSessions(t *testing.T) {
 	for _, id := range []int64{storetest.ChatStatus, storetest.ChatStatusBroadcast, storetest.ChatBroadcastList} {
 		h := newHarness(t)
 		h.d = New(s, *h.env)
-		_, err := h.draft(id, "x")
+		err := h.send(id, "x")
 		require.Error(t, err, "chat %d", id)
 		assert.Contains(t, err.Error(), "not a chat")
 		assert.False(t, h.app.called("HasWindow"), "chat %d: touched WhatsApp", id)
@@ -1005,10 +1178,10 @@ func TestLinkPathRefusesWhenOpenBoxHasText(t *testing.T) {
 	h.app.title = "Alice (work)"
 	h.app.composers["Alice (work)"] = "the user half-way through a reply"
 	h.app.linkTitle["447700900001"] = "Alice (work)"
-	_, err := h.draft(idAlice, "x")
+	err := h.send(idAlice, "x")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "has text")
-	assert.Contains(t, err.Error(), "send or clear it")
+	assert.Contains(t, err.Error(), "sends or clears it")
 	assert.False(t, h.app.called("OpenLink"))
 	assert.False(t, h.app.called(opSet))
 	assert.Equal(t, "the user half-way through a reply", h.app.composers["Alice (work)"])
@@ -1018,9 +1191,9 @@ func TestLinkPathProceedsWhenNoChatIsOpen(t *testing.T) {
 	h := newHarness(t)
 	h.app.title = ""
 	h.app.lag = 2
-	out, err := h.draft(idAlice, "hello")
+	err := h.send(idAlice, "hello")
 	require.NoError(t, err)
-	assert.True(t, out.Verified)
+	assert.True(t, h.app.called(opSend))
 	assert.True(t, h.app.called("OpenLink"))
 }
 
@@ -1039,7 +1212,7 @@ func TestGuardsRecheckedUnderTheLock(t *testing.T) {
 			}
 			return ax.BundleID
 		}
-		_, err := h.draft(idAlice, "x")
+		err := h.send(idAlice, "x")
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "WhatsApp is the frontmost app")
 		assert.Equal(t, 2, calls, "checked before and under the lock")
@@ -1052,7 +1225,7 @@ func TestGuardsRecheckedUnderTheLock(t *testing.T) {
 			h.app.window = false // closes after the first check has read it
 			return otherApp
 		}
-		_, err := h.draft(idTeam, "x")
+		err := h.send(idTeam, "x")
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "open a WhatsApp window")
 		assert.False(t, h.navigated())
@@ -1088,10 +1261,10 @@ func TestScrollsToGroupBelowTheVisibleRows(t *testing.T) {
 	h := newHarness(t)
 	h.app.mainRows = longList(30, nameHidden, "Filler after")
 	h.app.shown = 8
-	out, err := h.draft(idHidden, "hello group")
+	err := h.send(idHidden, "hello group")
 	require.NoError(t, err)
-	assert.True(t, out.Verified)
-	assert.Equal(t, "hello group", h.app.composers[nameHidden])
+	assert.True(t, h.app.called(opSend))
+	assert.Equal(t, []string{"hello group"}, h.sentTexts(idHidden))
 	assert.Equal(t, []string{nameHidden}, h.app.pressed(), "only the chat's row is pressed")
 	assert.True(t, h.app.called(opScroll))
 	assert.Equal(t, 0, h.app.mainOff, "the chat list is scrolled back to where it was")
@@ -1103,9 +1276,9 @@ func TestScrollsToGroupFarDownALongList(t *testing.T) {
 	h := newHarness(t)
 	h.app.mainRows = longList(900, nameHidden, "Filler after")
 	h.app.shown = 8
-	out, err := h.draft(idHidden, "hello group")
+	err := h.send(idHidden, "hello group")
 	require.NoError(t, err)
-	assert.True(t, out.Verified)
+	assert.True(t, h.app.called(opSend))
 	assert.Equal(t, []string{nameHidden}, h.app.pressed(), "only the chat's row is pressed")
 	assert.Equal(t, 0, h.app.mainOff, "the chat list is scrolled back to where it was")
 }
@@ -1117,7 +1290,7 @@ func TestScrollBackReturnsToAnEarlierPosition(t *testing.T) {
 	h.app.mainRows = longList(30, nameHidden)
 	h.app.shown = 8
 	h.app.mainOff = 5
-	_, err := h.draft(idHidden, "x")
+	err := h.send(idHidden, "x")
 	require.NoError(t, err)
 	assert.Equal(t, 5, h.app.mainOff)
 }
@@ -1128,7 +1301,7 @@ func TestScrollToMissingChatStopsAtTheEnd(t *testing.T) {
 	h := newHarness(t)
 	h.app.mainRows = longList(30)
 	h.app.shown = 8
-	_, err := h.draft(idHidden, "x")
+	err := h.send(idHidden, "x")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "not visible in WhatsApp's chat list")
 	assert.Empty(t, h.app.pressed(), "nothing is pressed")
@@ -1144,7 +1317,7 @@ func TestScrollThatDoesNothingRefuses(t *testing.T) {
 	h.app.mainRows = longList(30, nameHidden)
 	h.app.shown = 8
 	h.app.scrollStuck = true
-	_, err := h.draft(idHidden, "x")
+	err := h.send(idHidden, "x")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "not visible in WhatsApp's chat list")
 	assert.Empty(t, h.app.pressed())
@@ -1163,7 +1336,7 @@ func TestScrollStopsAtTheStepLimit(t *testing.T) {
 	h := newHarness(t)
 	h.app.mainRows = longList(maxScrollSteps * 3)
 	h.app.shown = 8
-	_, err := h.draft(idHidden, "x")
+	err := h.send(idHidden, "x")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "not visible in WhatsApp's chat list")
 	assert.Equal(t, maxScrollSteps, h.app.maxOff, "scrolled down exactly the step limit")
@@ -1182,7 +1355,7 @@ func TestScrollStopsWhenTheUserComesToWhatsApp(t *testing.T) {
 			h.front = ax.BundleID
 		}
 	}
-	_, err := h.draft(idHidden, "x")
+	err := h.send(idHidden, "x")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "WhatsApp is the frontmost app")
 	assert.Empty(t, h.app.pressed())
@@ -1196,7 +1369,7 @@ func TestScrollRefusesTwoRowsWithTheName(t *testing.T) {
 	h := newHarness(t)
 	h.app.mainRows = longList(20, nameHidden, nameHidden)
 	h.app.shown = 8
-	_, err := h.draft(idHidden, "x")
+	err := h.send(idHidden, "x")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "more than one")
 	assert.Empty(t, h.app.pressed())
@@ -1209,9 +1382,9 @@ func TestScrollsTheArchivedList(t *testing.T) {
 	h := newHarness(t)
 	h.app.archRows = longList(25, nameOldGroup)
 	h.app.shown = 8
-	out, err := h.draft(idOldGroup, "x")
+	err := h.send(idOldGroup, "x")
 	require.NoError(t, err)
-	assert.True(t, out.Verified)
+	assert.True(t, h.app.called(opSend))
 	assert.Equal(t, []string{nameOldGroup}, h.app.pressed())
 	ops := h.app.ops()
 	assert.Less(t, indexOf(ops, "PressArchived"), indexOf(ops, opScroll), "Archived is opened before scrolling: %v", ops)
@@ -1232,7 +1405,7 @@ func TestScrollErrorStops(t *testing.T) {
 			a.errs[opScroll] = ax.AXError(-25204)
 		}
 	}
-	_, err := h.draft(idHidden, "x")
+	err := h.send(idHidden, "x")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "scroll the chat list")
 	assert.Empty(t, h.app.pressed())
@@ -1243,7 +1416,7 @@ func TestScrollErrorStops(t *testing.T) {
 func TestVisibleRowIsNotScrolledTo(t *testing.T) {
 	h := newHarness(t)
 	h.app.shown = 4
-	_, err := h.draft(idTeam, "x")
+	err := h.send(idTeam, "x")
 	require.NoError(t, err)
 	assert.False(t, h.app.called(opScroll))
 }
@@ -1260,9 +1433,9 @@ func TestScrollBackStopsWhenTheUserComesToWhatsApp(t *testing.T) {
 			h.front = ax.BundleID // arrives during the first scroll back
 		}
 	}
-	out, err := h.draft(idHidden, "x")
-	require.NoError(t, err)
-	assert.True(t, out.Verified)
+	err := h.send(idHidden, "x")
+	require.ErrorIs(t, err, ErrInUse, "nothing is sent once the user is in WhatsApp")
+	assert.False(t, h.app.called(opSet))
 	assert.Equal(t, h.app.maxOff-1, h.app.mainOff, "one scroll back, then none once the user is in WhatsApp")
 }
 
@@ -1275,9 +1448,9 @@ func TestScrollBackIsBoundedOnAListThatNeverSettles(t *testing.T) {
 	h.app.shown = 8
 	h.app.churnAfterPress = true
 	h.app.scrollLimit, h.app.fatal = 1000, t.Fatalf
-	out, err := h.draft(idHidden, "x")
+	err := h.send(idHidden, "x")
 	require.NoError(t, err)
-	assert.True(t, out.Verified)
+	assert.True(t, h.app.called(opSend))
 	down, back := 0, 0
 	for _, c := range h.app.log {
 		switch c.op {
@@ -1296,9 +1469,9 @@ func TestScrollBackIsBoundedOnAListThatNeverSettles(t *testing.T) {
 // title and message box checks, so those checks cover anything going back changes.
 func TestArchivedChatReturnsToTheChatList(t *testing.T) {
 	h := newHarness(t)
-	out, err := h.draft(idOldGroup, "x")
+	err := h.send(idOldGroup, "x")
 	require.NoError(t, err)
-	assert.True(t, out.Verified)
+	assert.True(t, h.app.called(opSend))
 	assert.False(t, h.app.archived, "the main chat list is showing again")
 	ops := h.app.ops()
 	ir, ib, is := indexOf(ops, "PressChatRow"), indexOf(ops, "PressArchivedBack"), indexOf(ops, "SetComposerValue")
@@ -1313,7 +1486,7 @@ func TestArchivedChatReturnsToTheChatList(t *testing.T) {
 func TestArchivedChatNotFoundStillReturns(t *testing.T) {
 	h := newHarness(t)
 	h.app.archRows = []string{"Someone Else"}
-	_, err := h.draft(idOldGroup, "x")
+	err := h.send(idOldGroup, "x")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "not visible")
 	assert.False(t, h.app.archived, "the main chat list is showing again")
@@ -1325,9 +1498,9 @@ func TestArchivedChatNotFoundStillReturns(t *testing.T) {
 func TestArchivedListLeftAsTheUserHadIt(t *testing.T) {
 	h := newHarness(t)
 	h.app.archived = true
-	out, err := h.draft(idOldGroup, "x")
+	err := h.send(idOldGroup, "x")
 	require.NoError(t, err)
-	assert.True(t, out.Verified)
+	assert.True(t, h.app.called(opSend))
 	assert.True(t, h.app.archived)
 	assert.False(t, h.app.called("PressArchived"))
 	assert.False(t, h.app.called("PressArchivedBack"))
@@ -1338,7 +1511,7 @@ func TestArchivedListLeftAsTheUserHadIt(t *testing.T) {
 func TestNoBackForChatsNotReachedThroughArchived(t *testing.T) {
 	for _, id := range []int64{idAlice, idTeam} {
 		h := newHarness(t)
-		_, err := h.draft(id, "x")
+		err := h.send(id, "x")
 		require.NoError(t, err)
 		assert.False(t, h.app.called("PressArchivedBack"), "chat %d", id)
 	}
@@ -1349,9 +1522,9 @@ func TestNoBackForChatsNotReachedThroughArchived(t *testing.T) {
 func TestBackFailureDoesNotStopTheDraft(t *testing.T) {
 	h := newHarness(t)
 	h.app.errs["PressArchivedBack"] = fmt.Errorf("%w: archived back button", ax.ErrNotFound)
-	out, err := h.draft(idOldGroup, "x")
+	err := h.send(idOldGroup, "x")
 	require.NoError(t, err)
-	assert.True(t, out.Verified)
+	assert.True(t, h.app.called(opSend))
 }
 
 // TestBackThatSwitchesChatsIsCaught: if going back also switched the open chat, the title check
@@ -1359,7 +1532,7 @@ func TestBackFailureDoesNotStopTheDraft(t *testing.T) {
 func TestBackThatSwitchesChatsIsCaught(t *testing.T) {
 	h := newHarness(t)
 	h.app.backTitle = nameSomebody
-	_, err := h.draft(idOldGroup, "x")
+	err := h.send(idOldGroup, "x")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "did not open")
 	assert.False(t, h.app.called("SetComposerValue"))
@@ -1372,9 +1545,9 @@ func TestArchivedListScrolledBackBeforeGoingBack(t *testing.T) {
 	h := newHarness(t)
 	h.app.archRows = longList(25, nameOldGroup)
 	h.app.shown = 8
-	out, err := h.draft(idOldGroup, "x")
+	err := h.send(idOldGroup, "x")
 	require.NoError(t, err)
-	assert.True(t, out.Verified)
+	assert.True(t, h.app.called(opSend))
 	ops := h.app.ops()
 	ip, ib := indexOf(ops, opPress), indexOf(ops, "PressArchivedBack")
 	require.GreaterOrEqual(t, ib, 0, "Back was not pressed: %v", ops)
@@ -1392,7 +1565,7 @@ func TestNoBackWhenTheUserComesToWhatsApp(t *testing.T) {
 	h := newHarness(t)
 	h.idle = 5
 	h.app.onPress = func(*fakeApp) { h.front = ax.BundleID }
-	_, _ = h.draft(idOldGroup, "x")
+	_ = h.send(idOldGroup, "x")
 	assert.True(t, h.app.called("PressArchived"), "the chat was reached through Archived")
 	assert.Equal(t, []string{nameOldGroup}, h.app.pressed())
 	assert.False(t, h.app.called("PressArchivedBack"), "Back is not pressed while the user is in WhatsApp")

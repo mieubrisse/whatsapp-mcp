@@ -1,0 +1,874 @@
+// Package draft sends WhatsApp messages the server's queue holds, through the
+// WhatsApp app's Accessibility interface. It never synthesizes keyboard or
+// mouse input, never brings WhatsApp forward, never opens a chat or sends
+// while WhatsApp is (or may be) the frontmost app, never writes over text it
+// did not put in a message box, and sends only into a chat whose title it has
+// confirmed, with the exact text read back from the box.
+//
+// The procedure (Sender.Send), in this order, refusing at the first check
+// that fails:
+//
+//  1. Resolve the chat; refuse an empty text, a status or broadcast session,
+//     an unnamed chat, or a name another listed chat shares.
+//  2. Open WhatsApp through Accessibility; refuse if it has no window or no
+//     chat list (locked).
+//  3. Refuse while WhatsApp is, or may be, the frontmost app, or was within
+//     saveSettle (mayNavigate). This holds for every send, the chat already
+//     open included.
+//  4. Take the cross-process lock; repeat checks 2 and 3 under it.
+//  5. Refuse if the chat has a saved draft, or one that cannot be read, on
+//     either of two reads savedDraftRecheck apart, or if they differ.
+//  6. Refuse if the message box of the chat open in WhatsApp holds text.
+//  7. Navigate, unless the chat is already open: by link for a chat with a
+//     phone number, otherwise by pressing its row (after the Archived entry,
+//     for an archived chat, then going back to the main chat list; and after
+//     scrolling the list to bring the row on screen, then scrolling it back).
+//     mayNavigate runs again before each of these steps.
+//  8. Wait for the title to match; on timeout, stop without touching the box.
+//  9. Refuse if the message box is not empty, or stops being empty within
+//     the settle window (a saved draft restored a moment after opening).
+//  10. Re-check the title and mayNavigate, set the text, require an exact
+//     read-back, re-check the title, mayNavigate and the box once more, record
+//     the press, and press the send button.
+//
+// If a check fails after the text is set and before the press, the box is
+// emptied, but only while it holds exactly the text this server set.
+package draft
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/swade1987/whatsapp-mcp/pkg/draft/ax"
+	"github.com/swade1987/whatsapp-mcp/pkg/store"
+)
+
+// UI is the slice of WhatsApp's Accessibility surface sending uses. *ax.App
+// satisfies it; tests use a fake.
+type UI interface {
+	Close()
+	HasWindow() bool
+	ChatTitle() (string, error)
+	ComposerValue() (string, error)
+	SetComposerValue(string) error
+	VisibleChatRows() ([]string, error)
+	PressChatRow(string) error
+	PressArchived() error
+	ScrollRowIntoView(string) error
+	PressArchivedBack() error
+	PressSend() error
+}
+
+// Env holds everything sending touches outside the store, so tests can inject fakes.
+type Env struct {
+	OpenUI      func() (UI, error)
+	Frontmost   func() string           // bundle id of the frontmost app, "" if unknown
+	IdleSeconds func() (float64, error) // seconds since the last keyboard or mouse input
+	OpenLink    func(phoneDigits string) error
+	LockPath    string        // <state dir>/draft.lock
+	PollEvery   time.Duration // title and read-back polling interval
+	Timeout     time.Duration // how long to wait for the title or the read-back
+	// IdleThreshold is how recently the Mac must have been used, while
+	// WhatsApp is frontmost, to count WhatsApp as in use for the check-back
+	// hint (whatsapp_active_for_s). Sending never relies on it: it waits for
+	// WhatsApp to be in the background however idle the Mac is.
+	IdleThreshold time.Duration
+	// Settle is how long the message box must keep reading empty before the
+	// text is set, so a saved draft WhatsApp restores a moment after the
+	// chat opens is seen rather than overwritten.
+	Settle time.Duration
+	// SaveSettle is how long WhatsApp must have been out of the foreground
+	// before anything is opened or sent; saveSettle when zero.
+	SaveSettle time.Duration
+	// SavedRecheck is the gap between the two reads of a chat's saved draft;
+	// savedDraftRecheck when zero.
+	SavedRecheck time.Duration
+	// front records when WhatsApp was last seen frontmost. It is shared by
+	// every copy of the Env; nil means it is not known, and nothing is ever
+	// opened or sent.
+	front *foreground
+}
+
+// chats is the part of *store.Store sending reads. The last two are used only
+// to confirm that a pressed message went out (see Queue).
+type chats interface {
+	Chat(ctx context.Context, id int64) (store.Chat, error)
+	FindChats(ctx context.Context, nameOrNumber string) ([]store.Chat, error)
+	PhoneNumber(ctx context.Context, chatID int64) (string, error)
+	SavedDraft(ctx context.Context, chatID int64) (string, error)
+	LatestMessageID(ctx context.Context, chatID int64) (int64, error)
+	OutgoingTexts(ctx context.Context, chatID, afterID int64) ([]string, error)
+}
+
+// Sender sends messages. It is safe for concurrent use; sends are serialized
+// by a file lock, across processes too.
+type Sender struct {
+	chats chats
+	env   Env
+}
+
+// New returns a Sender reading chats from s.
+func New(s *store.Store, env Env) *Sender { return &Sender{chats: s, env: env} } //nolint:gocritic // copied once at startup
+
+// maxScrollSteps bounds how many times the chat list is scrolled down while
+// looking for a chat's row. Each scroll moves the list about two rows
+// (measured: with a limit of 100, a chat about 25 rows down was reached and one
+// about 200 down was not), so this reaches about 3,000 rows down. The search
+// stops sooner at the end of the list, which is where it usually ends.
+const maxScrollSteps = 1500
+
+// lockWait bounds how long a send waits for the Accessibility lock.
+const lockWait = 30 * time.Second
+
+// recentUseWindow is how recently the Mac must have been used, while WhatsApp
+// is the frontmost app, to count WhatsApp as in use for the check-back hint.
+const recentUseWindow = 20 * time.Second
+
+// DefaultEnv returns the real environment: native Accessibility, the active
+// application (the one receiving keyboard input) as the frontmost app, the HID
+// idle time, `open -g` for the link, and the lock in
+// ~/Library/Application Support/whatsapp-mcp/.
+func DefaultEnv() Env {
+	home, _ := os.UserHomeDir()
+	return Env{
+		OpenUI: func() (UI, error) {
+			app, err := ax.OpenApp()
+			if err != nil {
+				return nil, err // never a typed nil inside the interface
+			}
+			return app, nil
+		},
+		Frontmost:   ax.FrontmostBundleID,
+		IdleSeconds: IdleSeconds,
+		OpenLink:    openLink,
+		// The lock keeps its name from the drafting builds, so a server
+		// still running one cannot race a sending one for the window.
+		LockPath:      filepath.Join(home, "Library", "Application Support", "whatsapp-mcp", "draft.lock"),
+		PollEvery:     100 * time.Millisecond,
+		Timeout:       5 * time.Second,
+		IdleThreshold: recentUseWindow,
+		// Unmeasured: how late WhatsApp's restore can land is not known, so
+		// the window is generous; a queued send is not latency-sensitive.
+		Settle:       500 * time.Millisecond,
+		SaveSettle:   saveSettle,
+		SavedRecheck: savedDraftRecheck,
+		front:        newForeground(time.Now),
+	}
+}
+
+// openLink opens the one-to-one chat for a phone number in the background
+// (`open -g`), which does not bring WhatsApp forward when it has a window.
+func openLink(digits string) error { return openLinkWith(runCommand, digits) }
+
+// openLinkWith builds the link command and runs it with run. The -g flag is
+// what keeps WhatsApp in the background (SC12); a test pins the argv. No text
+// is passed in the link.
+func openLinkWith(run func(name string, args ...string) ([]byte, error), digits string) error {
+	if digits == "" || strings.Trim(digits, "0123456789") != "" {
+		return fmt.Errorf("phone number %q is not digits only", digits)
+	}
+	out, err := run("/usr/bin/open", "-g", "whatsapp://send?phone="+digits)
+	if err != nil {
+		return fmt.Errorf("open the chat link: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+// runCommand runs a program with a 10 s timeout and returns its combined output.
+func runCommand(name string, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return exec.CommandContext(ctx, name, args...).CombinedOutput()
+}
+
+// Send sets text in chat chatID's message box and presses WhatsApp's send
+// button, after every check in the package comment. beforePress runs once
+// every check has passed, just before the press; it must durably record that
+// the press is about to happen, and if it fails nothing is pressed.
+//
+// A nil error means the send button was pressed without error; whether the
+// message went out is confirmed afterwards from WhatsApp's database. Errors:
+//   - ErrMaybeSent: the press ran and returned an error, so the message may
+//     have been sent. It must never be sent again.
+//   - ErrTextLeft: the text was set, a later check failed, and the text could
+//     not be removed, so it may still be in a message box.
+//   - any other error: nothing was pressed, and no text this server set is
+//     left in a box (it was never set, or it was removed: errors.Is(err,
+//     errRemoved)).
+func (s *Sender) Send(ctx context.Context, chatID int64, text string, beforePress func() error) error {
+	chat, err := s.check(ctx, chatID, text)
+	if err != nil {
+		return err
+	}
+	ui, err := s.env.OpenUI()
+	if err != nil {
+		return openError(err)
+	}
+	defer ui.Close()
+	if err := s.guard(ui); err != nil {
+		return err
+	}
+	unlock, err := acquire(ctx, s.env.LockPath, lockWait, s.env.PollEvery, "sending")
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	// The checks may have gone stale while another send held the lock.
+	if err := s.guard(ui); err != nil {
+		return err
+	}
+	if err := s.refuseSavedDraft(ctx, &chat); err != nil {
+		return err
+	}
+	if err := s.refuseOpenBoxText(ui, &chat); err != nil {
+		return err
+	}
+	if err := s.navigate(ctx, ui, &chat); err != nil {
+		return err
+	}
+	if err := s.waitForTitle(ctx, ui, chat.Name); err != nil {
+		return err
+	}
+	if err := s.waitEmpty(ctx, ui, chat.Name); err != nil {
+		return err
+	}
+	if err := stillOpen(ui, chat.Name); err != nil {
+		return err
+	}
+	if err := s.env.mayNavigate(); err != nil {
+		return err
+	}
+	return s.setAndPress(ctx, ui, chat.Name, text, beforePress)
+}
+
+// Check refuses, without touching WhatsApp, a text or chat that can never be
+// sent: an empty text, or a chat whose name cannot identify it. The error
+// wraps ErrCannotSend.
+func (s *Sender) Check(ctx context.Context, chatID int64, text string) (store.Chat, error) {
+	return s.check(ctx, chatID, text)
+}
+
+func (s *Sender) check(ctx context.Context, chatID int64, text string) (store.Chat, error) {
+	if strings.TrimSpace(text) == "" {
+		return store.Chat{}, mark(ErrCannotSend, errors.New("nothing to send: the text is empty"))
+	}
+	return s.resolve(ctx, chatID)
+}
+
+// resolve loads the chat and refuses one whose name cannot identify it.
+func (s *Sender) resolve(ctx context.Context, chatID int64) (store.Chat, error) {
+	chat, err := s.chats.Chat(ctx, chatID)
+	if errors.Is(err, store.ErrNotFound) {
+		return store.Chat{}, mark(ErrCannotSend, fmt.Errorf("no chat has id %d; find the chat id with list_chats or find_contact", chatID))
+	}
+	if err != nil {
+		return store.Chat{}, fmt.Errorf("read chat %d: %w", chatID, err)
+	}
+	if !chat.Type.Listed() {
+		return store.Chat{}, mark(ErrCannotSend, fmt.Errorf("chat %d is not a chat the user can type into (it is a %s "+
+			"session, which WhatsApp's chat list does not show); find the chat id with list_chats or find_contact",
+			chatID, chat.Type))
+	}
+	name := normalize(chat.Name)
+	if name == "" {
+		return store.Chat{}, mark(ErrCannotSend, fmt.Errorf("chat %d has no name, so its title cannot be confirmed in WhatsApp; "+
+			"the user must send this one themselves",
+			chatID))
+	}
+	similar, err := s.chats.FindChats(ctx, name)
+	if err != nil {
+		return store.Chat{}, fmt.Errorf("check chat %d's name is unique: %w", chatID, err)
+	}
+	ids := []string{fmt.Sprint(chat.ID)}
+	for _, c := range similar {
+		if c.ID != chat.ID && normalize(c.Name) == name {
+			ids = append(ids, fmt.Sprint(c.ID))
+		}
+	}
+	if len(ids) > 1 {
+		return store.Chat{}, mark(ErrCannotSend, fmt.Errorf("chats %s are all named %q, so WhatsApp's title cannot tell them apart; "+
+			"refusing rather than guessing. Ask the user to send it themselves or rename one", strings.Join(ids, ", "), chat.Name))
+	}
+	return chat, nil
+}
+
+// guard refuses when WhatsApp has no window, is not showing its chat list
+// (for example while locked), or is, may be, or just was the frontmost app.
+func (s *Sender) guard(ui UI) error {
+	if !ui.HasWindow() {
+		return mark(ErrUnavailable, errors.New("WhatsApp has no window open: ask the user to open a WhatsApp window "+
+			"(Window menu, or its Dock icon); the message waits until then"))
+	}
+	// A locked WhatsApp (Lock App) still has a window, but shows no chat
+	// list; refuse before anything navigates.
+	rows, err := ui.VisibleChatRows()
+	if (err == nil && len(rows) == 0) || errors.Is(err, ax.ErrNotFound) {
+		return mark(ErrUnavailable, errors.New("WhatsApp isn't showing its chat list (it may be locked or on another screen); "+
+			"the message waits until it is"))
+	}
+	if err != nil {
+		return uiError("read the chat list", err)
+	}
+	return s.env.mayNavigate()
+}
+
+// notInUse refuses when WhatsApp is (or may be) the frontmost app and the Mac
+// was used within the idle threshold. Sending never relies on it; the queue
+// uses it to measure how long WhatsApp has been in use, for the check-back
+// hint. The error wraps ErrInUse.
+func (e *Env) notInUse() error {
+	which := e.inFront()
+	if which == "" {
+		return nil
+	}
+	idle, err := e.IdleSeconds()
+	if err != nil {
+		return mark(ErrInUse, fmt.Errorf("%s and the Mac's idle time cannot be read (%v)", which, err))
+	}
+	if time.Duration(idle*float64(time.Second)) < e.IdleThreshold {
+		return mark(ErrInUse, fmt.Errorf("%s and the Mac was used %.0f s ago", which, idle))
+	}
+	return nil
+}
+
+// refuseSavedDraft refuses when the chat has a saved draft, or one that
+// cannot be read: it may be the user's own text. Opening the chat by link
+// would erase it, and opening it from the list restores it into the box.
+//
+// WhatsApp may write a chat's saved draft some time after the user leaves the
+// chat, so no answer rests on one read: the saved draft is read twice,
+// savedDraftRecheck apart, and both reads must be empty and agree.
+func (s *Sender) refuseSavedDraft(ctx context.Context, chat *store.Chat) error {
+	first, ferr := s.chats.SavedDraft(ctx, chat.ID)
+	if err := sleep(ctx, s.env.savedRecheck()); err != nil {
+		return err
+	}
+	saved, err := s.chats.SavedDraft(ctx, chat.ID)
+	if saved != first || (err == nil) != (ferr == nil) {
+		return chatHasText(fmt.Errorf("chat %q's saved draft read differently %s later, so the user may still be "+
+			"writing it; it was left as is, and the message waits until it reads empty twice", chat.Name, s.env.savedRecheck()))
+	}
+	if err == nil && saved == "" {
+		return nil
+	}
+	reason := ""
+	if err != nil {
+		reason = fmt.Sprintf(" (%v)", err)
+	}
+	return chatHasText(fmt.Errorf("chat %q has an unsent draft%s, which may be the user's own text; it was left as is, "+
+		"and the message waits until the user sends or clears it", chat.Name, reason))
+}
+
+// refuseOpenBoxText refuses when the message box of the chat open in WhatsApp
+// holds text: it may be the user's, not yet saved, and opening another chat by
+// link could erase it. Text in the target chat's own box waits for that chat
+// alone (ErrChatHasText); text in another chat's box holds up every send.
+func (s *Sender) refuseOpenBoxText(ui UI, chat *store.Chat) error {
+	box, err := ui.ComposerValue()
+	switch {
+	case errors.Is(err, ax.ErrNotFound): // no chat is open, so no box to lose
+		return nil
+	case err != nil:
+		return uiError("read the open chat's message box", err)
+	case box == "":
+		return nil
+	}
+	title, terr := ui.ChatTitle()
+	if terr == nil && normalize(title) == normalize(chat.Name) {
+		return chatHasText(fmt.Errorf("the message box in chat %q has text, which may be the user's; it was left as is, "+
+			"and the message waits until the user sends or clears it", chat.Name))
+	}
+	return mark(ErrBoxHasText, errors.New("the message box of the chat open in WhatsApp has text, which may be the user's, "+
+		"and opening another chat could erase it; it was left as is, and every message waits until the user sends or "+
+		"clears it, or opens another chat"))
+}
+
+// chatHasText marks err as text in the target chat's own box or saved draft.
+func chatHasText(err error) error { return mark(ErrBoxHasText, mark(ErrChatHasText, err)) }
+
+// navigate opens the chat in the background unless it is already open.
+func (s *Sender) navigate(ctx context.Context, ui UI, chat *store.Chat) error {
+	title, err := ui.ChatTitle()
+	switch {
+	case err == nil && normalize(title) == normalize(chat.Name):
+		return nil // already open: the live message box is checked next
+	case err != nil && !errors.Is(err, ax.ErrNotFound): // ErrNotFound: no chat is open
+		return uiError("read the open chat's title", err)
+	}
+	// The saved draft's two reads took a while: check again just before opening.
+	if err := s.env.mayNavigate(); err != nil {
+		return err
+	}
+	phone, err := s.chats.PhoneNumber(ctx, chat.ID)
+	switch {
+	case err == nil:
+		if err := s.env.OpenLink(phone); err != nil {
+			return fmt.Errorf("open chat %q: %w", chat.Name, err)
+		}
+		return nil
+	case errors.Is(err, store.ErrNoPhone):
+		return s.openByRow(ctx, ui, chat)
+	default:
+		return fmt.Errorf("look up chat %d's phone number: %w", chat.ID, err)
+	}
+}
+
+// openByRow presses the chat's row in the chat list, opening the archived
+// chats first when it is archived and its row is not already showing.
+func (s *Sender) openByRow(ctx context.Context, ui UI, chat *store.Chat) error {
+	row, err := findRow(ui, chat.Name)
+	if err != nil {
+		return err
+	}
+	if row == "" && chat.Archived {
+		var back func()
+		row, back, err = s.openArchived(ctx, ui, chat)
+		// Back to the main chat list once the row is pressed, or straight
+		// away if it is not found.
+		defer back()
+		if err != nil {
+			return err
+		}
+	}
+	if row == "" {
+		var back func()
+		row, back, err = s.scrollToRow(ctx, ui, chat.Name)
+		// The list is scrolled back once the row is pressed, or straight
+		// away if it was not found; the press needs the row on screen.
+		defer back()
+		if err != nil {
+			return err
+		}
+	}
+	if row == "" {
+		return notVisible(chat.Name)
+	}
+	// Scrolling may have taken a while: check again just before the press.
+	if err := s.env.mayNavigate(); err != nil {
+		return err
+	}
+	if err := ui.PressChatRow(row); err != nil {
+		switch {
+		case errors.Is(err, ax.ErrNotFound):
+			return notVisible(chat.Name)
+		case errors.Is(err, ax.ErrAmbiguous):
+			return ambiguousRow(chat.Name)
+		}
+		return uiError("open the chat", err)
+	}
+	return nil
+}
+
+// openArchived opens the Archived list and waits for the chat's row in it.
+//
+// It returns the row ("" if not found) and back, which goes back to the main
+// chat list from a list this opened, and does nothing otherwise; back must be
+// called, after the row is pressed. back is skipped if the user has come to
+// WhatsApp meanwhile (the rule scrolling back follows). It is best effort: the
+// title and message box checks that follow the press cover anything it
+// changes, and a failure only leaves the Archived list showing.
+func (s *Sender) openArchived(ctx context.Context, ui UI, chat *store.Chat) (row string, back func(), err error) {
+	back = func() {}
+	if err := s.env.mayNavigate(); err != nil {
+		return "", back, err
+	}
+	if err := ui.PressArchived(); err != nil {
+		if errors.Is(err, ax.ErrNotFound) {
+			return "", back, mark(ErrCannotSend, fmt.Errorf("chat %q is archived and WhatsApp's Archived entry is not visible; "+
+				"ask the user to open Archived or unarchive the chat, or to send it themselves", chat.Name))
+		}
+		return "", back, uiError("open the archived chats", err)
+	}
+	back = func() {
+		if s.env.mayNavigate() == nil {
+			_ = ui.PressArchivedBack()
+		}
+	}
+	row, err = s.pollRow(ctx, ui, chat.Name)
+	return row, back, err
+}
+
+// findRow returns the visible row whose name matches, "" if none does, or an
+// error if more than one does.
+func findRow(ui UI, name string) (string, error) {
+	rows, err := ui.VisibleChatRows()
+	if err != nil {
+		return "", uiError("read the chat list", err)
+	}
+	return matchRow(rows, name)
+}
+
+// matchRow returns the row whose name matches, "" if none does, or an error if
+// more than one does.
+func matchRow(rows []string, name string) (string, error) {
+	match := ""
+	for _, r := range rows {
+		if normalize(r) == normalize(name) {
+			if match != "" {
+				return "", ambiguousRow(name)
+			}
+			match = r
+		}
+	}
+	return match, nil
+}
+
+// scrollToRow looks for the chat's row below the rows on screen. WhatsApp
+// exposes only the rows on screen and offers no scroll action on the list, so
+// it asks WhatsApp to scroll the last row on screen fully into view, which
+// should move the list on by about a row, and reads the rows again. It stops when
+// the row shows, when the list stops moving (its end, or a WhatsApp that
+// ignores the request), after maxScrollSteps, or when mayNavigate refuses. It
+// never presses anything.
+//
+// It returns the row ("" if not found) and back, which scrolls the list back
+// to where it was; back must be called, after the row is pressed.
+func (s *Sender) scrollToRow(ctx context.Context, ui UI, name string) (row string, back func(), err error) {
+	back = func() {}
+	rows, err := ui.VisibleChatRows()
+	if err != nil {
+		return "", back, uiError("read the chat list", err)
+	}
+	if len(rows) == 0 {
+		return "", back, nil
+	}
+	anchor := rows[0]
+	for steps := 0; steps < maxScrollSteps; steps++ {
+		if err := s.env.mayNavigate(); err != nil {
+			// The user may be in WhatsApp: no more scrolling, back included.
+			return "", func() {}, err
+		}
+		if err := ui.ScrollRowIntoView(rows[len(rows)-1]); err != nil {
+			return "", back, uiError("scroll the chat list", err)
+		}
+		back = func() { s.scrollBack(ctx, ui, anchor, steps+1) }
+		next, err := s.waitForRows(ctx, ui, rows)
+		if err != nil {
+			return "", back, err
+		}
+		if next == nil {
+			return row, back, nil // the end of the list
+		}
+		rows = next
+		if row, err = matchRow(rows, name); err != nil {
+			return "", back, err
+		}
+		// A row found at the bottom edge may be cut off, with a row of
+		// the same name just below it: scroll once more to see past it.
+		if row != "" && row != rows[len(rows)-1] {
+			return row, back, nil
+		}
+	}
+	return row, back, nil
+}
+
+// scrollBack scrolls the chat list up until anchor, the row that was first on
+// screen before scrolling, is first on screen again, by asking WhatsApp to
+// scroll the first row on screen fully into view. It is best effort: the send
+// does not depend on it, so it stops quietly at the first failure, when the
+// list stops moving, after steps more scrolls than it took to get here, or
+// when mayNavigate refuses.
+func (s *Sender) scrollBack(ctx context.Context, ui UI, anchor string, steps int) {
+	rows, err := ui.VisibleChatRows()
+	for i := 0; i < 2*steps && err == nil && len(rows) > 0 && rows[0] != anchor; i++ {
+		if s.env.mayNavigate() != nil || ui.ScrollRowIntoView(rows[0]) != nil {
+			return
+		}
+		rows, err = s.waitForRows(ctx, ui, rows)
+	}
+}
+
+// waitForRows polls the rows on screen until they differ from before, and
+// returns them, or nil if they have not changed within the settle window.
+func (s *Sender) waitForRows(ctx context.Context, ui UI, before []string) ([]string, error) {
+	deadline := time.Now().Add(s.env.Settle)
+	for {
+		rows, err := ui.VisibleChatRows()
+		if err != nil {
+			return nil, uiError("read the chat list", err)
+		}
+		if !slices.Equal(rows, before) {
+			return rows, nil
+		}
+		if !time.Now().Before(deadline) {
+			return nil, nil
+		}
+		if err := sleep(ctx, s.env.PollEvery); err != nil {
+			return nil, err
+		}
+	}
+}
+
+// pollRow waits for the chat's row to show (the archived list renders a moment
+// after it is opened).
+func (s *Sender) pollRow(ctx context.Context, ui UI, name string) (string, error) {
+	deadline := time.Now().Add(s.env.Timeout)
+	for {
+		row, err := findRow(ui, name)
+		if err != nil || row != "" || !time.Now().Before(deadline) {
+			return row, err
+		}
+		if err := sleep(ctx, s.env.PollEvery); err != nil {
+			return "", err
+		}
+	}
+}
+
+// waitForTitle polls the open chat's title until it matches name. Reads are
+// retried only while an element is missing or being replaced mid-navigation.
+func (s *Sender) waitForTitle(ctx context.Context, ui UI, name string) error {
+	deadline := time.Now().Add(s.env.Timeout)
+	var last string
+	var lastErr error
+	for {
+		title, err := ui.ChatTitle()
+		switch {
+		case err == nil && normalize(title) == normalize(name):
+			return nil
+		case err == nil:
+			last, lastErr = title, nil
+		case errors.Is(err, ax.ErrNotFound) || errors.Is(err, ax.ErrNotRunning):
+			lastErr = err
+		default:
+			return uiError("read the open chat's title", err)
+		}
+		if !time.Now().Before(deadline) {
+			seen := fmt.Sprintf("the open chat is %q", normalize(last))
+			switch {
+			case errors.Is(lastErr, ax.ErrNotRunning):
+				// Element churn after OpenUI succeeded, not a quit app (R8).
+				seen = "WhatsApp's window changed while sending"
+			case lastErr != nil:
+				seen = fmt.Sprintf("the title could not be read (%v)", lastErr)
+			}
+			return fmt.Errorf("WhatsApp did not open chat %q within %s (%s); the message box was not touched",
+				name, s.env.Timeout, seen)
+		}
+		if err := sleep(ctx, s.env.PollEvery); err != nil {
+			return err
+		}
+	}
+}
+
+// setAndPress sets the text once, requires an exact read-back, makes the last
+// checks, records the press with beforePress, and presses the send button.
+// From the set on, any failure before the press empties the box if it holds
+// exactly text (removeOurs), so no text of this server's is left behind
+// unreported.
+func (s *Sender) setAndPress(ctx context.Context, ui UI, name, text string, beforePress func() error) error {
+	if err := ui.SetComposerValue(text); err != nil {
+		// The set may have landed anyway.
+		return s.removeOurs(ctx, ui, name, text, uiError("set the message box", err))
+	}
+	if err := s.readBack(ctx, ui, name, text); err != nil {
+		return s.removeOurs(ctx, ui, name, text, err)
+	}
+	// The last checks, just before the press.
+	if err := ctx.Err(); err != nil {
+		return s.removeOurs(ctx, ui, name, text, err)
+	}
+	if err := s.env.mayNavigate(); err != nil {
+		return s.removeOurs(ctx, ui, name, text, err)
+	}
+	if err := stillOpen(ui, name); err != nil {
+		return s.removeOurs(ctx, ui, name, text, err)
+	}
+	if box, err := ui.ComposerValue(); err != nil || box != text {
+		return s.removeOurs(ctx, ui, name, text, fmt.Errorf("the message box in chat %q changed just before sending", name))
+	}
+	if err := beforePress(); err != nil {
+		return s.removeOurs(ctx, ui, name, text, fmt.Errorf("record the send before pressing: %w", err))
+	}
+	err := ui.PressSend()
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, ax.ErrPressUncertain):
+		return mark(ErrMaybeSent, fmt.Errorf("pressing WhatsApp's send button in chat %q returned an error (%v), so the "+
+			"message may have been sent; it is never sent again", name, err))
+	case errors.Is(err, ax.ErrNotFound), errors.Is(err, ax.ErrAmbiguous):
+		return s.removeOurs(ctx, ui, name, text, mark(ErrNoSendButton, fmt.Errorf("WhatsApp's send button was not found "+
+			"as exactly one pressable button (%v), so nothing was pressed. WhatsApp may have changed; the server needs "+
+			"updating before it can send", err)))
+	}
+	return s.removeOurs(ctx, ui, name, text, uiError("press the send button", err))
+}
+
+// readBack waits for the message box to hold exactly text, then confirms the
+// chat did not change under it.
+func (s *Sender) readBack(ctx context.Context, ui UI, name, text string) error {
+	deadline := time.Now().Add(s.env.Timeout)
+	for {
+		got, err := ui.ComposerValue()
+		if err != nil {
+			return uiError("read back the message box", err)
+		}
+		if got == text {
+			// The box read is not tied to a chat: confirm the chat did not
+			// change under it.
+			return stillOpen(ui, name)
+		}
+		if !time.Now().Before(deadline) {
+			return fmt.Errorf("the message box in chat %q did not read back exactly the text to send", name)
+		}
+		if err := sleep(ctx, s.env.PollEvery); err != nil {
+			return err
+		}
+	}
+}
+
+// removeOurs undoes a set after cause stopped the send before the press: it
+// empties chat name's message box, but only while that chat is still open
+// and its box holds exactly text, and checks the box reads back empty. The
+// result wraps cause: with errRemoved when no text of this server's is left
+// in the box (emptied, or it never landed), with ErrTextLeft when it may be.
+// It runs even when ctx has ended, so a stopping server still cleans up.
+func (s *Sender) removeOurs(ctx context.Context, ui UI, name, text string, cause error) error {
+	ctx = context.WithoutCancel(ctx)
+	left := func(why string) error {
+		return mark(ErrTextLeft, fmt.Errorf("%w. The text was set in chat %q's message box and %s, so it may still be "+
+			"there: ask the user to check the chat. It is never sent again", cause, name, why))
+	}
+	if err := stillOpen(ui, name); err != nil {
+		return left("the chat could not be confirmed to remove it (" + err.Error() + ")")
+	}
+	box, err := ui.ComposerValue()
+	switch {
+	case err != nil:
+		return left("the box could not be read to remove it")
+	case box == "":
+		return mark(errRemoved, cause) // the set never landed, or the box was emptied
+	case box != text:
+		return left("the box now holds other text, which may be the user's, so it was left alone")
+	}
+	if err := ui.SetComposerValue(""); err != nil {
+		return left("emptying the box failed")
+	}
+	deadline := time.Now().Add(s.env.Timeout)
+	for {
+		got, err := ui.ComposerValue()
+		if err == nil && got == "" {
+			if stillOpen(ui, name) != nil {
+				return left("the chat changed while it was removed")
+			}
+			return mark(errRemoved, cause)
+		}
+		if !time.Now().Before(deadline) {
+			return left("the box did not read back empty after it was emptied")
+		}
+		if err := sleep(ctx, s.env.PollEvery); err != nil {
+			return left("removing it was interrupted")
+		}
+	}
+}
+
+// waitEmpty requires the message box to read empty on every poll for the
+// settle window. WhatsApp restores a chat's saved draft into the box a moment
+// after the chat opens, possibly after the title has already changed, so one
+// empty read is not proof the box will stay empty. Polling for the whole
+// window, rather than one re-read at its end, catches a restore however many
+// reads it lags by, as long as it lands within the window.
+func (s *Sender) waitEmpty(ctx context.Context, ui UI, name string) error {
+	deadline := time.Now().Add(s.env.Settle)
+	for {
+		current, err := ui.ComposerValue()
+		if err != nil {
+			return uiError("read the message box", err)
+		}
+		if current != "" {
+			return chatHasText(fmt.Errorf("the message box in chat %q has text, which may be the user's; it was left as is, "+
+				"and the message waits until the user sends or clears it", name))
+		}
+		if !time.Now().Before(deadline) {
+			return nil
+		}
+		if err := sleep(ctx, s.env.PollEvery); err != nil {
+			return err
+		}
+	}
+}
+
+// stillOpen re-reads the title just before and after the message box is
+// written, so a chat switch in between is caught rather than sent into.
+func stillOpen(ui UI, name string) error {
+	title, err := ui.ChatTitle()
+	if err != nil {
+		return uiError("re-check the open chat", err)
+	}
+	if normalize(title) != normalize(name) {
+		return fmt.Errorf("WhatsApp switched from chat %q to another chat while sending", name)
+	}
+	return nil
+}
+
+// openError explains a failure to reach WhatsApp at all.
+func openError(err error) error {
+	switch {
+	case errors.Is(err, ax.ErrNotRunning):
+		return mark(ErrUnavailable, errors.New("WhatsApp is not running; the message waits until it is"))
+	case errors.Is(err, ax.ErrNotTrusted):
+		return mark(ErrUnavailable, errors.New("this server may not use Accessibility: grant Accessibility to the app that "+
+			"runs it (System Settings > Privacy & Security > Accessibility) and restart it; the message waits until then"))
+	}
+	return fmt.Errorf("reach WhatsApp: %w", err)
+}
+
+// uiError explains a failed Accessibility call made after WhatsApp was reached.
+func uiError(what string, err error) error {
+	switch {
+	case errors.Is(err, ax.ErrNotRunning):
+		// After OpenUI succeeded this is almost always one element vanishing
+		// as WhatsApp redraws, not WhatsApp quitting, so ax's wording is not
+		// passed on.
+		return fmt.Errorf("WhatsApp's window changed while sending (could not %s)", what)
+	case errors.Is(err, ax.ErrNoWindow):
+		return mark(ErrUnavailable, fmt.Errorf("WhatsApp's window closed while sending (could not %s)", what))
+	case errors.Is(err, ax.ErrNotTrusted):
+		return openError(err)
+	case errors.Is(err, ax.ErrNotFound):
+		return fmt.Errorf("could not %s: an element WhatsApp normally shows is missing (%v)", what, err)
+	}
+	return fmt.Errorf("could not %s: %w", what, err)
+}
+
+func notVisible(name string) error {
+	return mark(ErrCannotSend, fmt.Errorf("chat %q is not visible in WhatsApp's chat list, even after scrolling it; "+
+		"ask the user to open or pin it, or to send it themselves", name))
+}
+
+func ambiguousRow(name string) error {
+	return mark(ErrCannotSend, fmt.Errorf("more than one visible chat in WhatsApp's list is named %q; refusing rather than guessing. "+
+		"Ask the user to send it themselves", name))
+}
+
+// Direction marks WhatsApp puts in some labels.
+const (
+	leftToRightMark = rune(0x200E)
+	rightToLeftMark = rune(0x200F)
+)
+
+// normalize strips the left-to-right and right-to-left marks WhatsApp puts in
+// some labels, then surrounding spaces. Everything else must match exactly.
+func normalize(s string) string {
+	s = strings.NewReplacer(string(leftToRightMark), "", string(rightToLeftMark), "").Replace(s)
+	return strings.TrimSpace(s)
+}
+
+// sleep waits d or until ctx ends.
+func sleep(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}

@@ -48,6 +48,9 @@ const ident = `[A-Za-z_][A-Za-z0-9_]*`
 // (wa_press_send), the scroll only
 // on a chat row (wa_scroll_row), and the only value set is the message box's
 // (wa_set_value). The real source must have exactly these call sites.
+// pressSendFn is the C function that presses the send button.
+const pressSendFn = "wa_press_send"
+
 var restrictedCalls = []struct {
 	fn    string
 	call  *regexp.Regexp // one call, capturing the constant argument
@@ -55,7 +58,7 @@ var restrictedCalls = []struct {
 }{
 	{"AXUIElementPerformAction", performCall, map[string]map[string]int{
 		"kAXPressAction": {"wa_press_row": 1, "wa_press_archived": 1, "wa_press_archived_back": 1,
-			"wa_press_send": 1},
+			pressSendFn: 1},
 		"WA_SCROLL_TO_VISIBLE_ACTION": {"wa_scroll_row": 1},
 	}},
 	{"AXUIElementSetAttributeValue", setCall, map[string]map[string]int{
@@ -71,7 +74,7 @@ var goBindings = map[string]string{
 	"wa_press_row":           "PressChatRow",
 	"wa_press_archived":      "PressArchived",
 	"wa_press_archived_back": "PressArchivedBack",
-	"wa_press_send":          "PressSend",
+	pressSendFn:              "PressSend",
 	"wa_scroll_row":          opScroll,
 	"wa_set_value":           opSet,
 }
@@ -504,7 +507,7 @@ var sendButtonPins = []struct {
 	{"count_send", []string{`CFSTR("AXIdentifier")`, `CFSTR("ChatBar_SendButton")`}, []*regexp.Regexp{
 		regexp.MustCompile(`CFEqual\(id, CFSTR\("ChatBar_SendButton"\)\)`),
 	}},
-	{"wa_press_send", nil, []*regexp.Regexp{
+	{pressSendFn, nil, []*regexp.Regexp{
 		regexp.MustCompile(`attr_equals\(button, kAXRoleAttribute, kAXButtonRole, &is_button\)`),
 		regexp.MustCompile(`has_press\(button, &pressable\)`),
 		regexp.MustCompile(`if \(!is_button \|\| !pressable\) \{\s*rc = WA_NOT_FOUND;\s*\} else \{\s*\*pressed = 1;\s*` +
@@ -928,7 +931,7 @@ func TestNoForbiddenAPIs(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, strings.Contains(string(c), scrollDefinition), "pkg/draft/ax/ax_darwin.c does not define %s", scrollDefinition)
 	// Positive controls on the walk: these files must be among those scanned.
-	for _, want := range []string{"main.go", "pkg/draft/draft.go", "pkg/draft/ax/ax.go", "pkg/draft/ax/ax_darwin.c"} {
+	for _, want := range []string{"main.go", "pkg/draft/send.go", "pkg/draft/ax/ax.go", "pkg/draft/ax/ax_darwin.c"} {
 		require.Contains(t, files, filepath.FromSlash(want), "walk missed %s", want)
 	}
 	var axNames []string

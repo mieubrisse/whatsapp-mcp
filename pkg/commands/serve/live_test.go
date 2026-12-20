@@ -11,7 +11,7 @@ import (
 )
 
 // TestLiveListChats starts the built binary against the real WhatsApp container and lists three
-// chats. Read-only: it never calls draft_message. Run with WAMCP_LIVE=1 WAMCP_BIN=<binary>.
+// chats. Read-only: it never calls send_message. Run with WAMCP_LIVE=1 WAMCP_BIN=<binary>.
 func TestLiveListChats(t *testing.T) {
 	if os.Getenv("WAMCP_LIVE") != "1" {
 		t.Skip("set WAMCP_LIVE=1 and WAMCP_BIN to run against the real WhatsApp data")

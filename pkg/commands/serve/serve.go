@@ -69,15 +69,15 @@ func Execute(c *cli.Context) error {
 		return err
 	}
 	defer func() { _ = tr.Close() }()
-	env := draftEnv(c.String("state-dir"))
-	drafter := draft.New(st, env)
-	q, err := draft.OpenQueue(c.String("state-dir"), &env, func() (*draft.Drafter, error) { return drafter, nil })
+	env := sendEnv(c.String("state-dir"))
+	sender := draft.New(st, env)
+	q, err := draft.OpenQueue(c.String("state-dir"), &env, func() (*draft.Sender, error) { return sender, nil })
 	if err != nil {
 		return err
 	}
 	defer func() { _ = q.Close() }()
 	defer startQueue(ctx, q)()
-	s := &Server{Store: st, Voice: tr, Drafts: q}
+	s := &Server{Store: st, Voice: tr, Outbox: q}
 	return Run(ctx, s, &mcp.StdioTransport{})
 }
 
@@ -118,16 +118,16 @@ func executeHTTP(ctx context.Context, c *cli.Context) error {
 	defer func() { _ = tr.Close() }()
 
 	s := &Server{Voice: tr}
-	env := draftEnv(state)
+	env := sendEnv(state)
 	lazy := newLazyStore(c.String("container-dir"), s, env)
 	defer lazy.Close()
-	q, err := draft.OpenQueue(state, &env, lazy.Drafter)
+	q, err := draft.OpenQueue(state, &env, lazy.Sender)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = q.Close() }()
 	defer startQueue(ctx, q)()
-	s.Drafts = q
+	s.Outbox = q
 	if every := c.Duration("backup-every"); every > 0 {
 		go backupLoop(ctx, every, &backupcmd.Config{
 			ContainerDir:      c.String("container-dir"),
@@ -152,8 +152,8 @@ func newTranscriber(state string) (*transcribe.Transcriber, error) {
 	return tr, nil
 }
 
-// queueStopWait bounds how long serve waits, once stopping, for the draft queue's worker to finish
-// what it is doing. Drafting stops at its next check of ctx, which is well within this.
+// queueStopWait bounds how long serve waits, once stopping, for the send queue's worker to finish
+// what it is doing. Sending stops at its next check of ctx, which is well within this.
 const queueStopWait = 10 * time.Second
 
 // startQueue runs q's worker until ctx ends or serve returns, and returns the function that stops it
@@ -170,12 +170,12 @@ func startQueue(ctx context.Context, q *draft.Queue) func() {
 		select {
 		case <-done:
 		case <-time.After(queueStopWait):
-			zap.L().Warn("draft queue worker did not stop in time")
+			zap.L().Warn("send queue worker did not stop in time")
 		}
 	}
 }
 
-func draftEnv(state string) draft.Env {
+func sendEnv(state string) draft.Env {
 	env := draft.DefaultEnv()
 	env.LockPath = filepath.Join(state, "draft.lock")
 	return env
@@ -191,7 +191,7 @@ func init() {
 		Before: common.Before,
 		Flags: append(common.Flags(),
 			&cli.StringFlag{Name: "container-dir", Usage: "WhatsApp's group container directory", Value: store.DefaultContainerDir()},
-			&cli.StringFlag{Name: "state-dir", Usage: "where transcripts, models, the draft queue and the draft lock live",
+			&cli.StringFlag{Name: "state-dir", Usage: "where transcripts, models, the send queue and its locks live",
 				Value: transcribe.DefaultConfig().StateDir},
 			&cli.StringFlag{Name: "http", Usage: "serve over streamable HTTP on this loopback host:port (for example " +
 				DefaultHTTPAddr + ") instead of stdio; every request must carry the bearer token"},

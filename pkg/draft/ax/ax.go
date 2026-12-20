@@ -380,7 +380,7 @@ func (a *App) PressSend() error {
 	}
 	defer C.wa_release(w)
 	var pressed C.int
-	err = toError(C.wa_press_send(w, &pressed)) //nolint:gocritic // cgo pointer-check false positive
+	err = toError(C.wa_press_send(w, &pressed))
 	switch {
 	case err == nil:
 		return nil

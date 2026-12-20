@@ -139,7 +139,7 @@ func newHTTPServer(t *testing.T) string {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = st.Close() })
 	ts := httptest.NewUnstartedServer(nil)
-	ts.Config.Handler = Handler(context.Background(), &Server{Store: st, Drafts: &fakeDrafts{}},
+	ts.Config.Handler = Handler(context.Background(), &Server{Store: st, Outbox: &fakeOutbox{}},
 		&Access{Token: testToken}, allowedHosts(ts.Listener.Addr()))
 	ts.Start()
 	t.Cleanup(ts.Close)
@@ -284,7 +284,7 @@ func TestServeHTTPStopsCleanly(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- ServeHTTP(ctx, &Server{Store: st, Drafts: &fakeDrafts{}}, ln, nil, &Access{Token: testToken})
+		done <- ServeHTTP(ctx, &Server{Store: st, Outbox: &fakeOutbox{}}, ln, nil, &Access{Token: testToken})
 	}()
 	cs := connectHTTP(t, "http://"+ln.Addr().String()+"/mcp")
 	_, err = cs.ListTools(context.Background(), nil)

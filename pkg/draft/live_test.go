@@ -4,6 +4,7 @@ package draft
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"strconv"
 	"testing"
@@ -16,11 +17,10 @@ import (
 	"github.com/swade1987/whatsapp-mcp/pkg/store"
 )
 
-const liveText = "whatsapp-mcp live test"
-
-// liveChat names the one chat a live test may draft into, press or navigate to: a chat you own
-// and agree to use for tests (your own "message yourself" chat is a good choice). Both the ID and
-// the exact name must be given, and the test refuses unless the chat with that ID has that name.
+// liveChat names the one chat a live test may send to, press or navigate to: a chat you own and
+// agree to use for tests (your own "message yourself" chat is the right choice, since this test
+// really sends). Both the ID and the exact name must be given, and the test refuses unless the
+// chat with that ID has that name.
 func liveChat(t *testing.T) (id int64, name string) {
 	t.Helper()
 	id, err := strconv.ParseInt(os.Getenv("WAMCP_LIVE_CHAT_ID"), 10, 64)
@@ -31,12 +31,14 @@ func liveChat(t *testing.T) (id int64, name string) {
 	return id, name
 }
 
-// TestLiveDraftOwnChat drafts into the live-test chat through the real app, then clears the box.
-// It skips rather than risk interrupting you or touching your text: if WhatsApp is (or may be)
-// frontmost, has no window, or the chat has a saved draft or text in its open message box.
-func TestLiveDraftOwnChat(t *testing.T) {
-	if os.Getenv("WAMCP_LIVE") != "1" {
-		t.Skip("set WAMCP_LIVE=1 to draft into the live-test chat in the running WhatsApp app")
+// TestLiveSendOwnChat sends one message to the live-test chat through the real app and confirms
+// it in WhatsApp's database. It is the probe for the send button (ChatBar_SendButton): it shows
+// whether setting the box makes the button appear, and whether pressing it sends exactly the
+// text set. It skips rather than risk interrupting you or touching your text: if WhatsApp is (or
+// may be) frontmost, has no window, or the chat has a saved draft or text in its open box.
+func TestLiveSendOwnChat(t *testing.T) {
+	if os.Getenv("WAMCP_LIVE") != "1" || os.Getenv("WAMCP_LIVE_SEND") != "1" {
+		t.Skip("set WAMCP_LIVE=1 and WAMCP_LIVE_SEND=1 to send a real message to the live-test chat")
 	}
 	liveChatID, liveChatName := liveChat(t)
 	ctx := context.Background()
@@ -61,47 +63,37 @@ func TestLiveDraftOwnChat(t *testing.T) {
 	if !app.HasWindow() {
 		t.Skip("WhatsApp has no window; the link would bring it forward")
 	}
-	if title, err := app.ChatTitle(); err == nil && normalize(title) == liveChatName {
-		v, err := app.ComposerValue()
-		require.NoError(t, err)
-		if v != "" {
-			t.Skipf("chat %d's message box has text; not touching it", liveChatID)
-		}
-	}
 
-	// Clear the draft afterwards, but only while the live-test chat is open and its box
-	// holds exactly the test text, so nothing else can be erased.
-	t.Cleanup(func() {
-		title, err := app.ChatTitle()
-		if err != nil || normalize(title) != liveChatName {
-			t.Errorf("not clearing: the open chat is %q (err=%v); check chat %d by hand", title, err, liveChatID)
-			return
-		}
-		v, err := app.ComposerValue()
-		if err != nil || v != liveText {
-			t.Logf("not clearing: the box holds %q (err=%v)", v, err)
-			return
-		}
-		require.NoError(t, app.SetComposerValue(""))
-		v, err = app.ComposerValue()
-		assert.NoError(t, err)
-		assert.Empty(t, v, "the box was not cleared")
-	})
-
+	text := fmt.Sprintf("whatsapp-mcp live send test %s", time.Now().Format(time.RFC3339))
+	baseline, err := s.LatestMessageID(ctx, liveChatID)
+	require.NoError(t, err)
 	env := DefaultEnv()
-	// Stricter than production: refuse outright if WhatsApp comes to the front.
-	env.IdleThreshold = 24 * time.Hour
-	// A fresh Env counts WhatsApp as in front now, and opens no other chat
-	// until saveSettle has passed.
+	// A fresh Env counts WhatsApp as in front now, and sends nothing until
+	// saveSettle has passed.
 	time.Sleep(env.SaveSettle)
 	start := time.Now()
-	out, err := New(s, env).Draft(ctx, liveChatID, liveText)
+	recorded := false
+	err = New(s, env).Send(ctx, liveChatID, text, func() error { recorded = true; return nil })
 	elapsed := time.Since(start)
 	after := ax.FrontmostBundleID()
-	t.Logf("frontmost before=%q after=%q; Draft took %v", front, after, elapsed)
-
+	t.Logf("frontmost before=%q after=%q; Send took %v", front, after, elapsed)
 	require.NoError(t, err)
-	assert.True(t, out.Verified)
-	assert.Equal(t, liveChatID, out.ChatID)
-	assert.Equal(t, front, after, "drafting changed the frontmost app")
+	assert.True(t, recorded)
+	assert.Equal(t, front, after, "sending changed the frontmost app")
+
+	deadline := time.Now().Add(confirmTimeout)
+	for {
+		sent, err := s.OutgoingTexts(ctx, liveChatID, baseline)
+		require.NoError(t, err)
+		if len(sent) > 0 {
+			require.Len(t, sent, 1, "exactly one message went out")
+			assert.True(t, sameText(sent[0], text), "sent %q, want %q", sent[0], text)
+			break
+		}
+		require.True(t, time.Now().Before(deadline), "no message appeared within %s: check the chat by hand", confirmTimeout)
+		time.Sleep(time.Second)
+	}
+	box, err := app.ComposerValue()
+	require.NoError(t, err)
+	assert.Empty(t, box, "the box is empty after sending")
 }

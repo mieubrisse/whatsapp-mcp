@@ -2,33 +2,42 @@ package draft
 
 import "errors"
 
-// Classes of refusal. Draft's errors keep their wording; errors.Is says which
-// class one belongs to, so the queue can tell a draft that must wait from one
-// that cannot be placed at all.
+// Classes of refusal. Send's errors keep their wording; errors.Is says which
+// class one belongs to, so the queue can tell a message that must wait from
+// one that cannot be sent at all, and one that may have been sent from one
+// that certainly was not.
 var (
-	// ErrInUse: WhatsApp is (or may be) the frontmost app and the Mac was
-	// used within the idle threshold, so the user may be using it.
-	ErrInUse = errors.New("the user may be using WhatsApp")
-	// ErrBoxHasText: the chat's message box, its saved draft, or the box of
-	// the chat open in WhatsApp holds text, which may be the user's or an
-	// earlier draft.
+	// ErrInUse: WhatsApp is, may be, or was within saveSettle the frontmost
+	// app, so nothing is opened or sent. Every queued message waits.
+	ErrInUse = errors.New("WhatsApp is, or just was, in the foreground")
+	// ErrBoxHasText: a message box or saved draft holds text, which may be
+	// the user's. Alone, it is text in another chat's box, and every queued
+	// message waits; with ErrChatHasText, it is the target chat's own.
 	ErrBoxHasText = errors.New("a message box holds text")
-	// ErrBusy: another draft held the lock for too long.
-	ErrBusy = errors.New("another draft is in progress")
+	// ErrChatHasText: the text is in the target chat's own message box or
+	// saved draft. Only that chat's messages wait; later messages to other
+	// chats may go ahead.
+	ErrChatHasText = errors.New("the chat's own message box holds text")
+	// ErrBusy: another send held the lock for too long.
+	ErrBusy = errors.New("another send is in progress")
 	// ErrUnavailable: WhatsApp is not running, has no window, is not showing
 	// its chat list, or this process may not use Accessibility.
 	ErrUnavailable = errors.New("WhatsApp cannot be reached")
-	// ErrUnverified: the message box was set (or may have been) but the
-	// draft did not verify. The text may be in a message box, so the draft
-	// must never be placed again.
-	ErrUnverified = errors.New("the draft was set but did not verify")
-	// ErrNotOurs: replacing a placed draft, the message box (or the chat's
-	// saved draft) no longer holds exactly the text this server placed, so
-	// it is left alone.
-	ErrNotOurs = errors.New("the message box no longer holds this server's draft")
-	// ErrCannotPlace: the draft cannot be placed in this chat however long it
+	// ErrCannotSend: the message cannot be sent to this chat however long it
 	// waits (no such chat, a name that cannot identify it, no row to press).
-	ErrCannotPlace = errors.New("the draft cannot be placed in this chat")
+	ErrCannotSend = errors.New("the message cannot be sent to this chat")
+	// ErrNoSendButton: WhatsApp's send button was not found as exactly one
+	// pressable button, so nothing was pressed. Waiting does not fix it.
+	ErrNoSendButton = errors.New("WhatsApp's send button was not found")
+	// ErrMaybeSent: the send button's press ran and returned an error, so the
+	// message may have been sent. It must never be sent again.
+	ErrMaybeSent = errors.New("the message may have been sent")
+	// ErrTextLeft: the text was set in a message box, a later check stopped
+	// the send, and the text could not be removed. It may still be there.
+	ErrTextLeft = errors.New("the text may still be in a message box")
+	// errRemoved: the text was set, a later check stopped the send, and the
+	// box was emptied again (or the text never landed). Nothing is left.
+	errRemoved = errors.New("the text was removed from the message box")
 )
 
 // classified is an error that also belongs to a class, without changing its

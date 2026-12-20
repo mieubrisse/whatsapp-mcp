@@ -1,0 +1,231 @@
+package draft
+
+import (
+	"context"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/swade1987/whatsapp-mcp/pkg/draft/ax"
+)
+
+// TestQueueOneSendAtATime: while a pressed message is being confirmed, nothing else is sent; the
+// next goes once it is confirmed or found unconfirmed.
+func TestQueueOneSendAtATime(t *testing.T) {
+	qh := newQueueHarness(t)
+	qh.app.onSend = nil // sent, but never shows up in WhatsApp's database
+	first := qh.submit(t, idAlice, "1")
+	second := qh.submit(t, idTeam, "2")
+	qh.tick()
+	qh.clock.advance(confirmTimeout / 2)
+	qh.tick()
+	assert.Equal(t, StateSending, qh.status(t, first.ID).State)
+	assert.Equal(t, StateQueued, qh.status(t, second.ID).State)
+	assert.Equal(t, 1, qh.presses())
+
+	qh.clock.advance(confirmTimeout / 2)
+	qh.tick()
+	assert.Equal(t, StateUnconfirmed, qh.status(t, first.ID).State)
+	assert.Equal(t, StateSending, qh.status(t, second.ID).State, "the next goes in the same pass")
+	assert.Equal(t, 2, qh.presses(), "the unconfirmed one is never pressed again")
+}
+
+func TestQueueKeepsAGapBetweenSends(t *testing.T) {
+	qh := newQueueHarness(t)
+	first := qh.submit(t, idAlice, "1")
+	second := qh.submit(t, idTeam, "2")
+	qh.tick()
+	qh.clock.advance(time.Second)
+	qh.tick()
+	assert.Equal(t, StateSent, qh.status(t, first.ID).State)
+	got := qh.status(t, second.ID)
+	assert.Equal(t, StateQueued, got.State)
+	assert.Contains(t, got.Reason, "at least 5s apart")
+	qh.clock.advance(minSendGap - time.Second)
+	qh.tick()
+	assert.Equal(t, StateSending, qh.status(t, second.ID).State)
+}
+
+// TestQueueHourlyCapMakesMessagesWait: over the cap, messages wait rather than being refused,
+// and go once the oldest press leaves the hour.
+func TestQueueHourlyCapMakesMessagesWait(t *testing.T) {
+	qh := newQueueHarness(t)
+	start := qh.clock.t
+	for i := range maxSendsPerHour {
+		at := start.Add(-sendWindow + time.Duration(i+1)*time.Minute)
+		qh.exec(t, `INSERT INTO messages (chat_id, chat_name, text, state, queued_at, pressed_at, resolved_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?)`, idTeam, nameTeam, fmt.Sprint(i), StateSent, millis(at), millis(at), millis(at))
+	}
+	st := qh.submit(t, idAlice, "over the cap")
+	qh.tick()
+	got := qh.status(t, st.ID)
+	assert.Equal(t, StateQueued, got.State)
+	assert.Contains(t, got.Reason, "30 messages were sent in the last hour")
+	assert.Zero(t, qh.presses())
+
+	qh.clock.advance(time.Minute)
+	qh.tick()
+	assert.Equal(t, StateSending, qh.status(t, st.ID).State)
+}
+
+// TestQueueFailsAMessageLeftMidSend: a server that stopped between marking a message sending and
+// recording the press may have left its text in a box; it is failed, never tried again.
+func TestQueueFailsAMessageLeftMidSend(t *testing.T) {
+	qh := newQueueHarness(t)
+	st := qh.submit(t, idAlice, "hi")
+	qh.exec(t, `UPDATE messages SET state = ?, reason = ? WHERE id = ?`, StateSending, reasonSending, st.ID)
+	qh.reopen(t)
+	qh.tick()
+	got := qh.status(t, st.ID)
+	assert.Equal(t, StateFailed, got.State)
+	assert.Contains(t, got.Reason, "check the chat")
+	assert.False(t, qh.app.called(opSet), "never tried again")
+}
+
+// TestQueueNeverPressesARecordedMessageAgain: a message whose press was recorded is only ever
+// confirmed after a restart, never sent again, however it ends.
+func TestQueueNeverPressesARecordedMessageAgain(t *testing.T) {
+	qh := newQueueHarness(t)
+	st := qh.submit(t, idAlice, "hi")
+	qh.exec(t, `UPDATE messages SET state = ?, pressed_at = ? WHERE id = ?`, StateSending, millis(qh.clock.t), st.ID)
+	qh.reopen(t)
+	qh.tick()
+	assert.Equal(t, StateSending, qh.status(t, st.ID).State)
+	qh.clock.advance(confirmTimeout)
+	qh.tick()
+	assert.Equal(t, StateUnconfirmed, qh.status(t, st.ID).State)
+	assert.Zero(t, qh.presses())
+	assert.False(t, qh.app.called(opSet))
+}
+
+func TestQueueUncertainPressIsConfirmedNotRetried(t *testing.T) {
+	for _, shows := range []bool{true, false} {
+		qh := newQueueHarness(t)
+		qh.app.errs[opSend] = fmt.Errorf("%w: %w", ax.ErrPressUncertain, ax.AXError(-25200))
+		qh.app.sendIgnored = !shows
+		st := qh.submit(t, idAlice, "hi")
+		qh.tick()
+		got := qh.status(t, st.ID)
+		assert.Equal(t, StateSending, got.State)
+		assert.Contains(t, got.Reason, "may have been sent")
+		qh.clock.advance(confirmTimeout)
+		qh.tick()
+		want := StateUnconfirmed
+		if shows {
+			want = StateSent
+		}
+		assert.Equal(t, want, qh.status(t, st.ID).State)
+		assert.Equal(t, 1, qh.presses())
+	}
+}
+
+func TestQueueNoSendButtonFailsAndSendsNothing(t *testing.T) {
+	qh := newQueueHarness(t)
+	qh.app.errs[opSend] = fmt.Errorf("%w: send button", ax.ErrNotFound)
+	st := qh.submit(t, idAlice, "hi")
+	qh.tick()
+	got := qh.status(t, st.ID)
+	assert.Equal(t, StateFailed, got.State)
+	assert.Contains(t, got.Reason, "send button was not found")
+	assert.Empty(t, qh.app.composers[nameAlice], "our text was taken back out")
+	qh.next()
+	assert.Equal(t, 1, qh.presses(), "never tried again")
+}
+
+func TestQueueRecordFailurePressesNothing(t *testing.T) {
+	qh := newQueueHarness(t)
+	st := qh.submit(t, idAlice, "hi")
+	// The row vanishes before the press is recorded: the hook's update finds nothing.
+	qh.app.afterRead = func(a *fakeApp) {
+		for _, c := range a.log {
+			if c.op == opSet {
+				qh.exec(t, `UPDATE messages SET state = ? WHERE id = ?`, StateCanceled, st.ID)
+				a.afterRead = nil
+				return
+			}
+		}
+	}
+	qh.tick()
+	assert.Zero(t, qh.presses())
+	assert.Empty(t, qh.app.composers[nameAlice])
+}
+
+func TestQueueRetriesAFailureThatMayPassThenGivesUp(t *testing.T) {
+	qh := newQueueHarness(t)
+	qh.app.linkTitle["447700900001"] = nameElse // the link opens the wrong chat
+	st := qh.submit(t, idAlice, "hi")
+	qh.tick()
+	got := qh.status(t, st.ID)
+	assert.Equal(t, StateQueued, got.State)
+	assert.Contains(t, got.Reason, "try 1 of 3 failed")
+	qh.tick()
+	assert.Contains(t, qh.status(t, st.ID).Reason, "try 2 of 3 failed")
+	qh.tick()
+	got = qh.status(t, st.ID)
+	assert.Equal(t, StateFailed, got.State)
+	assert.Contains(t, got.Reason, "gave up after 3 tries")
+	assert.False(t, qh.app.called(opSet), "the box was never touched")
+}
+
+// TestQueueWaitsDoNotUseUpTries: waiting (WhatsApp in front) is not a failed try.
+func TestQueueWaitsDoNotUseUpTries(t *testing.T) {
+	qh := newQueueHarness(t)
+	qh.useWhatsApp()
+	st := qh.submit(t, idAlice, "hi")
+	for range 2 * maxSendAttempts {
+		qh.next()
+	}
+	assert.Equal(t, StateQueued, qh.status(t, st.ID).State)
+	qh.leaveAndSettle()
+	qh.tick()
+	assert.Equal(t, StateSending, qh.status(t, st.ID).State)
+}
+
+// TestQueueTextLeftFailsAtOnce: a send stopped after the set, with the text not removable, fails
+// for good with a warning, since the text may be in the box.
+func TestQueueTextLeftFailsAtOnce(t *testing.T) {
+	qh := newQueueHarness(t)
+	qh.app.setFilter = func(s string) string { return s + "!" } // never reads back exactly
+	st := qh.submit(t, idAlice, "hi")
+	qh.tick()
+	got := qh.status(t, st.ID)
+	assert.Equal(t, StateFailed, got.State)
+	assert.Contains(t, got.Reason, "ask the user to check the chat")
+	qh.next()
+	assert.Equal(t, 1, countOp(qh.app.ops(), opSet))
+}
+
+func TestQueueLeavesThePassToAnotherProcess(t *testing.T) {
+	qh := newQueueHarness(t)
+	st := qh.submit(t, idAlice, "hi")
+	unlock, err := acquire(context.Background(), qh.q.lockPath, 0, time.Millisecond, "test")
+	require.NoError(t, err)
+	qh.tick()
+	assert.Equal(t, StateQueued, qh.status(t, st.ID).State, "the tick left it to the lock's holder")
+	assert.False(t, qh.app.called("HasWindow"))
+	unlock()
+	qh.tick()
+	assert.Equal(t, StateSending, qh.status(t, st.ID).State)
+}
+
+// TestAttemptSendsTheTextCurrentWhenItStarts: the text is read after the message is marked
+// sending, so an update that landed just before is the one sent, and one just after is refused.
+func TestAttemptSendsTheTextCurrentWhenItStarts(t *testing.T) {
+	ctx := context.Background()
+	qh := newQueueHarness(t)
+	st := qh.submit(t, idAlice, "v1")
+	_, err := qh.q.Update(ctx, st.ID, "v2")
+	require.NoError(t, err)
+	var lateErr error
+	qh.app.afterRead = func(a *fakeApp) {
+		a.afterRead = nil
+		_, lateErr = qh.q.Update(ctx, st.ID, "v3")
+	}
+	qh.tick()
+	require.Error(t, lateErr)
+	assert.Contains(t, lateErr.Error(), "being sent now")
+	assert.Equal(t, []string{"v2"}, qh.sentTexts(idAlice))
+}
