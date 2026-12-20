@@ -163,7 +163,7 @@ Sending
 | State | What to do |
 |---|---|
 | `sending` | Nothing: it is being sent, or the send button was pressed and the server is looking for the message in WhatsApp's database. It ends `sent` or `unconfirmed` within about a minute. |
-| `unconfirmed` | The send button was pressed, but the message did not appear in WhatsApp's database within 60 seconds. Check the chat: it may have gone out, or its text may still be in the message box. It is never sent again. |
+| `unconfirmed` | The send button was pressed, or the text left the message box before the server pressed it (you may have sent or deleted it), but the message did not appear in WhatsApp's database within 60 seconds. Check the chat: it may have gone out, or its text may still be in the message box. It is never sent again. |
 | `sending`, reason starting `pressing WhatsApp's send button in chat "<name>" returned an error ...` | The press failed part-way, so the message may have gone. It is confirmed like any other and never pressed again. |
 | `expired` | It was not sent within 24 hours of being queued, usually because WhatsApp was in front or a box held text all that time. Queue it again if it is still wanted. |
 

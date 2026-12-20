@@ -40,6 +40,10 @@ var (
 	// errRemoved: the text was set, a later check stopped the send, and the
 	// box was emptied again (or the text never landed). Nothing is left.
 	errRemoved = errors.New("the text was removed from the message box")
+	// errLeftBox: the text read back in the box and then left it without a
+	// press by the server, so the user may have sent it. Always also
+	// ErrMaybeSent.
+	errLeftBox = errors.New("the text left the message box without a press")
 )
 
 // classified is an error that also belongs to a class, without changing its

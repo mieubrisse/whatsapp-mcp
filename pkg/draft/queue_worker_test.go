@@ -328,3 +328,78 @@ func TestUserSendingOurTextIsNeverSentAgain(t *testing.T) {
 		})
 	}
 }
+
+// frontAfterSet has WhatsApp come forward on the first frontmost check after
+// the text is set, which stops the press, and runs user there first.
+func frontAfterSet(qh *queueHarness, user func(a *fakeApp)) {
+	done := false
+	qh.env.Frontmost = func() string {
+		qh.app.mu.Lock()
+		defer qh.app.mu.Unlock()
+		if done || !slices.ContainsFunc(qh.app.log, func(c call) bool { return c.op == opSet }) {
+			return otherApp
+		}
+		done = true
+		user(qh.app)
+		return ax.BundleID
+	}
+}
+
+// setsOf counts the times text was set in a message box.
+func setsOf(a *fakeApp, text string) int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	n := 0
+	for _, c := range a.log {
+		if c.op == opSet && c.arg == text {
+			n++
+		}
+	}
+	return n
+}
+
+// TestUserDeletingOurTextIsNeverSetAgain: the user deletes the server's text
+// from the box rather than sending it. The server cannot tell that from a
+// send, so the message ends unconfirmed, and the text is never set again.
+func TestUserDeletingOurTextIsNeverSetAgain(t *testing.T) {
+	qh := newQueueHarness(t)
+	frontAfterSet(qh, func(a *fakeApp) { a.composers[a.title] = "" })
+	st := qh.submit(t, idAlice, "on my way")
+	qh.tick()
+	for range 3 {
+		qh.leaveAndSettle()
+		qh.next()
+	}
+	qh.clock.advance(confirmTimeout)
+	qh.tick()
+	assert.Equal(t, StateUnconfirmed, qh.status(t, st.ID).State)
+	assert.Empty(t, qh.sentTexts(idAlice))
+	assert.Equal(t, 1, setsOf(qh.app, "on my way"), "set once, never again")
+}
+
+// TestUserSendingJustBeforeOurClearIsNotSentAgain: a check stops the press,
+// and the user sends the text in the moment between the server's last read
+// of the box and its emptying it, so the server sees its own clear succeed.
+// The next try finds the message in the chat and does not send it again.
+func TestUserSendingJustBeforeOurClearIsNotSentAgain(t *testing.T) {
+	qh := newQueueHarness(t)
+	frontAfterSet(qh, func(a *fakeApp) {
+		a.setFilter = func(s string) string {
+			if box := a.composers[a.title]; s == "" && box != "" && a.onSend != nil {
+				a.onSend(a.title, box) // the user presses Return first
+			}
+			return s
+		}
+	})
+	st := qh.submit(t, idAlice, "on my way")
+	qh.tick()
+	for range 3 {
+		qh.leaveAndSettle()
+		qh.next()
+	}
+	got := qh.status(t, st.ID)
+	assert.Equal(t, StateSent, got.State)
+	assert.Equal(t, reasonFound, got.Reason)
+	assert.Equal(t, []string{"on my way"}, qh.sentTexts(idAlice), "sent once, by the user")
+	assert.Equal(t, 1, setsOf(qh.app, "on my way"), "set once, never again")
+}

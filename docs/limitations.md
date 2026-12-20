@@ -58,7 +58,7 @@ The server sends one message at a time, at least 5 seconds apart and at most 30 
 
 ### Whether a message went out is inferred
 
-After pressing send, the server looks for a message from you with the same text in WhatsApp's database. One not seen within 60 seconds is reported `unconfirmed`: it may or may not have gone out, and you need to check the chat. How long WhatsApp takes to write a sent message to its database, and whether it stores exactly the text that was set, have not been measured.
+After pressing send, the server looks for a message from you with the same text in WhatsApp's database. It does the same when its text leaves the box before it presses send, since you may have sent it by hand. One not seen within 60 seconds is reported `unconfirmed`: it may or may not have gone out, and you need to check the chat. How long WhatsApp takes to write a sent message to its database, and whether it stores exactly the text that was set, have not been measured.
 
 ### Messages cannot be changed once sending starts
 

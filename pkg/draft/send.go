@@ -197,8 +197,10 @@ func runCommand(name string, args ...string) ([]byte, error) {
 //
 // A nil error means the send button was pressed without error; whether the
 // message went out is confirmed afterwards from WhatsApp's database. Errors:
-//   - ErrMaybeSent: the press ran and returned an error, so the message may
-//     have been sent. It must never be sent again.
+//   - ErrMaybeSent: the press ran and returned an error, or the text read
+//     back in the box and then left it without a press (errLeftBox: the user
+//     may have sent it). Either way the message may have been sent, and it
+//     must never be sent again.
 //   - ErrTextLeft: the text was set, a later check failed, and the text could
 //     not be removed, so it may still be in a message box.
 //   - any other error: nothing was pressed, and no text this server set is
@@ -803,8 +805,8 @@ func (s *Sender) removeOurs(ctx context.Context, ui UI, name, text string, seen 
 	case err != nil:
 		return left("the box could not be read to remove it")
 	case box == "" && seen:
-		return mark(ErrMaybeSent, fmt.Errorf("%w. The text was in chat %q's message box and has gone from it without "+
-			"this server pressing send, so the user may have sent it; it is never sent again", cause, name))
+		return mark(ErrMaybeSent, mark(errLeftBox, fmt.Errorf("%w. The text was in chat %q's message box and has gone "+
+			"from it without this server pressing send, so the user may have sent it; it is never sent again", cause, name)))
 	case box == "":
 		return mark(errRemoved, cause) // the set never landed
 	case box != text:

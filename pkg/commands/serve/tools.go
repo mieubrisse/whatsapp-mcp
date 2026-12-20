@@ -93,8 +93,8 @@ func (s *Server) New() *mcp.Server {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name: "message_status",
 		Description: "What became of a message from send_message: queued (waiting its turn; reason says what it waits " +
-			"for), sending (being sent, or sent and being confirmed), sent (it appeared in the chat), unconfirmed (send " +
-			"was pressed but the message was not seen in the chat within a minute: ask the user to check the chat), " +
+			"for), sending (being sent, or sent and being confirmed), sent (it appeared in the chat), unconfirmed (it " +
+			"was sent, or may have been, but was not seen in the chat within a minute: ask the user to check the chat), " +
 			"failed (reason says why, and whether the text may be left in the chat's message box), canceled or expired " +
 			"(still queued 24 hours after it was queued). A message is never sent twice. While it is queued or sending, " +
 			"retry_after_s suggests when to check again; a long wait is normal, not a failure.",

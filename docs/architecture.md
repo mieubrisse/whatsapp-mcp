@@ -194,12 +194,12 @@ A message moves `queued` → `sending` → `sent`, `unconfirmed` or `failed`. Wh
 | `queued` | Waiting its turn. `reason` says what it waits for. `update_message` and `cancel_message` work. |
 | `sending` | An attempt is under way, or the send button was pressed and the message is being confirmed. It can no longer be changed or canceled. |
 | `sent` | A message from you with this text appeared in the chat after the press. |
-| `unconfirmed` | The send button was pressed (or may have been), but no matching message appeared within 60 seconds. It may or may not have gone out; check the chat. It is never sent again. |
+| `unconfirmed` | The send button was pressed (or may have been), or the text left the box before the press, but no matching message appeared within 60 seconds. It may or may not have gone out; check the chat. It is never sent again. |
 | `failed` | It could not be sent. `reason` says why, and whether its text may be left in the chat's message box. |
 | `canceled` | Withdrawn with `cancel_message` while queued. |
 | `expired` | Still queued 24 hours after it was queued. |
 
-Before each attempt, the worker records the chat's highest message id (`ZWAMESSAGE.Z_PK`) as the baseline. A message is `sent` when a message you sent in that chat (`ZISFROMME`), with an id above the baseline, has the same text, ignoring surrounding white space and line-ending style. Not seen within 60 seconds (`confirmTimeout`) of the press, it is `unconfirmed`. How long WhatsApp takes to write a sent message to its database has not been measured.
+Before each attempt, the worker records the chat's highest message id (`ZWAMESSAGE.Z_PK`) as the baseline. A message is `sent` when a message you sent in that chat (`ZISFROMME`), with an id above the baseline, has the same text, ignoring surrounding white space and line-ending style. Not seen within 60 seconds (`confirmTimeout`) of the press, it is `unconfirmed`. A retry also checks first for the text after the first attempt's baseline, and if it is there the message is `sent` without another try (see [docs/safety.md](safety.md#sending-at-most-once)). How long WhatsApp takes to write a sent message to its database has not been measured.
 
 Each queueing, press and outcome is logged with the message id, the chat id, the state and the durations from queueing to the press and to the outcome; never the text, the chat's name or the reason.
 

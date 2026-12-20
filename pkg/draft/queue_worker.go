@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"go.uber.org/zap"
@@ -134,7 +135,8 @@ func (q *Queue) expire(ctx context.Context) error {
 
 // confirm looks for each pressed message in WhatsApp's database: a message
 // from the user in that chat, after the baseline, with the queued text, makes
-// it sent. One not seen within confirmTimeout of the press is unconfirmed.
+// it sent. One not seen within confirmTimeout of the press (or of its text
+// leaving the box) is unconfirmed.
 // Neither is ever sent again. It reports whether any is still being confirmed.
 func (q *Queue) confirm(ctx context.Context, s *Sender) (bool, error) {
 	entries, err := q.list(ctx, `state = ?`, StateSending)
@@ -260,8 +262,9 @@ func (q *Queue) attempt(ctx context.Context, s *Sender, e *entry) error {
 	// Only a message still queued is sent. Update and Cancel change a queued
 	// message without the lock, so the text is read only once the message is
 	// marked sending, when nothing else writes it.
-	res, err := q.db.ExecContext(ctx, `UPDATE messages SET state = ?, reason = ?, baseline = ? WHERE id = ? AND state = ?`,
-		StateSending, reasonSending, baseline, e.id, StateQueued)
+	res, err := q.db.ExecContext(ctx, `UPDATE messages SET state = ?, reason = ?, baseline = ?,
+		first_baseline = CASE WHEN first_baseline < 0 THEN ? ELSE first_baseline END WHERE id = ? AND state = ?`,
+		StateSending, reasonSending, baseline, baseline, e.id, StateQueued)
 	if err != nil {
 		return fmt.Errorf("mark message %d as sending: %w", e.id, err)
 	}
@@ -272,6 +275,9 @@ func (q *Queue) attempt(ctx context.Context, s *Sender, e *entry) error {
 	if err != nil {
 		return errors.Join(err, q.requeue(context.WithoutCancel(ctx), e, "the message could not be read; it is tried again",
 			e.attempts))
+	}
+	if found, err := q.sentEarlier(ctx, s, cur); found || err != nil {
+		return err
 	}
 	pressed := false
 	press := PressRecord{
@@ -310,6 +316,30 @@ func (q *Queue) attempt(ctx context.Context, s *Sender, e *entry) error {
 	return sendErr
 }
 
+// sentEarlier is the backstop against sending twice across tries. A message
+// tried before may have had its text in a message box, and the user may have
+// sent it from there in a moment no check could catch (between the server's
+// last read of the box and its emptying it). So before each later try, a
+// message from the user with the text, after the baseline of the first try,
+// makes cur sent, and it is not sent again. cur must be sending.
+func (q *Queue) sentEarlier(ctx context.Context, s *Sender, cur *entry) (bool, error) {
+	if cur.firstBaseline < 0 || cur.firstBaseline == cur.baseline {
+		return false, nil // the first try, or nothing new in the chat since it
+	}
+	sent, err := s.chats.OutgoingTexts(ctx, cur.chatID, cur.firstBaseline)
+	if err != nil {
+		werr := mark(ErrBusy, fmt.Errorf("read chat %d's messages since the first try: %w", cur.chatID, err))
+		return false, errors.Join(werr, q.requeue(context.WithoutCancel(ctx), cur, "waiting to read the chat: "+err.Error(),
+			cur.attempts))
+	}
+	if !slices.ContainsFunc(sent, func(t string) bool { return sameText(t, cur.text) }) {
+		return false, nil
+	}
+	zap.L().Warn("message found in the chat before a later try", zap.Int64("message_id", cur.id),
+		zap.Int64("chat_id", cur.chatID))
+	return true, q.resolve(context.WithoutCancel(ctx), cur, StateSent, reasonFound)
+}
+
 // record stores the result of sending e. pressed is whether a press record
 // stands (Send takes it back only when nothing was pressed): while it does,
 // the message is never tried again, whatever the error.
@@ -320,11 +350,12 @@ func (q *Queue) record(ctx context.Context, e *entry, sendErr error, pressed, st
 		zap.L().Info("message send pressed", zap.Int64("message_id", e.id), zap.Int64("chat_id", e.chatID),
 			zap.Duration("queued_for", q.now().Sub(e.queuedAt)))
 		return err
-	case errors.Is(sendErr, ErrMaybeSent) && !pressed:
+	case errors.Is(sendErr, errLeftBox):
 		// The text left the box without a press of the server's: the user may
-		// have sent it. Record it as pressed now, so it is confirmed like one
-		// and never sent again.
-		_, err := q.db.ExecContext(ctx, `UPDATE messages SET reason = ?, pressed_at = ? WHERE id = ? AND pressed_at = 0`,
+		// have sent it. A press record stands, or is written now, so it is
+		// confirmed like a press and never sent again.
+		_, err := q.db.ExecContext(ctx, `UPDATE messages SET reason = ?,
+			pressed_at = CASE WHEN pressed_at = 0 THEN ? ELSE pressed_at END WHERE id = ?`,
 			sendErr.Error()+"; "+reasonChecking, millis(q.now()), e.id)
 		zap.L().Warn("message text left the box before the press", zap.Int64("message_id", e.id),
 			zap.Int64("chat_id", e.chatID))

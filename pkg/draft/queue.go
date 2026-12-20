@@ -31,8 +31,9 @@ const (
 	// StateSent: a message from the user with this text appeared in the
 	// chat after the send button was pressed.
 	StateSent State = "sent"
-	// StateUnconfirmed: the send button was pressed (or may have been), but
-	// no matching message appeared within confirmTimeout. It may or may not
+	// StateUnconfirmed: the send button was pressed (or may have been), or the
+	// text left the box without a press so the user may have sent it, but no
+	// matching message appeared within confirmTimeout. It may or may not
 	// have gone out; it is never sent again.
 	StateUnconfirmed State = "unconfirmed"
 	// StateFailed: it could not be sent, for a reason waiting cannot fix, or
@@ -97,11 +98,14 @@ const (
 	reasonSending    = "being sent now"
 	reasonConfirming = "the send button was pressed; confirming in WhatsApp's database that the message went out"
 	reasonChecking   = "checking WhatsApp's database for whether the message went out"
-	reasonCanceled   = "canceled before it was sent"
-	reasonExpired    = "not sent within 24 hours of being queued; queue it again if it is still wanted"
-	reasonStopped    = "a server stopped while sending this message, before pressing send, so its text may be in the chat's " +
+	reasonFound      = "a message from the user with this text appeared in the chat after an earlier try set it in the " +
+		"message box, so it was not sent again"
+	reasonCanceled = "canceled before it was sent"
+	reasonExpired  = "not sent within 24 hours of being queued; queue it again if it is still wanted"
+	reasonStopped  = "a server stopped while sending this message, before pressing send, so its text may be in the chat's " +
 		"message box: ask the user to check the chat. It is never sent again"
-	reasonUnconfirmed = "the send button was pressed, but no message with this text appeared in the chat within 60 seconds. " +
+	reasonUnconfirmed = "the message was sent, or may have been, but no message with this text appeared in the chat " +
+		"within 60 seconds. " +
 		"It may or may not have gone out: ask the user to check the chat. It is never sent again"
 )
 
@@ -116,6 +120,7 @@ const queueSchema = `CREATE TABLE IF NOT EXISTS messages (
 	pressed_at  INTEGER NOT NULL DEFAULT 0, -- when the send button was (about to be) pressed; 0: never
 	resolved_at INTEGER NOT NULL DEFAULT 0, -- 0: still pending
 	baseline    INTEGER NOT NULL DEFAULT 0, -- the chat's newest message ID just before the send attempt
+	first_baseline INTEGER NOT NULL DEFAULT -1, -- the same, before the first attempt; -1: none yet
 	attempts    INTEGER NOT NULL DEFAULT 0  -- failed tries that may pass
 )`
 
@@ -157,6 +162,7 @@ type entry struct {
 	queuedAt, pressedAt time.Time
 	resolvedAt          time.Time
 	baseline            int64
+	firstBaseline       int64 // baseline before the first attempt; -1: none yet
 	attempts            int
 }
 
@@ -319,7 +325,8 @@ func (q *Queue) setReason(ctx context.Context, id int64, reason string) error {
 	return err
 }
 
-const entryCols = `id, chat_id, chat_name, text, state, reason, queued_at, pressed_at, resolved_at, baseline, attempts`
+const entryCols = `id, chat_id, chat_name, text, state, reason, queued_at, pressed_at, resolved_at, baseline,
+	first_baseline, attempts`
 
 func (q *Queue) get(ctx context.Context, id int64) (*entry, error) {
 	entries, err := q.list(ctx, `id = ?`, id)
@@ -346,7 +353,7 @@ func (q *Queue) list(ctx context.Context, where string, args ...any) ([]entry, e
 			queued, pressed, resolved int64
 		)
 		if err := rows.Scan(&e.id, &e.chatID, &e.chatName, &e.text, &e.state, &e.reason,
-			&queued, &pressed, &resolved, &e.baseline, &e.attempts); err != nil {
+			&queued, &pressed, &resolved, &e.baseline, &e.firstBaseline, &e.attempts); err != nil {
 			return nil, fmt.Errorf("read the send queue: %w", err)
 		}
 		e.queuedAt, e.pressedAt, e.resolvedAt = fromMillis(queued), fromMillis(pressed), fromMillis(resolved)
