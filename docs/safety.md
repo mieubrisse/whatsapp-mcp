@@ -25,7 +25,7 @@ What it can do to WhatsApp
 whatsapp-mcp changes WhatsApp's state in exactly five ways, all in `pkg/draft`. That holds because of what the code is able to do to WhatsApp at all, not because of a check that could be skipped.
 
 1. **It sets the message box's text.** It sets the Accessibility value (`AXValue`) of the message box element (`ChatBar_ComposerTextView`): to the message's text, or, to take back text it set itself when a check fails before the press, to nothing. Setting a text field's value types nothing and presses no key.
-2. **It presses the send button.** It performs the Accessibility press action (`AXPress`) on the one element in WhatsApp's window whose identifier (`AXIdentifier`) is `ChatBar_SendButton`, and only if that element has the button role and offers `AXPress`. If no element has that identifier, or more than one does, or the one that does is not a pressable button, nothing is pressed and the message fails. There is no fallback: no Return key, no click, no other button. See [The send button](#the-send-button).
+2. **It presses the send button.** It performs the Accessibility press action (`AXPress`) on the one element in WhatsApp's window whose identifier (`AXIdentifier`) is `ChatBar_SendButton`, and only if that element has the button role and offers `AXPress`. If no element has that identifier, or more than one does, or the search of the window stops at its limit of 6,000 elements before it could tell, or the one element is not a pressable button, nothing is pressed and the message fails. There is no fallback: no Return key, no click, no other button. See [The send button](#the-send-button).
 3. **It presses a chat in the chat list.** It performs `AXPress` on the chat-list row whose name matches the chat, on the "Archived" entry to reach an archived chat, and afterwards on the Archived list's Back button to return to the main chat list. It presses a Back button only if it has the identifier `BackButton`, offers `AXPress`, and sits in a navigation bar beside a heading labelled "Archived", so no other Back button is pressed.
 4. **It scrolls the chat list.** When the chat's row is not on screen, it performs the Accessibility scroll-into-view action (`AXScrollToVisible`) on the last chat-list row on screen, which asks WhatsApp to show that row in full, then reads the rows again. It repeats this until the chat's row shows or the list stops moving, at most 1,500 times. Afterwards it scrolls the list back the same way, until the row that was first on screen before is first again. For an archived chat it scrolls the Archived list the same way, and scrolls it back before pressing that list's Back button. Scrolling opens nothing and presses nothing, and it stops as soon as WhatsApp is the frontmost app. *Measured* (WhatsApp 26.49, December 2026): the list moves about two rows per scroll; 1,500 scrolls reach about 3,000 rows down. **Not yet verified on real WhatsApp:** whether scrolling can raise WhatsApp's window.
 5. **It opens a one-to-one chat by link.** It runs `/usr/bin/open -g whatsapp://send?phone=<digits>`. Despite the word `send` in the link, this only opens that chat; no text is passed in the link. `-g` opens it without making WhatsApp the active app, so your keyboard input keeps going to the app you are using, although WhatsApp's window may move up in the window stacking order (see the comment in `pkg/draft/ax/front.go`).
@@ -97,19 +97,21 @@ A message that lands in the wrong chat, goes twice, overwrites something you typ
 
 1. Resolve the chat. Refuse an empty text, a status or broadcast session, an unnamed chat, or a name another chat shares.
 2. Reach WhatsApp through Accessibility. Refuse if it has no window or is not showing its chat list (locked).
-3. Refuse while WhatsApp is, or may be, the frontmost app, or was in the last 10 seconds (`mayNavigate` in `pkg/draft/foreground.go`).
+3. Refuse while WhatsApp is, or may be, the frontmost app, or was in the last 10 seconds, or the server has not watched which app is frontmost without a break for those 10 seconds (`mayNavigate` in `pkg/draft/foreground.go`; see [Watching the foreground](#watching-the-foreground)).
 4. Take the cross-process lock, and repeat checks 2 and 3 under it.
 5. Read the chat's saved draft twice, 2 seconds apart. Refuse unless both reads are empty and agree.
 6. Refuse if the message box of the chat open in WhatsApp holds text.
 7. Open the chat, unless it is already open: by link for a chat with a phone number, otherwise by pressing its row (after the Archived entry for an archived chat, and after scrolling the list if the row is not on screen). `mayNavigate` runs again before each step.
 8. Wait for WhatsApp's title for the open chat to match the chat's name. On a timeout, stop without touching the box.
 9. Require the message box to read empty on every read for 500 ms, so a saved draft WhatsApp restores a moment after the chat opens is seen rather than overwritten.
-10. Check the title and `mayNavigate` again, set the text, and require the box to read back exactly the text.
+10. Check `mayNavigate`, the title, and that the box is empty, then set the text at once, with nothing slow (no subprocess) between the last read and the set. Require the box to read back exactly the text.
 11. Check that the server is not stopping, `mayNavigate`, the title, and that the box still holds exactly the text.
 12. Record in the queue database that the press is about to happen. If that write fails, nothing is pressed.
-13. Press the send button.
+13. Make the checks of step 11 again, since the write may have taken a while, reading the box last, and press the send button straight after. If one fails, the record is taken back, since nothing was pressed. If it cannot be taken back, the message is treated as pressed and never sent again.
 
-If any check after the text is set (steps 10 to 12) fails, the server empties the box, but only while the chat is still the one open and its box holds exactly the text it set, and it checks the box then reads empty. If the box holds anything else, it is left alone, and the message fails with a warning to check the chat.
+If any check after the text is set (steps 11 to 13) fails, the server empties the box, but only while WhatsApp is not the frontmost app (you may be typing in that box), the chat is still the one open, and its box holds exactly the text it set; it then checks the box reads empty. Otherwise the box is left alone, and the message fails with a warning to check the chat.
+
+What remains is a window of a few tens of milliseconds between the last box read and the press, while the server finds the send button in WhatsApp's window. A chat switch landing exactly there would press the send button of the chat then open. Closing it would take the title, box and press in one Accessibility call, and is not done.
 
 The rule about WhatsApp being in front holds for every send, the chat already open included, however long the Mac has been idle. You may be reading a chat or watching a video in WhatsApp. A chat switched under you would send your next typing to the wrong chat, and a message sent in the chat you are reading would surprise you.
 
@@ -156,11 +158,15 @@ Order
 - The head-of-line rule: when the oldest queued message of a chat waits only because of text in that chat's own message box or saved draft, it holds up that chat alone, and the worker goes on to the oldest message of the next chat. Every other wait (WhatsApp in front, text in another chat's open box, WhatsApp out of reach, the lock, pacing) holds up the whole queue, so later messages are not sent around it.
 - `message_status` and `list_messages` give each queued message's reason, including "waiting for an earlier message to this chat to be sent".
 
+### Watching the foreground
+
+The server learns that WhatsApp was in front only when it asks macOS which app is. So, while any message is pending, a watcher in the server asks every half second (`frontWatchEvery` in `pkg/draft/foreground.go`), and nothing is opened or sent until the server has asked without a gap of over 2 seconds (`maxCheckGap`) for the last 10 seconds. A visit to WhatsApp between two checks would otherwise go unseen, and the 10 seconds would count from an earlier visit. After a gap (the Mac asleep, the server just started, nothing pending a moment ago), the watch starts again, so a message queued after a quiet spell waits at least 10 seconds.
+
 ### What the saved-draft checks cannot promise
 
 The 10-second wait after WhatsApp leaves the front and the two reads of a chat's saved draft lower the chance of erasing text you left in a chat; they do not rule it out. How long WhatsApp takes to save a chat's draft after you leave it has not been measured. Two gaps remain:
 
-- The server learns that WhatsApp was in front only when it asks macOS which app is: before each send and during its checks, every 5 seconds while messages are pending, and every 30 seconds otherwise. A visit to WhatsApp shorter than that, with nothing pending, may go unseen.
+- A visit to WhatsApp shorter than half a second, between two checks of the watcher, may go unseen.
 - If WhatsApp takes longer than both waits to save a draft, a stale saved draft can still read the same twice.
 
 So a chat you have just typed in, and left, may still have its unsaved text erased when a message to it is sent by opening the chat by link. The figures will be set from a live measurement of WhatsApp's save latency.

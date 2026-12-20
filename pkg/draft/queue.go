@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/swade1987/whatsapp-mcp/pkg/store"
@@ -172,6 +173,8 @@ type Queue struct {
 	active   activity
 	// wake starts a worker pass early, when a message is queued.
 	wake chan struct{}
+	// pending says whether any message is queued or sending, for watchFront.
+	pending atomic.Bool
 
 	sampleMu   sync.Mutex
 	lastSample time.Time

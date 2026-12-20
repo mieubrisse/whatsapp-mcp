@@ -27,12 +27,15 @@
 //  8. Wait for the title to match; on timeout, stop without touching the box.
 //  9. Refuse if the message box is not empty, or stops being empty within
 //     the settle window (a saved draft restored a moment after opening).
-//  10. Re-check the title and mayNavigate, set the text, require an exact
-//     read-back, re-check the title, mayNavigate and the box once more, record
-//     the press, and press the send button.
+//  10. Re-check mayNavigate, the title and the empty box, set the text, and
+//     require an exact read-back.
+//  11. Re-check mayNavigate, the title and the box once more, record the
+//     press, make those checks again (taking the record back if one fails),
+//     and press the send button.
 //
 // If a check fails after the text is set and before the press, the box is
-// emptied, but only while it holds exactly the text this server set.
+// emptied, but only while WhatsApp is not frontmost, the chat is still open,
+// and its box holds exactly the text this server set.
 package draft
 
 import (
@@ -189,9 +192,8 @@ func runCommand(name string, args ...string) ([]byte, error) {
 }
 
 // Send sets text in chat chatID's message box and presses WhatsApp's send
-// button, after every check in the package comment. beforePress runs once
-// every check has passed, just before the press; it must durably record that
-// the press is about to happen, and if it fails nothing is pressed.
+// button, after every check in the package comment. press records the press
+// durably before it happens (see PressRecord).
 //
 // A nil error means the send button was pressed without error; whether the
 // message went out is confirmed afterwards from WhatsApp's database. Errors:
@@ -202,7 +204,7 @@ func runCommand(name string, args ...string) ([]byte, error) {
 //   - any other error: nothing was pressed, and no text this server set is
 //     left in a box (it was never set, or it was removed: errors.Is(err,
 //     errRemoved)).
-func (s *Sender) Send(ctx context.Context, chatID int64, text string, beforePress func() error) error {
+func (s *Sender) Send(ctx context.Context, chatID int64, text string, press PressRecord) error {
 	chat, err := s.check(ctx, chatID, text)
 	if err != nil {
 		return err
@@ -215,7 +217,7 @@ func (s *Sender) Send(ctx context.Context, chatID int64, text string, beforePres
 	if err := s.guard(ui); err != nil {
 		return err
 	}
-	unlock, err := acquire(ctx, s.env.LockPath, lockWait, s.env.PollEvery, "sending")
+	unlock, err := acquire(ctx, s.env.LockPath, lockWait, s.env.PollEvery, "message send")
 	if err != nil {
 		return err
 	}
@@ -239,13 +241,17 @@ func (s *Sender) Send(ctx context.Context, chatID int64, text string, beforePres
 	if err := s.waitEmpty(ctx, ui, chat.Name); err != nil {
 		return err
 	}
-	if err := stillOpen(ui, chat.Name); err != nil {
-		return err
-	}
-	if err := s.env.mayNavigate(); err != nil {
-		return err
-	}
-	return s.setAndPress(ctx, ui, chat.Name, text, beforePress)
+	return s.setAndPress(ctx, ui, chat.Name, text, press)
+}
+
+// PressRecord is how Send has the press recorded durably. Record runs once
+// the text is set and checked; if it fails, nothing is pressed. The last
+// checks then run again, back to back with the press, since the record may
+// take a while; if one fails, Undo runs, because nothing was pressed. If Undo
+// fails, the record stands and the message must be treated as pressed.
+type PressRecord struct {
+	Record func() error
+	Undo   func() error
 }
 
 // Check refuses, without touching WhatsApp, a text or chat that can never be
@@ -657,12 +663,28 @@ func (s *Sender) waitForTitle(ctx context.Context, ui UI, name string) error {
 	}
 }
 
-// setAndPress sets the text once, requires an exact read-back, makes the last
-// checks, records the press with beforePress, and presses the send button.
-// From the set on, any failure before the press empties the box if it holds
-// exactly text (removeOurs), so no text of this server's is left behind
-// unreported.
-func (s *Sender) setAndPress(ctx context.Context, ui UI, name, text string, beforePress func() error) error {
+// setAndPress checks the chat and its empty box once more, back to back with
+// the set, sets the text once, requires an exact read-back, makes the last
+// checks, records the press, makes the last checks again, and presses the
+// send button. From the set on, any failure before the press empties the box
+// if it holds exactly text (removeOurs), so no text of this server's is left
+// behind unreported.
+func (s *Sender) setAndPress(ctx context.Context, ui UI, name, text string, press PressRecord) error {
+	// Nothing slow (no subprocess) between these reads and the set, so a chat
+	// switch has the smallest window to land in.
+	if err := s.env.mayNavigate(); err != nil {
+		return err
+	}
+	if err := stillOpen(ui, name); err != nil {
+		return err
+	}
+	switch box, err := ui.ComposerValue(); {
+	case err != nil:
+		return uiError("read the message box", err)
+	case box != "":
+		return chatHasText(fmt.Errorf("the message box in chat %q has text, which may be the user's; it was left as is, "+
+			"and the message waits until the user sends or clears it", name))
+	}
 	if err := ui.SetComposerValue(text); err != nil {
 		// The set may have landed anyway.
 		return s.removeOurs(ctx, ui, name, text, uiError("set the message box", err))
@@ -670,21 +692,16 @@ func (s *Sender) setAndPress(ctx context.Context, ui UI, name, text string, befo
 	if err := s.readBack(ctx, ui, name, text); err != nil {
 		return s.removeOurs(ctx, ui, name, text, err)
 	}
-	// The last checks, just before the press.
-	if err := ctx.Err(); err != nil {
+	if err := s.lastChecks(ctx, ui, name, text); err != nil {
 		return s.removeOurs(ctx, ui, name, text, err)
 	}
-	if err := s.env.mayNavigate(); err != nil {
-		return s.removeOurs(ctx, ui, name, text, err)
-	}
-	if err := stillOpen(ui, name); err != nil {
-		return s.removeOurs(ctx, ui, name, text, err)
-	}
-	if box, err := ui.ComposerValue(); err != nil || box != text {
-		return s.removeOurs(ctx, ui, name, text, fmt.Errorf("the message box in chat %q changed just before sending", name))
-	}
-	if err := beforePress(); err != nil {
+	if err := press.Record(); err != nil {
 		return s.removeOurs(ctx, ui, name, text, fmt.Errorf("record the send before pressing: %w", err))
+	}
+	// The record may have taken a while: the same checks again, and the press
+	// straight after them.
+	if err := s.lastChecks(ctx, ui, name, text); err != nil {
+		return s.unpress(ctx, ui, name, text, press, err)
 	}
 	err := ui.PressSend()
 	switch {
@@ -694,11 +711,42 @@ func (s *Sender) setAndPress(ctx context.Context, ui UI, name, text string, befo
 		return mark(ErrMaybeSent, fmt.Errorf("pressing WhatsApp's send button in chat %q returned an error (%v), so the "+
 			"message may have been sent; it is never sent again", name, err))
 	case errors.Is(err, ax.ErrNotFound), errors.Is(err, ax.ErrAmbiguous):
-		return s.removeOurs(ctx, ui, name, text, mark(ErrNoSendButton, fmt.Errorf("WhatsApp's send button was not found "+
-			"as exactly one pressable button (%v), so nothing was pressed. WhatsApp may have changed; the server needs "+
-			"updating before it can send", err)))
+		return s.unpress(ctx, ui, name, text, press, mark(ErrNoSendButton, fmt.Errorf("WhatsApp's send button was not "+
+			"found as exactly one pressable button (%v), so nothing was pressed. WhatsApp may have changed; the server "+
+			"needs updating before it can send", err)))
 	}
-	return s.removeOurs(ctx, ui, name, text, uiError("press the send button", err))
+	// Any other error came before the press action (ax.ErrPressUncertain
+	// marks the ones after it), so nothing was pressed.
+	return s.unpress(ctx, ui, name, text, press, uiError("press the send button", err))
+}
+
+// lastChecks are the checks made just before the press: the server is not
+// stopping, WhatsApp may be used, the chat is still open, and its box holds
+// exactly text. The box is read last, so the press follows it at once.
+func (s *Sender) lastChecks(ctx context.Context, ui UI, name, text string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := s.env.mayNavigate(); err != nil {
+		return err
+	}
+	if err := stillOpen(ui, name); err != nil {
+		return err
+	}
+	if box, err := ui.ComposerValue(); err != nil || box != text {
+		return fmt.Errorf("the message box in chat %q changed just before sending", name)
+	}
+	return nil
+}
+
+// unpress takes back a recorded press that did not happen, then removes the
+// text. If the record cannot be taken back it stands, and the message is
+// treated as pressed: never sent again.
+func (s *Sender) unpress(ctx context.Context, ui UI, name, text string, press PressRecord, cause error) error {
+	if err := press.Undo(); err != nil {
+		cause = fmt.Errorf("%w (and the recorded press could not be taken back: %v)", cause, err)
+	}
+	return s.removeOurs(ctx, ui, name, text, cause)
 }
 
 // readBack waits for the message box to hold exactly text, then confirms the
@@ -735,6 +783,10 @@ func (s *Sender) removeOurs(ctx context.Context, ui UI, name, text string, cause
 	left := func(why string) error {
 		return mark(ErrTextLeft, fmt.Errorf("%w. The text was set in chat %q's message box and %s, so it may still be "+
 			"there: ask the user to check the chat. It is never sent again", cause, name, why))
+	}
+	// The user may be typing in the box: it is theirs now, and is not written.
+	if which := s.env.inFront(); which != "" {
+		return left(which + ", so the box was left to the user")
 	}
 	if err := stillOpen(ui, name); err != nil {
 		return left("the chat could not be confirmed to remove it (" + err.Error() + ")")

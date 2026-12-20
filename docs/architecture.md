@@ -130,7 +130,7 @@ sequenceDiagram
         S->>W: Read the message box
     end
     Note over S: Wait (this chat only) if the box holds text at any read
-    Note over S: Re-read the title; mayNavigate
+    Note over S: mayNavigate; re-read the title; the box is still empty
     S->>W: Set the message box's value (once)
     loop Up to 5 seconds
         S->>W: Read the message box back
@@ -138,13 +138,14 @@ sequenceDiagram
     Note over S: Last checks: not stopping, mayNavigate, the title, the box holds exactly the text
     S->>Q: Record the press (pressed_at) in outbox.sqlite
     Note over S: If the record fails, nothing is pressed
+    Note over S: The last checks again; if one fails, take the record back
     S->>W: Press ChatBar_SendButton (AXPress)
     S->>L: Release the lock
     S-->>Q: Pressed, or why not
     Note over Q: Later passes look for the message in WhatsApp's database, after the baseline
 ```
 
-If a check fails after the text is set and before the press, the box is emptied, but only while the chat is still open and its box holds exactly the text the server set. If it holds anything else, it is left alone, and the message fails with a warning to check the chat.
+If a check fails after the text is set and before the press, the box is emptied, but only while WhatsApp is not the frontmost app, the chat is still open, and its box holds exactly the text the server set. If it holds anything else, it is left alone, and the message fails with a warning to check the chat.
 
 A few things the diagram compresses:
 

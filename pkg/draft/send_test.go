@@ -462,8 +462,10 @@ type harness struct {
 	env   *Env
 	front string
 	idle  float64
-	// recorded counts calls of the press hook; recordErr makes it fail.
+	// recorded and undone count calls of the press record's Record and Undo;
+	// recordErr makes Record fail.
 	recorded  int
+	undone    int
 	recordErr error
 }
 
@@ -542,9 +544,15 @@ func newHarness(t *testing.T) *harness {
 // press hook's calls in h.recorded, and fails the hook with h.recordErr.
 func (h *harness) send(id int64, text string) error {
 	h.d.env = *h.env
-	return h.d.Send(context.Background(), id, text, func() error {
-		h.recorded++
-		return h.recordErr
+	return h.d.Send(context.Background(), id, text, PressRecord{
+		Record: func() error {
+			h.recorded++
+			return h.recordErr
+		},
+		Undo: func() error {
+			h.undone++
+			return nil
+		},
 	})
 }
 
@@ -583,9 +591,12 @@ func TestRecordedBeforeThePress(t *testing.T) {
 	h := newHarness(t)
 	pressedAtRecord := true
 	h.d.env = *h.env
-	err := h.d.Send(context.Background(), idAlice, "x", func() error {
-		pressedAtRecord = h.app.called(opSend)
-		return nil
+	err := h.d.Send(context.Background(), idAlice, "x", PressRecord{
+		Record: func() error {
+			pressedAtRecord = h.app.called(opSend)
+			return nil
+		},
+		Undo: func() error { return nil },
 	})
 	require.NoError(t, err)
 	assert.False(t, pressedAtRecord, "recorded before the press")
@@ -649,10 +660,83 @@ func TestUserArrivingBeforeThePressStopsIt(t *testing.T) {
 	}
 	err := h.send(idAlice, "x")
 	require.ErrorIs(t, err, ErrInUse)
-	require.ErrorIs(t, err, errRemoved)
+	// The user is in WhatsApp and may be typing in the box, so it is not written: our text is
+	// left there, and the error says so.
+	require.ErrorIs(t, err, ErrTextLeft)
 	assert.False(t, h.app.called(opSend))
 	assert.Zero(t, h.recorded)
-	assert.Empty(t, h.app.composers[nameAlice])
+	assert.Equal(t, "x", h.app.composers[nameAlice])
+	assert.Equal(t, 1, countOp(h.app.ops(), opSet), "never written while WhatsApp is in front")
+}
+
+// TestChatSwitchWhileRecordingPressesNothing: the last checks run again after the press is
+// recorded, so a chat switch while the record is written stops the press, and the record is taken
+// back. Without that, the press would send whatever the newly open chat's box holds.
+func TestChatSwitchWhileRecordingPressesNothing(t *testing.T) {
+	h := newHarness(t)
+	h.app.composers[nameTeam] = usersWords
+	h.d.env = *h.env
+	err := h.d.Send(context.Background(), idAlice, "x", PressRecord{
+		Record: func() error {
+			h.app.mu.Lock()
+			h.app.title = nameTeam // the user clicks another chat
+			h.app.mu.Unlock()
+			return nil
+		},
+		Undo: func() error {
+			h.undone++
+			return nil
+		},
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "switched")
+	assert.False(t, h.app.called(opSend))
+	assert.Equal(t, 1, h.undone, "the record is taken back")
+	assert.Equal(t, usersWords, h.app.composers[nameTeam])
+	assert.Empty(t, h.sentTexts(idTeam))
+	assert.Empty(t, h.sentTexts(1000))
+}
+
+// TestFrontmostAfterRecordIsUndone: WhatsApp coming forward while the press is recorded stops the
+// press and takes the record back.
+func TestFrontmostAfterRecordIsUndone(t *testing.T) {
+	h := newHarness(t)
+	h.d.env = *h.env
+	err := h.d.Send(context.Background(), idAlice, "x", PressRecord{
+		Record: func() error { h.front = ax.BundleID; return nil },
+		Undo: func() error {
+			h.undone++
+			return errors.New("database locked")
+		},
+	})
+	require.ErrorIs(t, err, ErrInUse)
+	assert.Contains(t, err.Error(), "could not be taken back")
+	assert.False(t, h.app.called(opSend))
+	assert.Equal(t, 1, h.undone)
+}
+
+// TestChatSwitchJustBeforeSetIsCaught: the open chat and its empty box are read again with
+// nothing slow in between and the set, so a switch after the settle window is seen before the
+// set, and the other chat's box is never written.
+func TestChatSwitchJustBeforeSetIsCaught(t *testing.T) {
+	h := newHarness(t)
+	reads := 0
+	h.app.afterRead = func(a *fakeApp) {
+		if a.title == nameAlice {
+			reads++
+		}
+	}
+	h.env.Frontmost = func() string {
+		if reads > 0 && !slices.ContainsFunc(h.app.log, func(c call) bool { return c.op == opSet }) {
+			h.app.title = nameSomebody // lands while the frontmost app is asked, just before the set
+			h.app.composers[nameSomebody] = usersWords
+		}
+		return otherApp
+	}
+	err := h.send(idAlice, "x")
+	require.Error(t, err)
+	assert.False(t, h.app.called(opSet))
+	assert.Equal(t, usersWords, h.app.composers[nameSomebody])
 }
 
 // TestUserTextAfterSetIsLeftAlone: if the box holds other text after our set (the user typed),
@@ -947,7 +1031,8 @@ func TestLockSerialises(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			errs[i] = h.d.Send(context.Background(), id, fmt.Sprintf("message %d", id), func() error { return nil })
+			errs[i] = h.d.Send(context.Background(), id, fmt.Sprintf("message %d", id),
+				PressRecord{Record: func() error { return nil }, Undo: func() error { return nil }})
 		}()
 	}
 	wg.Wait()

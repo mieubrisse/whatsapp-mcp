@@ -749,9 +749,9 @@ static int count_send(AXUIElementRef el, int depth, int *visited, int *matches, 
 
 // Presses WhatsApp's send button: the one element in the window with the
 // identifier ChatBar_SendButton, which must have the button role and offer
-// AXPress. No other element is ever chosen: none found, two found, or one that
-// is not a pressable button returns WA_NOT_FOUND or WA_AMBIGUOUS, pressing
-// nothing. *pressed is set to 1 just before the press action is performed, so
+// AXPress. No other element is ever chosen: none found, two found, a walk cut
+// short by the node limit, or one that is not a pressable button returns
+// WA_NOT_FOUND or WA_AMBIGUOUS, pressing nothing. *pressed is set to 1 just before the press action is performed, so
 // the caller can tell an error that happened before it (nothing pressed) from
 // one returned by the press itself (it may have been pressed).
 int wa_press_send(AXUIElementRef window, int *pressed) {
@@ -762,7 +762,11 @@ int wa_press_send(AXUIElementRef window, int *pressed) {
 	int rc = count_send(window, 0, &visited, &matches, &button);
 	bool is_button = false;
 	bool pressable = false;
-	if (rc == WA_OK && matches == 0) {
+	// A walk cut short by the node limit cannot show the button is the only
+	// one, so it counts as ambiguous.
+	if (rc == WA_OK && visited >= kMaxNodes) {
+		rc = WA_AMBIGUOUS;
+	} else if (rc == WA_OK && matches == 0) {
 		rc = WA_NOT_FOUND;
 	} else if (rc == WA_OK && matches > 1) {
 		rc = WA_AMBIGUOUS;

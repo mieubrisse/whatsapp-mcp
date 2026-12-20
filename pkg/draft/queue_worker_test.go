@@ -3,6 +3,7 @@ package draft
 import (
 	"context"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -228,4 +229,31 @@ func TestAttemptSendsTheTextCurrentWhenItStarts(t *testing.T) {
 	require.Error(t, lateErr)
 	assert.Contains(t, lateErr.Error(), "being sent now")
 	assert.Equal(t, []string{"v2"}, qh.sentTexts(idAlice))
+}
+
+// TestQueueTakesBackARecordedPressThatDidNotHappen: when the last checks fail after the press is
+// recorded, the record is taken back, so the message is not counted as pressed.
+func TestQueueTakesBackARecordedPressThatDidNotHappen(t *testing.T) {
+	qh := newQueueHarness(t)
+	afterSet := 0
+	qh.env.Frontmost = func() string {
+		qh.app.mu.Lock()
+		set := slices.ContainsFunc(qh.app.log, func(c call) bool { return c.op == opSet })
+		qh.app.mu.Unlock()
+		if set {
+			afterSet++
+			if afterSet == 2 { // the checks repeated after the record
+				return ax.BundleID
+			}
+		}
+		return otherApp
+	}
+	st := qh.submit(t, idAlice, "hi")
+	qh.tick()
+	got := qh.status(t, st.ID)
+	assert.Zero(t, qh.presses())
+	assert.True(t, got.PressedAt.IsZero(), "the recorded press was taken back")
+	assert.Equal(t, StateQueued, got.State, "nothing was pressed and our text was removed, so it waits and is tried again")
+	assert.Equal(t, reasonInUse, got.Reason)
+	assert.Empty(t, qh.app.composers[nameAlice])
 }

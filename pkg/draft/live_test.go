@@ -69,11 +69,29 @@ func TestLiveSendOwnChat(t *testing.T) {
 	require.NoError(t, err)
 	env := DefaultEnv()
 	// A fresh Env counts WhatsApp as in front now, and sends nothing until
-	// saveSettle has passed.
-	time.Sleep(env.SaveSettle)
+	// the frontmost app has been watched without a break for saveSettle, as
+	// the queue's watcher does.
+	watchCtx, stopWatch := context.WithCancel(ctx)
+	defer stopWatch()
+	go func() {
+		tick := time.NewTicker(frontWatchEvery)
+		defer tick.Stop()
+		for {
+			select {
+			case <-watchCtx.Done():
+				return
+			case <-tick.C:
+				env.inFront()
+			}
+		}
+	}()
+	time.Sleep(env.SaveSettle + time.Second)
 	start := time.Now()
 	recorded := false
-	err = New(s, env).Send(ctx, liveChatID, text, func() error { recorded = true; return nil })
+	err = New(s, env).Send(ctx, liveChatID, text, PressRecord{
+		Record: func() error { recorded = true; return nil },
+		Undo:   func() error { return nil },
+	})
 	elapsed := time.Since(start)
 	after := ax.FrontmostBundleID()
 	t.Logf("frontmost before=%q after=%q; Send took %v", front, after, elapsed)

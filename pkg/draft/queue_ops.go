@@ -22,6 +22,7 @@ func (q *Queue) Submit(ctx context.Context, chatID int64, text string) (Status, 
 	if err != nil {
 		return Status{}, err
 	}
+	q.pending.Store(true)
 	q.sample()
 	id, err := q.insert(ctx, &chat, text)
 	if err != nil {

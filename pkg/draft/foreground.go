@@ -30,12 +30,51 @@ type foreground struct {
 	mu   sync.Mutex
 	now  func() time.Time
 	last time.Time // zero: never seen in front
+	// requireWatch makes mayNavigate refuse until the frontmost app has been
+	// asked at least every maxCheckGap for the last saveSettle: a visit to
+	// WhatsApp between two checks would otherwise go unseen. Tests that do not
+	// model the watcher leave it off.
+	requireWatch bool
+	checked      time.Time // when the frontmost app was last asked
+	watchedSince time.Time // start of the current run of checks no more than maxCheckGap apart
 }
 
+// frontWatchEvery is how often the queue's watcher asks which app is
+// frontmost while messages are pending, and maxCheckGap the longest gap
+// between two checks that still counts as watching without a break.
+const (
+	frontWatchEvery = 500 * time.Millisecond
+	maxCheckGap     = 2 * time.Second
+)
+
 // newForeground returns a record that counts WhatsApp as seen in front now:
-// a process that has just started does not know where the user was.
+// a process that has just started does not know where the user was. It
+// requires an unbroken watch before anything is opened or sent.
 func newForeground(now func() time.Time) *foreground {
-	return &foreground{now: now, last: now()}
+	return &foreground{now: now, last: now(), requireWatch: true}
+}
+
+// checkedNow records that the frontmost app was asked now, extending the
+// current watch or, after a gap, starting a new one.
+func (f *foreground) checkedNow() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	now := f.now()
+	if f.checked.IsZero() || now.Sub(f.checked) > maxCheckGap {
+		f.watchedSince = now
+	}
+	f.checked = now
+}
+
+// watchedFor is how long the frontmost app has been asked without a break,
+// as of the last check; zero if it is not being watched.
+func (f *foreground) watchedFor() time.Duration {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.checked.IsZero() || f.now().Sub(f.checked) > maxCheckGap {
+		return 0
+	}
+	return f.checked.Sub(f.watchedSince)
 }
 
 // seen records WhatsApp in front now.
@@ -61,6 +100,9 @@ func (f *foreground) awayFor() (time.Duration, bool) {
 // and returns the wording that says so; otherwise it returns "".
 func (e *Env) inFront() string {
 	front := e.Frontmost()
+	if e.front != nil {
+		e.front.checkedNow()
+	}
 	if front != ax.BundleID && front != "" {
 		return ""
 	}
@@ -105,6 +147,11 @@ func (e *Env) mayNavigate() error {
 	}
 	if e.front == nil {
 		return mark(ErrInUse, errors.New("when WhatsApp was last the frontmost app is not known, so nothing is sent"))
+	}
+	if watched := e.front.watchedFor(); e.front.requireWatch && watched < e.saveSettle() {
+		return mark(ErrInUse, fmt.Errorf("which app is frontmost has been watched for only %.0f s, and nothing is sent "+
+			"until it has been watched without a break for %s, so a visit to WhatsApp is not missed",
+			watched.Seconds(), e.saveSettle()))
 	}
 	if away, ok := e.front.awayFor(); ok && away < e.saveSettle() {
 		return mark(ErrInUse, fmt.Errorf("WhatsApp was the frontmost app %.0f s ago, and nothing is sent until it has been "+

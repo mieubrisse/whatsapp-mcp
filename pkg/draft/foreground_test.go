@@ -1,6 +1,7 @@
 package draft
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -41,6 +42,53 @@ func TestNothingIsSentSoonAfterWhatsAppWasInFront(t *testing.T) {
 	h.app.title = nameAlice
 	require.ErrorIs(t, h.send(idAlice, "x"), ErrInUse, "the open chat waits too")
 	assert.False(t, h.app.called(opSet))
+}
+
+// TestNothingIsSentWithoutAnUnbrokenWatch: with the watch required, nothing is sent until the
+// frontmost app has been asked without a break of over maxCheckGap for saveSettle, so a visit to
+// WhatsApp between two checks cannot go unseen.
+func TestNothingIsSentWithoutAnUnbrokenWatch(t *testing.T) {
+	c := newClock()
+	h := newHarness(t)
+	h.env.front = &foreground{now: c.now, requireWatch: true}
+	err := h.send(idAlice, "x")
+	require.ErrorIs(t, err, ErrInUse)
+	assert.Contains(t, err.Error(), "watched")
+	assert.False(t, h.navigated())
+
+	// Watched every frontWatchEvery for saveSettle: sent.
+	for elapsed := time.Duration(0); elapsed <= saveSettle; elapsed += frontWatchEvery {
+		c.advance(frontWatchEvery)
+		h.env.inFront()
+	}
+	require.NoError(t, h.send(idAlice, "x"))
+
+	// A gap longer than maxCheckGap breaks the watch.
+	h = newHarness(t)
+	h.env.front = &foreground{now: c.now, requireWatch: true}
+	for elapsed := time.Duration(0); elapsed <= saveSettle; elapsed += frontWatchEvery {
+		c.advance(frontWatchEvery)
+		h.env.inFront()
+	}
+	c.advance(maxCheckGap + time.Second)
+	require.ErrorIs(t, h.send(idAlice, "x"), ErrInUse)
+	assert.False(t, h.navigated())
+}
+
+// TestQueueWatcherKeepsWatchingWhilePending: Run's watcher asks which app is frontmost while a
+// message is pending, so the watch the send needs builds up between ticks.
+func TestQueueWatcherKeepsWatchingWhilePending(t *testing.T) {
+	h := newHarness(t)
+	h.env.front = newForeground(time.Now)
+	q, err := OpenQueue(t.TempDir(), h.env, func() (*Sender, error) { return h.d, nil })
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = q.Close() })
+	q.pending.Store(true)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go q.watchFront(ctx)
+	require.Eventually(t, func() bool { return h.env.front.watchedFor() >= 2*frontWatchEvery },
+		10*time.Second, 50*time.Millisecond)
 }
 
 // TestEveryFrontmostCheckRecordsWhatsAppInFront: the record is fed by every check that asks which

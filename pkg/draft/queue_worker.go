@@ -12,6 +12,7 @@ import (
 // Run works the queue every queueTick, and as soon as a message is queued,
 // until ctx ends.
 func (q *Queue) Run(ctx context.Context) {
+	go q.watchFront(ctx)
 	t := time.NewTicker(queueTick)
 	defer t.Stop()
 	for {
@@ -21,6 +22,25 @@ func (q *Queue) Run(ctx context.Context) {
 			return
 		case <-t.C:
 		case <-q.wake:
+		}
+	}
+}
+
+// watchFront asks which app is frontmost every frontWatchEvery while any
+// message is pending, until ctx ends, so a visit to WhatsApp between two
+// ticks is seen and saveSettle counts from when it really ended. Sending
+// refuses until this watch has run without a break for saveSettle.
+func (q *Queue) watchFront(ctx context.Context) {
+	t := time.NewTicker(frontWatchEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if q.pending.Load() {
+				q.env.inFront()
+			}
 		}
 	}
 }
@@ -46,6 +66,7 @@ func (q *Queue) tick(ctx context.Context) error {
 		StateQueued, StateSending).Scan(&pending); err != nil {
 		return fmt.Errorf("count pending messages: %w", err)
 	}
+	q.pending.Store(pending > 0)
 	if pending > 0 || q.sampleDue() {
 		q.sample()
 	}
@@ -253,19 +274,34 @@ func (q *Queue) attempt(ctx context.Context, s *Sender, e *entry) error {
 			e.attempts))
 	}
 	pressed := false
-	beforePress := func() error {
-		res, err := q.db.ExecContext(context.WithoutCancel(ctx), `UPDATE messages SET pressed_at = ?
-			WHERE id = ? AND state = ? AND pressed_at = 0`, millis(q.now()), cur.id, StateSending)
-		if err != nil {
-			return err
-		}
-		if n, err := res.RowsAffected(); err != nil || n != 1 {
-			return errors.Join(err, fmt.Errorf("message %d was not found sending, so the press was not recorded", cur.id))
-		}
-		pressed = true
-		return nil
+	press := PressRecord{
+		Record: func() error {
+			res, err := q.db.ExecContext(context.WithoutCancel(ctx), `UPDATE messages SET pressed_at = ?
+				WHERE id = ? AND state = ? AND pressed_at = 0`, millis(q.now()), cur.id, StateSending)
+			if err != nil {
+				return err
+			}
+			if n, err := res.RowsAffected(); err != nil || n != 1 {
+				return errors.Join(err, fmt.Errorf("message %d was not found sending, so the press was not recorded", cur.id))
+			}
+			pressed = true
+			return nil
+		},
+		// Nothing was pressed after all: the message may be tried again.
+		Undo: func() error {
+			res, err := q.db.ExecContext(context.WithoutCancel(ctx), `UPDATE messages SET pressed_at = 0
+				WHERE id = ? AND state = ?`, cur.id, StateSending)
+			if err != nil {
+				return err
+			}
+			if n, err := res.RowsAffected(); err != nil || n != 1 {
+				return errors.Join(err, fmt.Errorf("message %d was not found sending", cur.id))
+			}
+			pressed = false
+			return nil
+		},
 	}
-	sendErr := s.Send(ctx, cur.chatID, cur.text, beforePress)
+	sendErr := s.Send(ctx, cur.chatID, cur.text, press)
 	// Record the result even if ctx has ended, so the row is never left
 	// mid-send by a server that is stopping.
 	if err := q.record(context.WithoutCancel(ctx), cur, sendErr, pressed, ctx.Err() != nil); err != nil {
