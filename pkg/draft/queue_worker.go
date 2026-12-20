@@ -310,8 +310,9 @@ func (q *Queue) attempt(ctx context.Context, s *Sender, e *entry) error {
 	return sendErr
 }
 
-// record stores the result of sending e. pressed is whether the press was
-// recorded: once it is, the message is never tried again, whatever the error.
+// record stores the result of sending e. pressed is whether a press record
+// stands (Send takes it back only when nothing was pressed): while it does,
+// the message is never tried again, whatever the error.
 func (q *Queue) record(ctx context.Context, e *entry, sendErr error, pressed, stopped bool) error {
 	switch {
 	case sendErr == nil:

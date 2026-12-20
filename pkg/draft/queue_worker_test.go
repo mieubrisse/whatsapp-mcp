@@ -257,3 +257,35 @@ func TestQueueTakesBackARecordedPressThatDidNotHappen(t *testing.T) {
 	assert.Equal(t, reasonInUse, got.Reason)
 	assert.Empty(t, qh.app.composers[nameAlice])
 }
+
+// TestRunSendsWithTheWatchRequired: in the production configuration (the watch required, as
+// DefaultEnv sets it), Run's watcher feeds the same record the send checks, so a queued message
+// goes out without any tick-driven sampling.
+func TestRunSendsWithTheWatchRequired(t *testing.T) {
+	h := newHarness(t)
+	h.env.front = newForeground(time.Now)
+	h.env.SaveSettle = time.Second
+	q, err := OpenQueue(t.TempDir(), h.env, func() (*Sender, error) {
+		h.d.env = *h.env
+		return h.d, nil
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = q.Close() })
+	_, err = q.Submit(context.Background(), idAlice, "hi")
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		q.Run(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+	require.Eventually(t, func() bool {
+		h.app.mu.Lock()
+		defer h.app.mu.Unlock()
+		return slices.ContainsFunc(h.app.log, func(c call) bool { return c.op == opSend })
+	}, 3*queueTick, 50*time.Millisecond)
+}

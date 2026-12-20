@@ -96,7 +96,7 @@ Placing drafts kept you as the one who pressed send, but cost you a trip to What
 What it adds is the risk the old design ruled out: a message sent that should not have been. The design answers that in three ways:
 
 - **Approval stays with you, in the conversation.** The server's instructions and tool descriptions tell the assistant to send only text you approved word for word. That is not a control the server enforces; a gate in the server is tracked as KEV-1554. See [the safety model](safety.md#approval).
-- **At most once.** The press is recorded in the queue database before it happens, and a message with a recorded press is never pressed again, whatever follows. A press that returns an error may have sent, so it is confirmed, not retried. One attempt runs at a time across every process.
+- **At most once.** The press is recorded in the queue database before it happens. The record is taken back only when the checks made after it, or the search for the send button, stop the send before the press action runs; once the press action may have run, the message is never pressed again, whatever follows. A press that returns an error may have sent, so it is confirmed, not retried. One attempt runs at a time across every process.
 - **No new way to act.** The only new action is `AXPress` on the send button, found by identifier only and pinned by the same source and symbol tests as the other presses.
 
 Other choices in the queue:

@@ -34,8 +34,8 @@
 //     and press the send button.
 //
 // If a check fails after the text is set and before the press, the box is
-// emptied, but only while WhatsApp is not frontmost, the chat is still open,
-// and its box holds exactly the text this server set.
+// emptied, but only while the chat is still open and its box holds exactly
+// the text this server set.
 package draft
 
 import (
@@ -783,10 +783,6 @@ func (s *Sender) removeOurs(ctx context.Context, ui UI, name, text string, cause
 	left := func(why string) error {
 		return mark(ErrTextLeft, fmt.Errorf("%w. The text was set in chat %q's message box and %s, so it may still be "+
 			"there: ask the user to check the chat. It is never sent again", cause, name, why))
-	}
-	// The user may be typing in the box: it is theirs now, and is not written.
-	if which := s.env.inFront(); which != "" {
-		return left(which + ", so the box was left to the user")
 	}
 	if err := stillOpen(ui, name); err != nil {
 		return left("the chat could not be confirmed to remove it (" + err.Error() + ")")

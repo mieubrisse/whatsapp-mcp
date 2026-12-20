@@ -660,13 +660,10 @@ func TestUserArrivingBeforeThePressStopsIt(t *testing.T) {
 	}
 	err := h.send(idAlice, "x")
 	require.ErrorIs(t, err, ErrInUse)
-	// The user is in WhatsApp and may be typing in the box, so it is not written: our text is
-	// left there, and the error says so.
-	require.ErrorIs(t, err, ErrTextLeft)
+	require.ErrorIs(t, err, errRemoved, "the box held exactly our text, so it was emptied")
 	assert.False(t, h.app.called(opSend))
 	assert.Zero(t, h.recorded)
-	assert.Equal(t, "x", h.app.composers[nameAlice])
-	assert.Equal(t, 1, countOp(h.app.ops(), opSet), "never written while WhatsApp is in front")
+	assert.Empty(t, h.app.composers[nameAlice])
 }
 
 // TestChatSwitchWhileRecordingPressesNothing: the last checks run again after the press is

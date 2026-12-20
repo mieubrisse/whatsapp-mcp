@@ -145,7 +145,7 @@ sequenceDiagram
     Note over Q: Later passes look for the message in WhatsApp's database, after the baseline
 ```
 
-If a check fails after the text is set and before the press, the box is emptied, but only while WhatsApp is not the frontmost app, the chat is still open, and its box holds exactly the text the server set. If it holds anything else, it is left alone, and the message fails with a warning to check the chat.
+If a check fails after the text is set and before the press, the box is emptied, but only while the chat is still open and its box holds exactly the text the server set. If it holds anything else, it is left alone, and the message fails with a warning to check the chat.
 
 A few things the diagram compresses:
 
