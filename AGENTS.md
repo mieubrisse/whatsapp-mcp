@@ -13,6 +13,8 @@ The repository is public, and the people who use it point it at their private me
 - **Never send, and never add a way to send.** Drafting is the only write to WhatsApp, and every refusal check in `pkg/draft` exists to protect a user's conversation. Do not weaken one to make a test or a feature easier. [docs/safety.md](docs/safety.md) is the contract.
 - **Never put anyone's real data in the repository or on GitHub.** That covers message text, contact and chat names, phone numbers, WhatsApp JIDs and LIDs, and the encoded values WhatsApp stores in its columns. It applies to code, fixtures, test names, commit messages, issues, pull request descriptions and comments. Invent values instead (the fixtures use `4477009000xx` numbers and short `@lid` IDs). When you have looked at a real database to diagnose a problem, describe what you found in counts and shapes, never in values. A GitHub issue or pull request keeps every earlier version of its description, so a value pasted and then edited out is still public until a maintainer deletes that revision.
 
+After those two rules, judge every change by what it does to the person using it: their security first, then how easy it is to understand and use. A change that saves code but leaves a user with a wider macOS permission than they need, an error they cannot act on, or a step they cannot check has made the wrong trade. When the two pull against each other, keep the security and spend the effort on making it easy.
+
 Before you open a pull request
 ------------------------------
 
@@ -35,6 +37,8 @@ A search only finds pages that already mention your change, so it misses the pag
 - **Someone installing it, or who just has,** reads [docs/installation.md](docs/installation.md), [docs/configuration.md](docs/configuration.md) and [docs/troubleshooting.md](docs/troubleshooting.md), asking how to turn it on, whether it worked, and what to do when it did not. A new option needs a way to turn it on, a way to check it worked, and a troubleshooting entry for each new warning or error a user can see.
 
 Read those pages as each reader before you open the pull request. Keep the detail in one page and point to it from the others, rather than repeating it.
+
+Users decide whether to trust this project with their messages from these pages, so a wrong page does more harm than a missing one. Every sentence about behaviour must match what the code does today: check it in the code, not from memory or from an earlier page. Anything not yet measured on real WhatsApp says so, rather than being stated as fact. Write for someone who has never seen the code and needs to act on the page, and cut whatever does not help them do that.
 
 The table below lists where each area is described in detail:
 
