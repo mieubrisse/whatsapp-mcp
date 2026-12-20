@@ -91,9 +91,6 @@ const (
 		"background for a few seconds"
 	reasonOwnText = "waiting because this chat's message box or saved draft holds text that may be the user's; it is sent once " +
 		"the user sends or clears it. Messages to other chats may go ahead"
-	reasonOtherBox = "waiting because the message box of the chat open in WhatsApp holds text that may be the user's, " +
-		"and WhatsApp has not yet saved it as that chat's draft; every message waits until it is saved, or the user " +
-		"sends or clears it, or opens another chat"
 	reasonBusy       = "waiting for another send to finish"
 	reasonEarlier    = "waiting for an earlier message to this chat to be sent"
 	reasonSending    = "being sent now"
@@ -249,7 +246,7 @@ func waitReason(err error) string {
 	case errors.Is(err, ErrInUse):
 		return reasonInUse
 	case errors.Is(err, ErrBoxHasText):
-		return reasonOtherBox
+		return "waiting: " + err.Error()
 	case errors.Is(err, ErrBusy):
 		return reasonBusy
 	}

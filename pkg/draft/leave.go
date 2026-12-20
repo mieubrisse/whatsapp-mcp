@@ -87,45 +87,56 @@ func (s *Sender) leaveByRow(ctx context.Context, ui UI, chat *store.Chat, left *
 		return mark(ErrBoxHasText, errors.New("the message box of the chat open in WhatsApp changed while sending; it was "+
 			"left as is, and every message waits until it holds still"))
 	}
+	return s.openByRowOnly(ctx, ui, chat, func(err error) error {
+		return mark(ErrBoxHasText, fmt.Errorf("the message box of the chat open in WhatsApp has text, and chat %q "+
+			"can be opened without the risk of losing it only from its row, which was not found (%v); every message "+
+			"waits until the user sends or clears the text, or opens another chat", chat.Name, err))
+	})
+}
+
+// openByRowOnly opens chat by pressing its row, for a chat the link must not
+// open. A chat with a phone number whose row cannot be found would have been
+// opened by link: it waits, with the error wait makes, rather than failing.
+func (s *Sender) openByRowOnly(ctx context.Context, ui UI, chat *store.Chat, wait func(error) error) error {
 	err := s.openByRow(ctx, ui, chat)
 	if errors.Is(err, ErrCannotSend) && !chat.Archived {
 		if _, perr := s.chats.PhoneNumber(ctx, chat.ID); perr == nil {
-			return mark(ErrBoxHasText, fmt.Errorf("the message box of the chat open in WhatsApp has text, and chat %q "+
-				"can be opened without the risk of losing it only from its row, which was not found (%v); every message "+
-				"waits until the user sends or clears the text, or opens another chat", chat.Name, err))
+			return wait(err)
 		}
 	}
 	return err
 }
 
-// checkLeftBehind reads the saved draft of the chat left behind, once the
-// message's chat is open and its box has settled, and logs the result as the
-// evidence that switching kept it. If it no longer holds the text, sends
-// never switch away from typed text again until the server restarts. The send
-// itself goes on: the message's chat is already open.
+// leftBehindReads is how many times the saved draft of the chat left behind
+// is read after a switch, savedDraftRecheck apart. WhatsApp may write a saved
+// draft some time after the chat is left, so one read that still shows the
+// text from before the switch proves little.
+const leftBehindReads = 3
+
+// checkLeftBehind reads the saved draft of the chat left behind, after the
+// send ends however it ended (Send defers it once it may have switched), and
+// logs the result as the evidence that switching kept it. Every read must hold
+// exactly the text; if one does not, sends never switch away from typed text
+// again until the server restarts.
 func (s *Sender) checkLeftBehind(ctx context.Context, left *leftDraft, chatID int64) {
-	if left == nil {
-		return
-	}
-	deadline := time.Now().Add(s.env.Timeout)
-	for {
+	for i := 0; i < leftBehindReads; i++ {
+		if i > 0 && sleep(ctx, s.env.savedRecheck()) != nil {
+			return // stopping: nothing more was learned
+		}
 		saved, err := s.chats.SavedDraft(ctx, left.chatID)
-		if err == nil && saved == left.text {
-			zap.L().Info("switched away from a saved draft, which was kept", zap.Int64("left_chat_id", left.chatID),
-				zap.Int64("chat_id", chatID), zap.Int("draft_len", len(left.text)))
+		if ctx.Err() != nil {
 			return
 		}
-		if ctx.Err() != nil {
-			return // stopping: nothing was learned
-		}
-		if !time.Now().Before(deadline) {
+		if err != nil || saved != left.text {
 			s.env.leaving.off.Store(true)
 			zap.L().Error("switching away changed the saved draft of the chat left behind; no longer switching away "+
 				"from typed text until the server restarts", zap.Int64("left_chat_id", left.chatID),
 				zap.Int64("chat_id", chatID), zap.Int("draft_len", len(left.text)), zap.Int("saved_len", len(saved)),
-				zap.Bool("unreadable", err != nil))
+				zap.Bool("unreadable", err != nil), zap.Int("read", i+1))
 			return
 		}
-		_ = sleep(ctx, s.env.PollEvery)
 	}
+	zap.L().Info("switched away from a saved draft, which was kept", zap.Int64("left_chat_id", left.chatID),
+		zap.Int64("chat_id", chatID), zap.Int("draft_len", len(left.text)),
+		zap.Duration("watched", time.Duration(leftBehindReads-1)*s.env.savedRecheck()))
 }

@@ -1,6 +1,7 @@
 package draft
 
 import (
+	"context"
 	"fmt"
 	"testing"
 
@@ -132,7 +133,7 @@ func TestBoxChangedBeforeTheSwitchStopsIt(t *testing.T) {
 func TestSavedDraftChangedBySwitchTurnsSwitchingOff(t *testing.T) {
 	h := leavingHarness(t, true)
 	h.app.onPress = func(*fakeApp) { delete(h.chats.drafts, idSomebody) }
-	require.NoError(t, h.send(idTeam, "x"), "the message's chat was already open, so it goes")
+	require.NoError(t, h.send(idTeam, "x"), "the message's chat is open by then, so it goes")
 	assert.False(t, h.env.leaving.allowed())
 
 	// Back in a chat with saved text, the next message waits.
@@ -154,9 +155,104 @@ func TestOwnTextInTheBoxIsSentAsItStands(t *testing.T) {
 	assert.Equal(t, []string{"x"}, h.sentTexts(idTeam))
 	assert.False(t, h.app.called(opSet), "nothing is set")
 
+	// Dave's saved draft is exactly the message: the chat is opened by its row, which restores the
+	// draft into the box, never by the link, which would erase it; it is sent as it stands.
 	h = newHarness(t)
-	require.NoError(t, h.send(idDave, daveDraft), "Dave's saved draft is exactly the message")
+	h.app.restore[nameDave] = daveDraft
+	require.NoError(t, h.send(idDave, daveDraft))
 	assert.Equal(t, []string{daveDraft}, h.sentTexts(idDave))
+	assert.False(t, h.app.called("OpenLink"))
+	assert.False(t, h.app.called(opSet), "nothing is set")
+}
+
+// TestSavedDraftOfTheMessageWaitsWhenOnlyTheLinkReachesTheChat: the link would erase a saved draft
+// that is the message's text, so a chat whose row is not found waits for itself alone.
+func TestSavedDraftOfTheMessageWaitsWhenOnlyTheLinkReachesTheChat(t *testing.T) {
+	h := newHarness(t)
+	h.app.mainRows = []string{nameSomebody, nameAlice, nameTeam}
+	err := h.send(idDave, daveDraft)
+	require.ErrorIs(t, err, ErrChatHasText)
+	require.NotErrorIs(t, err, ErrCannotSend)
+	assert.False(t, h.app.called("OpenLink"))
+	assert.Equal(t, daveDraft, h.chats.drafts[idDave])
+}
+
+// TestOwnTextFoundThatLeavesTheBoxIsMaybeSent: text found in the box, not set, that is gone after
+// the press is recorded may have been sent by the user, so the record stands.
+func TestOwnTextFoundThatLeavesTheBoxIsMaybeSent(t *testing.T) {
+	h := newHarness(t)
+	h.app.title = nameTeam
+	h.app.composers[nameTeam] = "x"
+	undone := false
+	h.d.env = *h.env
+	err := h.d.Send(context.Background(), idTeam, "x", PressRecord{
+		Record: func() error { h.app.composers[nameTeam] = ""; return nil },
+		Undo:   func() error { undone = true; return nil },
+	})
+	require.ErrorIs(t, err, ErrMaybeSent)
+	assert.False(t, undone, "the record stands")
+	assert.False(t, h.app.called(opSend))
+}
+
+// TestLeftBehindCheckedWhenTheSendStopsAfterTheSwitch: a send that stops after the switch (here
+// the title never matches) still checks the chat left behind.
+func TestLeftBehindCheckedWhenTheSendStopsAfterTheSwitch(t *testing.T) {
+	h := leavingHarness(t, true)
+	h.app.rowTitle[nameTeam] = "Somewhere Else"
+	h.app.onPress = func(*fakeApp) { delete(h.chats.drafts, idSomebody) }
+	require.Error(t, h.send(idTeam, "x"))
+	assert.False(t, h.env.leaving.allowed())
+}
+
+// TestLateChangeToTheLeftDraftIsCaught: the saved draft of the chat left behind must keep the text
+// over several reads after the switch, not only on the first.
+func TestLateChangeToTheLeftDraftIsCaught(t *testing.T) {
+	h := leavingHarness(t, true)
+	reads := 0
+	h.chats.afterSaved = func(f *fakeChats, id int64) {
+		if id == idSomebody && h.app.called(opPress) {
+			reads++
+			if reads == 2 {
+				delete(f.drafts, idSomebody)
+			}
+		}
+	}
+	require.NoError(t, h.send(idTeam, "x"))
+	assert.False(t, h.env.leaving.allowed())
+}
+
+// TestQueueReasonSaysWhySwitchingWaits: the queue's reason carries why the switch was refused, so
+// a user who must restart the server is told so.
+func TestQueueReasonSaysWhySwitchingWaits(t *testing.T) {
+	qh := newQueueHarness(t)
+	qh.chats.chats[idSomebody] = store.Chat{ID: idSomebody, Name: nameSomebody, Type: store.TypeDirect}
+	qh.app.composers[nameSomebody] = usersWords
+	qh.chats.drafts[idSomebody] = usersWords
+	qh.env.leaving = newLeaveSwitch()
+	qh.env.leaving.off.Store(true)
+	st := qh.submit(t, idTeam, "x")
+	qh.tick()
+	got := qh.status(t, st.ID)
+	assert.Equal(t, StateQueued, got.State)
+	assert.Contains(t, got.Reason, "restart the server")
+}
+
+// TestUserArrivingWhileWaitingForTheSendButtonStopsIt: the text sits in the box while the button is
+// awaited, so WhatsApp coming forward then stops the send and takes the text back out.
+func TestUserArrivingWhileWaitingForTheSendButtonStopsIt(t *testing.T) {
+	h := newHarness(t)
+	h.app.buttonLag = 1000
+	h.env.Frontmost = func() string {
+		if h.app.called(opButton) {
+			return ax.BundleID
+		}
+		return otherApp
+	}
+	err := h.send(idAlice, "x")
+	require.ErrorIs(t, err, ErrInUse)
+	require.ErrorIs(t, err, errRemoved)
+	assert.False(t, h.app.called(opSend))
+	assert.Empty(t, h.app.composers[nameAlice])
 }
 
 // TestOwnTextFoundInTheBoxIsNeverEmptied: when the try found the text in the box, a failure

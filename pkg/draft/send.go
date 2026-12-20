@@ -247,15 +247,21 @@ func (s *Sender) Send(ctx context.Context, chatID int64, text string, press Pres
 	if err := s.guard(ui); err != nil {
 		return err
 	}
-	if err := s.refuseSavedDraft(ctx, &chat, text); err != nil {
+	keepDraft, err := s.refuseSavedDraft(ctx, &chat, text)
+	if err != nil {
 		return err
 	}
 	left, err := s.checkOpenBox(ctx, ui, &chat, text)
 	if err != nil {
 		return err
 	}
-	if err := s.navigate(ctx, ui, &chat, left); err != nil {
+	if err := s.navigate(ctx, ui, &chat, left, keepDraft); err != nil {
 		return err
+	}
+	if left != nil {
+		// The switch is made: whatever happens next, the chat left behind
+		// is checked, so a switch that changed its saved draft is never missed.
+		defer s.checkLeftBehind(ctx, left, chat.ID)
 	}
 	if err := s.waitForTitle(ctx, ui, chat.Name); err != nil {
 		return err
@@ -263,7 +269,6 @@ func (s *Sender) Send(ctx context.Context, chatID int64, text string, press Pres
 	if err := s.waitEmpty(ctx, ui, chat.Name, text); err != nil {
 		return err
 	}
-	s.checkLeftBehind(ctx, left, chat.ID)
 	return s.setAndPress(ctx, ui, chat.Name, text, press)
 }
 
@@ -371,29 +376,31 @@ func (e *Env) notInUse() error {
 // message's own text, or one that cannot be read: it may be the user's own
 // text. Opening the chat by link would erase it, and opening it from the list
 // restores it into the box. A saved draft that is exactly the message's text
-// loses nothing when the message is sent.
+// loses nothing when the message is sent, as long as the chat is opened by its
+// row, which restores it, never by link, which erases it: keepDraft reports
+// such a draft.
 //
 // WhatsApp may write a chat's saved draft some time after the user leaves the
 // chat, so no answer rests on one read: the saved draft is read twice,
 // savedDraftRecheck apart, and both reads must agree and be empty or the text.
-func (s *Sender) refuseSavedDraft(ctx context.Context, chat *store.Chat, text string) error {
+func (s *Sender) refuseSavedDraft(ctx context.Context, chat *store.Chat, text string) (bool, error) {
 	first, ferr := s.chats.SavedDraft(ctx, chat.ID)
 	if err := sleep(ctx, s.env.savedRecheck()); err != nil {
-		return err
+		return false, err
 	}
 	saved, err := s.chats.SavedDraft(ctx, chat.ID)
 	if saved != first || (err == nil) != (ferr == nil) {
-		return chatHasText(fmt.Errorf("chat %q's saved draft read differently %s later, so the user may still be "+
+		return false, chatHasText(fmt.Errorf("chat %q's saved draft read differently %s later, so the user may still be "+
 			"writing it; it was left as is, and the message waits until it reads empty twice", chat.Name, s.env.savedRecheck()))
 	}
 	if err == nil && (saved == "" || saved == text) {
-		return nil
+		return saved != "", nil
 	}
 	reason := ""
 	if err != nil {
 		reason = fmt.Sprintf(" (%v)", err)
 	}
-	return chatHasText(fmt.Errorf("chat %q has an unsent draft other than this message's text%s, which may be the user's "+
+	return false, chatHasText(fmt.Errorf("chat %q has an unsent draft other than this message's text%s, which may be the user's "+
 		"own text; it was left as is, and the message waits until the user sends or clears it", chat.Name, reason))
 }
 
@@ -440,8 +447,10 @@ func chatHasText(err error) error { return mark(ErrBoxHasText, mark(ErrChatHasTe
 // navigate opens the chat in the background unless it is already open. When
 // left is not nil, text is being left behind in the open chat's box: the box
 // must still hold exactly that text, and the chat is opened by its row, never
-// by link, whose effect on the chat left behind is unmeasured.
-func (s *Sender) navigate(ctx context.Context, ui UI, chat *store.Chat, left *leftDraft) error {
+// by link, whose effect on the chat left behind is unmeasured. When keepDraft,
+// the chat's own saved draft is the message's text, and it too is opened by
+// its row, which restores the draft, never by link, which erases it.
+func (s *Sender) navigate(ctx context.Context, ui UI, chat *store.Chat, left *leftDraft, keepDraft bool) error {
 	title, err := ui.ChatTitle()
 	switch {
 	case err == nil && normalize(title) == normalize(chat.Name):
@@ -455,6 +464,13 @@ func (s *Sender) navigate(ctx context.Context, ui UI, chat *store.Chat, left *le
 	}
 	if left != nil {
 		return s.leaveByRow(ctx, ui, chat, left)
+	}
+	if keepDraft {
+		return s.openByRowOnly(ctx, ui, chat, func(err error) error {
+			return chatHasText(fmt.Errorf("chat %q's saved draft is this message's text, and the chat can be opened "+
+				"without erasing it only from its row, which was not found (%v); the message waits until the user "+
+				"sends or clears it", chat.Name, err))
+		})
 	}
 	phone, err := s.chats.PhoneNumber(ctx, chat.ID)
 	switch {
@@ -806,6 +822,10 @@ func (s *Sender) waitSendButton(ctx context.Context, ui UI, name string) error {
 	start := time.Now()
 	deadline := start.Add(s.env.sendButtonWait())
 	for reads := 1; ; reads++ {
+		// The text sits in the box meanwhile: stop if the user comes back.
+		if err := s.env.mayNavigate(); err != nil {
+			return err
+		}
 		state, err := ui.SendButtonState()
 		if err != nil {
 			return uiError("look for the send button", err)
