@@ -87,7 +87,7 @@ func (s *Server) New() *mcp.Server {
 			"normal: the server sends one message at a time, only while WhatsApp is in the background, so it may go out " +
 			"in seconds or wait many minutes while the user is using WhatsApp. Do not retry or wait; if you need the " +
 			"outcome, check message_status after retry_after_s seconds. Messages to one chat go out in the order queued. " +
-			"A message waits, without failing, while the chat's message box holds text that may be the user's. Fails " +
+			"A message waits, without failing, while the chat's message box holds text other than its own that may be the user's. Fails " +
 			"at once only when the message can never be sent (empty text, no such chat, a chat name shared with another).",
 	}, s.sendMessage)
 	mcp.AddTool(srv, &mcp.Tool{

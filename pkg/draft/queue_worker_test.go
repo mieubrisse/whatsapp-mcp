@@ -123,17 +123,28 @@ func TestQueueUncertainPressIsConfirmedNotRetried(t *testing.T) {
 	}
 }
 
-func TestQueueNoSendButtonFailsAndSendsNothing(t *testing.T) {
+// TestQueueNoSendButtonRetriesThenFails: a send button that is not there presses nothing and takes
+// the text back out, says so in the reason, and is tried again, since it showed on other tries,
+// until the tries run out.
+func TestQueueNoSendButtonRetriesThenFails(t *testing.T) {
 	qh := newQueueHarness(t)
 	qh.app.errs[opSend] = fmt.Errorf("%w: send button", ax.ErrNotFound)
 	st := qh.submit(t, idAlice, "hi")
 	qh.tick()
 	got := qh.status(t, st.ID)
-	assert.Equal(t, StateFailed, got.State)
-	assert.Contains(t, got.Reason, "send button was not found")
+	assert.Equal(t, StateQueued, got.State)
+	assert.Contains(t, got.Reason, "send button")
+	assert.Contains(t, got.Reason, "taken back out of chat")
 	assert.Empty(t, qh.app.composers[nameAlice], "our text was taken back out")
-	qh.next()
-	assert.Equal(t, 1, qh.presses(), "never tried again")
+	for i := 0; i < maxSendAttempts; i++ {
+		qh.next()
+	}
+	got = qh.status(t, st.ID)
+	assert.Equal(t, StateFailed, got.State)
+	assert.Contains(t, got.Reason, fmt.Sprintf("gave up after %d tries", maxSendAttempts))
+	assert.Contains(t, got.Reason, "none of it is left there")
+	assert.Equal(t, maxSendAttempts, qh.presses(), "one look for the button per try")
+	assert.Empty(t, qh.sentTexts(idAlice))
 }
 
 func TestQueueRecordFailurePressesNothing(t *testing.T) {

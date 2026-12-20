@@ -36,9 +36,9 @@ Reading needs Full Disk Access and sending needs Accessibility, both granted to 
 Sending
 -------
 
-### The send button has not been verified on real WhatsApp
+### The send button is not always found
 
-The server presses WhatsApp's send button found by its Accessibility identifier, `ChatBar_SendButton`. That identifier comes from another project and has not been checked against real WhatsApp, nor has whether the button appears when the box's text is set through Accessibility rather than typed. If it is wrong, every message fails with "WhatsApp's send button was not found", nothing is pressed, and the text is taken back out of the box. See [the safety model](safety.md#the-send-button).
+The server presses WhatsApp's send button found by its Accessibility identifier, `ChatBar_SendButton`, which comes from another project. Of the first two live sends, one found the button and sent, and one did not find it. Why is not yet known. The server now waits up to 5 seconds for the button to show after setting the text, and tries a message whose button never showed up to three times. Each time nothing is pressed and the text is taken back out of the box, and the reason says what was found instead of the button. See [the safety model](safety.md#the-send-button).
 
 ### No approval step in the server
 
@@ -80,7 +80,9 @@ The "Archived" entry is found by its English label, so with WhatsApp in another 
 
 ### Chats with text in the message box wait
 
-If a chat has an unsent draft or text in its message box, its messages wait until you send or clear that text, because opening the chat could erase or overwrite text that may be yours. Text in the box of whichever chat is open in WhatsApp holds up every message, for the same reason.
+If a chat has an unsent draft or text in its message box, other than exactly the message's text, its messages wait until you send or clear that text, because opening the chat could erase or overwrite text that may be yours. Messages to other chats go ahead.
+
+Text in the box of whichever chat is open in WhatsApp holds up every message until WhatsApp has saved it as that chat's draft. Once it has, the server switches away from that chat, leaving the text where it is. Whether WhatsApp saves the draft of a chat that is still open has not been measured; if it saves only when you leave the chat, the open chat's text still holds up every message. See [the safety model](safety.md#leaving-text-in-another-chat).
 
 ### Chats that share a name are refused
 

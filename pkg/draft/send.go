@@ -16,26 +16,36 @@
 //     saveSettle (mayNavigate). This holds for every send, the chat already
 //     open included.
 //  4. Take the cross-process lock; repeat checks 2 and 3 under it.
-//  5. Refuse if the chat has a saved draft, or one that cannot be read, on
-//     either of two reads savedDraftRecheck apart, or if they differ.
-//  6. Refuse if the message box of the chat open in WhatsApp holds text.
+//  5. Refuse if the chat has a saved draft other than the message's own text,
+//     or one that cannot be read, on either of two reads savedDraftRecheck
+//     apart, or if they differ.
+//  6. Refuse if the message box of the open chat holds text other than the
+//     message's own text, when the open chat is the message's chat. When it
+//     is another chat, go on only if WhatsApp has already saved that text as
+//     that chat's draft, on two reads that agree, so leaving the chat cannot
+//     lose it (leave.go); otherwise refuse.
 //  7. Navigate, unless the chat is already open: by link for a chat with a
 //     phone number, otherwise by pressing its row (after the Archived entry,
 //     for an archived chat, then going back to the main chat list; and after
 //     scrolling the list to bring the row on screen, then scrolling it back).
-//     mayNavigate runs again before each of these steps.
+//     A chat is always opened by its row when text is left behind in the chat
+//     open before. mayNavigate runs again before each of these steps.
 //  8. Wait for the title to match; on timeout, stop without touching the box.
-//  9. Refuse if the message box is not empty, or stops being empty within
-//     the settle window (a saved draft restored a moment after opening).
-//  10. Re-check mayNavigate, the title and the empty box, set the text, and
-//     require an exact read-back.
-//  11. Re-check mayNavigate, the title and the box once more, record the
+//  9. Refuse if the message box holds anything but nothing or the message's
+//     own text, or comes to within the settle window (a saved draft restored
+//     a moment after opening). Then check that the chat left behind still has
+//     its saved draft.
+//  10. Re-check mayNavigate, the title and the box, set the text unless the
+//     box already holds exactly it, and require an exact read-back.
+//  11. Wait for the send button to show as one pressable button.
+//  12. Re-check mayNavigate, the title and the box once more, record the
 //     press, make those checks again (taking the record back if one fails),
 //     and press the send button.
 //
 // If a check fails after the text is set and before the press, the box is
 // emptied, but only while the chat is still open and its box holds exactly
-// the text this server set.
+// the text this server set. Text that was in the box before the try is never
+// emptied.
 package draft
 
 import (
@@ -48,6 +58,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"go.uber.org/zap"
 
 	"github.com/swade1987/whatsapp-mcp/pkg/draft/ax"
 	"github.com/swade1987/whatsapp-mcp/pkg/store"
@@ -66,6 +78,7 @@ type UI interface {
 	PressArchived() error
 	ScrollRowIntoView(string) error
 	PressArchivedBack() error
+	SendButtonState() (ax.SendButton, error)
 	PressSend() error
 }
 
@@ -97,6 +110,11 @@ type Env struct {
 	// every copy of the Env; nil means it is not known, and nothing is ever
 	// opened or sent.
 	front *foreground
+	// leaving says whether a send may switch away from text in the open
+	// chat's box that WhatsApp has saved as that chat's draft. It is shared by
+	// every copy of the Env, and turned off for good if a switch ever leaves
+	// that saved draft changed; nil means never.
+	leaving *leaveSwitch
 }
 
 // chats is the part of *store.Store sending reads. The last two are used only
@@ -163,6 +181,7 @@ func DefaultEnv() Env {
 		SaveSettle:   saveSettle,
 		SavedRecheck: savedDraftRecheck,
 		front:        newForeground(time.Now),
+		leaving:      newLeaveSwitch(),
 	}
 }
 
@@ -228,21 +247,23 @@ func (s *Sender) Send(ctx context.Context, chatID int64, text string, press Pres
 	if err := s.guard(ui); err != nil {
 		return err
 	}
-	if err := s.refuseSavedDraft(ctx, &chat); err != nil {
+	if err := s.refuseSavedDraft(ctx, &chat, text); err != nil {
 		return err
 	}
-	if err := s.refuseOpenBoxText(ui, &chat); err != nil {
+	left, err := s.checkOpenBox(ctx, ui, &chat, text)
+	if err != nil {
 		return err
 	}
-	if err := s.navigate(ctx, ui, &chat); err != nil {
+	if err := s.navigate(ctx, ui, &chat, left); err != nil {
 		return err
 	}
 	if err := s.waitForTitle(ctx, ui, chat.Name); err != nil {
 		return err
 	}
-	if err := s.waitEmpty(ctx, ui, chat.Name); err != nil {
+	if err := s.waitEmpty(ctx, ui, chat.Name, text); err != nil {
 		return err
 	}
+	s.checkLeftBehind(ctx, left, chat.ID)
 	return s.setAndPress(ctx, ui, chat.Name, text, press)
 }
 
@@ -346,14 +367,16 @@ func (e *Env) notInUse() error {
 	return nil
 }
 
-// refuseSavedDraft refuses when the chat has a saved draft, or one that
-// cannot be read: it may be the user's own text. Opening the chat by link
-// would erase it, and opening it from the list restores it into the box.
+// refuseSavedDraft refuses when the chat has a saved draft other than the
+// message's own text, or one that cannot be read: it may be the user's own
+// text. Opening the chat by link would erase it, and opening it from the list
+// restores it into the box. A saved draft that is exactly the message's text
+// loses nothing when the message is sent.
 //
 // WhatsApp may write a chat's saved draft some time after the user leaves the
 // chat, so no answer rests on one read: the saved draft is read twice,
-// savedDraftRecheck apart, and both reads must be empty and agree.
-func (s *Sender) refuseSavedDraft(ctx context.Context, chat *store.Chat) error {
+// savedDraftRecheck apart, and both reads must agree and be empty or the text.
+func (s *Sender) refuseSavedDraft(ctx context.Context, chat *store.Chat, text string) error {
 	first, ferr := s.chats.SavedDraft(ctx, chat.ID)
 	if err := sleep(ctx, s.env.savedRecheck()); err != nil {
 		return err
@@ -363,46 +386,62 @@ func (s *Sender) refuseSavedDraft(ctx context.Context, chat *store.Chat) error {
 		return chatHasText(fmt.Errorf("chat %q's saved draft read differently %s later, so the user may still be "+
 			"writing it; it was left as is, and the message waits until it reads empty twice", chat.Name, s.env.savedRecheck()))
 	}
-	if err == nil && saved == "" {
+	if err == nil && (saved == "" || saved == text) {
 		return nil
 	}
 	reason := ""
 	if err != nil {
 		reason = fmt.Sprintf(" (%v)", err)
 	}
-	return chatHasText(fmt.Errorf("chat %q has an unsent draft%s, which may be the user's own text; it was left as is, "+
-		"and the message waits until the user sends or clears it", chat.Name, reason))
+	return chatHasText(fmt.Errorf("chat %q has an unsent draft other than this message's text%s, which may be the user's "+
+		"own text; it was left as is, and the message waits until the user sends or clears it", chat.Name, reason))
 }
 
-// refuseOpenBoxText refuses when the message box of the chat open in WhatsApp
-// holds text: it may be the user's, not yet saved, and opening another chat by
-// link could erase it. Text in the target chat's own box waits for that chat
-// alone (ErrChatHasText); text in another chat's box holds up every send.
-func (s *Sender) refuseOpenBoxText(ui UI, chat *store.Chat) error {
+// checkOpenBox looks at the message box of the chat open in WhatsApp. Text in
+// the message's own chat's box waits for that chat alone (ErrChatHasText),
+// unless it is exactly the message's text. Text in another chat's box may be
+// left behind only when WhatsApp has already saved it as that chat's draft, so
+// switching away cannot lose it: then it returns what is left behind. Any
+// other text holds up every send (ErrBoxHasText alone): it may be the user's,
+// not yet saved, and opening another chat could erase it.
+func (s *Sender) checkOpenBox(ctx context.Context, ui UI, chat *store.Chat, text string) (*leftDraft, error) {
 	box, err := ui.ComposerValue()
 	switch {
 	case errors.Is(err, ax.ErrNotFound): // no chat is open, so no box to lose
-		return nil
+		return nil, nil
 	case err != nil:
-		return uiError("read the open chat's message box", err)
+		return nil, uiError("read the open chat's message box", err)
 	case box == "":
-		return nil
+		return nil, nil
 	}
 	title, terr := ui.ChatTitle()
 	if terr == nil && normalize(title) == normalize(chat.Name) {
-		return chatHasText(fmt.Errorf("the message box in chat %q has text, which may be the user's; it was left as is, "+
-			"and the message waits until the user sends or clears it", chat.Name))
+		if box == text {
+			return nil, nil // the message's own text: sent as it stands
+		}
+		return nil, chatHasText(fmt.Errorf("the message box in chat %q has text other than this message's, which may be "+
+			"the user's; it was left as is, and the message waits until the user sends or clears it", chat.Name))
 	}
-	return mark(ErrBoxHasText, errors.New("the message box of the chat open in WhatsApp has text, which may be the user's, "+
-		"and opening another chat could erase it; it was left as is, and every message waits until the user sends or "+
-		"clears it, or opens another chat"))
+	why := "the open chat's title could not be read"
+	if terr == nil {
+		var left *leftDraft
+		if left, why, err = s.savedAsDraft(ctx, title, box); err != nil || left != nil {
+			return left, err
+		}
+	}
+	return nil, mark(ErrBoxHasText, fmt.Errorf("the message box of the chat open in WhatsApp has text, which may be the "+
+		"user's, and opening another chat could lose it (%s); it was left as is, and every message waits until the user "+
+		"sends or clears it, or opens another chat", why))
 }
 
 // chatHasText marks err as text in the target chat's own box or saved draft.
 func chatHasText(err error) error { return mark(ErrBoxHasText, mark(ErrChatHasText, err)) }
 
-// navigate opens the chat in the background unless it is already open.
-func (s *Sender) navigate(ctx context.Context, ui UI, chat *store.Chat) error {
+// navigate opens the chat in the background unless it is already open. When
+// left is not nil, text is being left behind in the open chat's box: the box
+// must still hold exactly that text, and the chat is opened by its row, never
+// by link, whose effect on the chat left behind is unmeasured.
+func (s *Sender) navigate(ctx context.Context, ui UI, chat *store.Chat, left *leftDraft) error {
 	title, err := ui.ChatTitle()
 	switch {
 	case err == nil && normalize(title) == normalize(chat.Name):
@@ -413,6 +452,9 @@ func (s *Sender) navigate(ctx context.Context, ui UI, chat *store.Chat) error {
 	// The saved draft's two reads took a while: check again just before opening.
 	if err := s.env.mayNavigate(); err != nil {
 		return err
+	}
+	if left != nil {
+		return s.leaveByRow(ctx, ui, chat, left)
 	}
 	phone, err := s.chats.PhoneNumber(ctx, chat.ID)
 	switch {
@@ -678,36 +720,26 @@ func (s *Sender) setAndPress(ctx context.Context, ui UI, name, text string, pres
 	if err := s.env.mayNavigate(); err != nil {
 		return err
 	}
-	if err := stillOpen(ui, name); err != nil {
+	take, err := s.putText(ctx, ui, name, text)
+	if err != nil {
 		return err
 	}
-	switch box, err := ui.ComposerValue(); {
-	case err != nil:
-		return uiError("read the message box", err)
-	case box != "":
-		return chatHasText(fmt.Errorf("the message box in chat %q has text, which may be the user's; it was left as is, "+
-			"and the message waits until the user sends or clears it", name))
-	}
-	if err := ui.SetComposerValue(text); err != nil {
-		// The set may have landed anyway.
-		return s.removeOurs(ctx, ui, name, text, false, uiError("set the message box", err))
-	}
-	if seen, err := s.readBack(ctx, ui, name, text); err != nil {
-		return s.removeOurs(ctx, ui, name, text, seen, err)
-	}
 	// From here the text has read back in the box.
+	if err := s.waitSendButton(ctx, ui, name); err != nil {
+		return s.removeOurs(ctx, ui, take, true, err)
+	}
 	if err := s.lastChecks(ctx, ui, name, text); err != nil {
-		return s.removeOurs(ctx, ui, name, text, true, err)
+		return s.removeOurs(ctx, ui, take, true, err)
 	}
 	if err := press.Record(); err != nil {
-		return s.removeOurs(ctx, ui, name, text, true, fmt.Errorf("record the send before pressing: %w", err))
+		return s.removeOurs(ctx, ui, take, true, fmt.Errorf("record the send before pressing: %w", err))
 	}
 	// The record may have taken a while: the same checks again, and the press
 	// straight after them.
 	if err := s.lastChecks(ctx, ui, name, text); err != nil {
-		return s.unpress(ctx, ui, name, text, press, err)
+		return s.unpress(ctx, ui, take, press, err)
 	}
-	err := ui.PressSend()
+	err = ui.PressSend()
 	switch {
 	case err == nil:
 		return nil
@@ -715,13 +747,85 @@ func (s *Sender) setAndPress(ctx context.Context, ui UI, name, text string, pres
 		return mark(ErrMaybeSent, fmt.Errorf("pressing WhatsApp's send button in chat %q returned an error (%v), so the "+
 			"message may have been sent; it is never sent again", name, err))
 	case errors.Is(err, ax.ErrNotFound), errors.Is(err, ax.ErrAmbiguous):
-		return s.unpress(ctx, ui, name, text, press, mark(ErrNoSendButton, fmt.Errorf("WhatsApp's send button was not "+
-			"found as exactly one pressable button (%v), so nothing was pressed. WhatsApp may have changed; the server "+
-			"needs updating before it can send", err)))
+		return s.unpress(ctx, ui, take, press, mark(ErrNoSendButton, fmt.Errorf("WhatsApp's send button, seen a moment "+
+			"before, was not found as exactly one pressable button when pressing (%v), so nothing was pressed", err)))
 	}
 	// Any other error came before the press action (ax.ErrPressUncertain
 	// marks the ones after it), so nothing was pressed.
-	return s.unpress(ctx, ui, name, text, press, uiError("press the send button", err))
+	return s.unpress(ctx, ui, take, press, uiError("press the send button", err))
+}
+
+// putText makes chat name's message box hold exactly text, which it must
+// read back. When the box already holds exactly the text (left by an earlier
+// try, or the user's), it is sent as it stands, and never emptied: this try
+// did not put it there. Text other than that waits for this chat alone. Any
+// other failure is removeOurs's result.
+func (s *Sender) putText(ctx context.Context, ui UI, name, text string) (*tryText, error) {
+	if err := stillOpen(ui, name); err != nil {
+		return nil, err
+	}
+	take := &tryText{name: name, text: text, set: true}
+	switch box, err := ui.ComposerValue(); {
+	case err != nil:
+		return nil, uiError("read the message box", err)
+	case box == text:
+		take.set = false
+		return take, nil
+	case box != "":
+		return nil, chatHasText(fmt.Errorf("the message box in chat %q has text other than this message's, which may be "+
+			"the user's; it was left as is, and the message waits until the user sends or clears it", name))
+	}
+	if err := ui.SetComposerValue(text); err != nil {
+		// The set may have landed anyway.
+		return nil, s.removeOurs(ctx, ui, take, false, uiError("set the message box", err))
+	}
+	if seen, err := s.readBack(ctx, ui, name, text); err != nil {
+		return nil, s.removeOurs(ctx, ui, take, seen, err)
+	}
+	return take, nil
+}
+
+// tryText is the text a try means to have in chat name's message box, and
+// whether the try set it there itself (set) or found it there already.
+type tryText struct {
+	name, text string
+	set        bool
+}
+
+// sendButtonWait bounds how long the send button may take to show once the
+// text is in the box. WhatsApp shows it only while the box holds text, and may
+// show it a moment after the text is set, so one read is not enough.
+// Unmeasured: the server logs how long it took on every send.
+func (e *Env) sendButtonWait() time.Duration { return e.Timeout }
+
+// waitSendButton reads the send button, pressing nothing, until it shows as
+// one pressable button, so that a button WhatsApp shows a moment after the
+// text is set is waited for rather than missed. It fails with
+// ErrNoSendButton, saying what was found, when it has not shown in time.
+func (s *Sender) waitSendButton(ctx context.Context, ui UI, name string) error {
+	start := time.Now()
+	deadline := start.Add(s.env.sendButtonWait())
+	for reads := 1; ; reads++ {
+		state, err := ui.SendButtonState()
+		if err != nil {
+			return uiError("look for the send button", err)
+		}
+		if state.Ready() {
+			zap.L().Info("send button found", zap.Duration("after", time.Since(start)), zap.Int("reads", reads))
+			return nil
+		}
+		if !time.Now().Before(deadline) {
+			zap.L().Warn("send button not found", zap.Duration("after", time.Since(start)), zap.Int("reads", reads),
+				zap.Int("matches", state.Matches), zap.Bool("truncated", state.Truncated),
+				zap.Bool("button", state.IsButton), zap.Bool("pressable", state.Pressable))
+			return mark(ErrNoSendButton, fmt.Errorf("WhatsApp's send button did not show as one pressable button within %s "+
+				"of the text being in chat %q's message box (%s), so nothing was pressed", s.env.sendButtonWait(), name,
+				state.String()))
+		}
+		if err := sleep(ctx, s.env.PollEvery); err != nil {
+			return err
+		}
+	}
 }
 
 // lastChecks are the checks made just before the press: the server is not
@@ -747,8 +851,8 @@ func (s *Sender) lastChecks(ctx context.Context, ui UI, name, text string) error
 // takes the record back. The record stands when the box was found empty (the
 // user may have sent the text: ErrMaybeSent) or cannot be taken back; either
 // way the message is treated as pressed and never sent again.
-func (s *Sender) unpress(ctx context.Context, ui UI, name, text string, press PressRecord, cause error) error {
-	err := s.removeOurs(ctx, ui, name, text, true, cause)
+func (s *Sender) unpress(ctx context.Context, ui UI, take *tryText, press PressRecord, cause error) error {
+	err := s.removeOurs(ctx, ui, take, true, cause)
 	if errors.Is(err, ErrMaybeSent) {
 		return err
 	}
@@ -783,19 +887,28 @@ func (s *Sender) readBack(ctx context.Context, ui UI, name, text string) (bool, 
 }
 
 // removeOurs undoes a set after cause stopped the send before the press: it
-// empties chat name's message box, but only while that chat is still open
-// and its box holds exactly text, and checks the box reads back empty. The
-// result wraps cause: with errRemoved when no text of this server's is left
-// in the box (emptied, or it never landed), with ErrTextLeft when it may be.
+// empties chat take.name's message box, but only while that chat is still open
+// and its box holds exactly take.text, and checks the box reads back empty.
+// Text the try found in the box rather than set (take.set false) is left as it
+// was. The result wraps cause and says plainly whether text may be left: with
+// errRemoved when no text this try put there is left in the box (emptied, it
+// never landed, or the try set none), with ErrTextLeft when it may be.
 // If seen (the text was read back in the box) and the box is already empty,
 // the user may have sent the text by hand, so the result is ErrMaybeSent and
 // the message is never sent again: sending it would send it twice.
 // It runs even when ctx has ended, so a stopping server still cleans up.
-func (s *Sender) removeOurs(ctx context.Context, ui UI, name, text string, seen bool, cause error) error {
+func (s *Sender) removeOurs(ctx context.Context, ui UI, take *tryText, seen bool, cause error) error {
 	ctx = context.WithoutCancel(ctx)
+	name, text := take.name, take.text
 	left := func(why string) error {
 		return mark(ErrTextLeft, fmt.Errorf("%w. The text was set in chat %q's message box and %s, so it may still be "+
 			"there: ask the user to check the chat. It is never sent again", cause, name, why))
+	}
+	removed := func(how string) error {
+		return mark(errRemoved, fmt.Errorf("%w. %s", cause, how))
+	}
+	if !take.set {
+		return leaveFound(ui, name, cause)
 	}
 	if err := stillOpen(ui, name); err != nil {
 		return left("the chat could not be confirmed to remove it (" + err.Error() + ")")
@@ -805,10 +918,9 @@ func (s *Sender) removeOurs(ctx context.Context, ui UI, name, text string, seen 
 	case err != nil:
 		return left("the box could not be read to remove it")
 	case box == "" && seen:
-		return mark(ErrMaybeSent, mark(errLeftBox, fmt.Errorf("%w. The text was in chat %q's message box and has gone "+
-			"from it without this server pressing send, so the user may have sent it; it is never sent again", cause, name)))
+		return goneFromBox(name, cause)
 	case box == "":
-		return mark(errRemoved, cause) // the set never landed
+		return removed(fmt.Sprintf("The text never reached chat %q's message box, so none of it is there", name))
 	case box != text:
 		return left("the box now holds other text, which may be the user's, so it was left alone")
 	}
@@ -822,7 +934,8 @@ func (s *Sender) removeOurs(ctx context.Context, ui UI, name, text string, seen 
 			if stillOpen(ui, name) != nil {
 				return left("the chat changed while it was removed")
 			}
-			return mark(errRemoved, cause)
+			return removed(fmt.Sprintf("The text was taken back out of chat %q's message box, so none of it is left "+
+				"there", name))
 		}
 		if !time.Now().Before(deadline) {
 			return left("the box did not read back empty after it was emptied")
@@ -833,22 +946,43 @@ func (s *Sender) removeOurs(ctx context.Context, ui UI, name, text string, seen 
 	}
 }
 
-// waitEmpty requires the message box to read empty on every poll for the
-// settle window. WhatsApp restores a chat's saved draft into the box a moment
-// after the chat opens, possibly after the title has already changed, so one
-// empty read is not proof the box will stay empty. Polling for the whole
-// window, rather than one re-read at its end, catches a restore however many
-// reads it lags by, as long as it lands within the window.
-func (s *Sender) waitEmpty(ctx context.Context, ui UI, name string) error {
+// leaveFound is removeOurs for text the try found in the box rather than set:
+// the box is never touched. If it is empty now, the user may have sent the
+// text, as when the try set it.
+func leaveFound(ui UI, name string, cause error) error {
+	if stillOpen(ui, name) == nil {
+		if box, err := ui.ComposerValue(); err == nil && box == "" {
+			return goneFromBox(name, cause)
+		}
+	}
+	return mark(errRemoved, fmt.Errorf("%w. The text was already in chat %q's message box before this try, which did "+
+		"not touch the box", cause, name))
+}
+
+// goneFromBox is the result when the text read back in the box and then left
+// it without a press of the server's: the user may have sent it.
+func goneFromBox(name string, cause error) error {
+	return mark(ErrMaybeSent, mark(errLeftBox, fmt.Errorf("%w. The text was in chat %q's message box and has gone "+
+		"from it without this server pressing send, so the user may have sent it; it is never sent again", cause, name)))
+}
+
+// waitEmpty requires the message box to read empty, or exactly the message's
+// text, on every poll for the settle window. WhatsApp restores a chat's saved
+// draft into the box a moment after the chat opens, possibly after the title
+// has already changed, so one empty read is not proof the box will stay
+// empty. Polling for the whole window, rather than one re-read at its end,
+// catches a restore however many reads it lags by, as long as it lands within
+// the window.
+func (s *Sender) waitEmpty(ctx context.Context, ui UI, name, text string) error {
 	deadline := time.Now().Add(s.env.Settle)
 	for {
 		current, err := ui.ComposerValue()
 		if err != nil {
 			return uiError("read the message box", err)
 		}
-		if current != "" {
-			return chatHasText(fmt.Errorf("the message box in chat %q has text, which may be the user's; it was left as is, "+
-				"and the message waits until the user sends or clears it", name))
+		if current != "" && current != text {
+			return chatHasText(fmt.Errorf("the message box in chat %q has text other than this message's, which may be "+
+				"the user's; it was left as is, and the message waits until the user sends or clears it", name))
 		}
 		if !time.Now().Before(deadline) {
 			return nil

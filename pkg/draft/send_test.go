@@ -49,7 +49,11 @@ const (
 	opScroll = "ScrollRowIntoView"
 	opSet    = "SetComposerValue"
 	opSend   = "PressSend"
+	opButton = "SendButtonState"
 )
+
+// daveDraft is Dave's saved draft in the fixture.
+const daveDraft = "hi"
 
 // usersWords stands for text the user typed, which must never be touched.
 const usersWords = "the user's words"
@@ -120,6 +124,11 @@ type fakeApp struct {
 	// beforeSend runs at the start of each PressSend, to model the user
 	// arriving just before the press.
 	beforeSend func(a *fakeApp)
+	// The send button shows while the open chat's box holds text, after
+	// buttonLag reads of it; button, when set, is what every read finds.
+	buttonLag   int
+	buttonReads int
+	button      *ax.SendButton
 }
 
 func (a *fakeApp) record(ui int, op, arg string) error {
@@ -356,6 +365,9 @@ func (u *fakeUI) PressSend() error {
 	if err != nil && !errors.Is(err, ax.ErrPressUncertain) {
 		return err
 	}
+	if !u.app.buttonShowing() {
+		return fmt.Errorf("%w: send button", ax.ErrNotFound)
+	}
 	if box := u.app.composers[u.app.title]; box != "" && !u.app.sendIgnored {
 		if u.app.onSend != nil {
 			u.app.onSend(u.app.title, box)
@@ -363,6 +375,34 @@ func (u *fakeUI) PressSend() error {
 		u.app.composers[u.app.title] = ""
 	}
 	return err
+}
+
+// buttonShowing reports whether the send button shows as one pressable button
+// now, as far as the lag and the override say; the box is not consulted.
+func (a *fakeApp) buttonShowing() bool {
+	if a.button != nil {
+		return a.button.Ready()
+	}
+	return a.buttonReads > a.buttonLag
+}
+
+// SendButtonState models reading the send button: it shows as one pressable
+// button while the open chat's box holds text, once buttonLag reads have
+// passed.
+func (u *fakeUI) SendButtonState() (ax.SendButton, error) {
+	u.app.mu.Lock()
+	defer u.app.mu.Unlock()
+	if err := u.app.record(u.id, opButton, ""); err != nil {
+		return ax.SendButton{}, err
+	}
+	u.app.buttonReads++
+	if u.app.button != nil {
+		return *u.app.button, nil
+	}
+	if u.app.composers[u.app.title] == "" || u.app.buttonReads <= u.app.buttonLag {
+		return ax.SendButton{}, nil
+	}
+	return ax.SendButton{Matches: 1, IsButton: true, Pressable: true}, nil
 }
 
 func (u *fakeUI) PressArchived() error {
@@ -497,7 +537,7 @@ func newHarness(t *testing.T) *harness {
 			idMarked:    {ID: idMarked, Name: "Zoë 🎉 \"Q\"", Type: store.TypeGroup},
 		},
 		phones: map[int64]string{idAlice: "447700900001", idDave: "447700900004", idUnreadble: "447700900006"},
-		drafts: map[int64]string{idDave: "hi"},
+		drafts: map[int64]string{idDave: daveDraft},
 		dErrs:  map[int64]error{idUnreadble: store.ErrUnreadableDraft},
 	}
 	h.env = &Env{
@@ -992,7 +1032,7 @@ func TestErrorsNameTheFix(t *testing.T) {
 		{"no window", func(h *harness) { h.app.window = false }, idAlice, "open a WhatsApp window"},
 		{"active", func(h *harness) { h.front, h.idle = ax.BundleID, 1 }, idAlice, "only while WhatsApp is in the background"},
 		{"saved draft", func(*harness) {}, idDave, "sends or clears it"},
-		{"composer", func(h *harness) { h.app.composers[nameTeam] = "x" }, idTeam, "sends or clears it"},
+		{"composer", func(h *harness) { h.app.composers[nameTeam] = usersWords }, idTeam, "sends or clears it"},
 		{"duplicate", func(*harness) {}, idTwinA, "rename one"},
 		{"unknown chat", func(*harness) {}, 999, "list_chats"},
 		{"not visible", func(*harness) {}, idHidden, "open or pin it"},

@@ -27,7 +27,8 @@ var (
 	// waits (no such chat, a name that cannot identify it, no row to press).
 	ErrCannotSend = errors.New("the message cannot be sent to this chat")
 	// ErrNoSendButton: WhatsApp's send button was not found as exactly one
-	// pressable button, so nothing was pressed. Waiting does not fix it.
+	// pressable button, so nothing was pressed. The message is tried again,
+	// up to maxSendAttempts, since the button has shown on other tries.
 	ErrNoSendButton = errors.New("WhatsApp's send button was not found")
 	// ErrMaybeSent: the message may have been sent, because the send button's
 	// press ran and returned an error, or because the text read back in the
@@ -37,8 +38,9 @@ var (
 	// ErrTextLeft: the text was set in a message box, a later check stopped
 	// the send, and the text could not be removed. It may still be there.
 	ErrTextLeft = errors.New("the text may still be in a message box")
-	// errRemoved: the text was set, a later check stopped the send, and the
-	// box was emptied again (or the text never landed). Nothing is left.
+	// errRemoved: a check stopped the send before the press, and no text this
+	// try put in the box is left there: it was emptied again, it never landed,
+	// or the try found the text already in the box and left it as it was.
 	errRemoved = errors.New("the text was removed from the message box")
 	// errLeftBox: the text read back in the box and then left it without a
 	// press by the server, so the user may have sent it. Always also
