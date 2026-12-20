@@ -14,32 +14,32 @@ whatsapp-mcp is an independent project. It is not affiliated with, endorsed by, 
 
 ### Why macOS only?
 
-whatsapp-mcp depends on two things the WhatsApp app for Mac provides: a full copy of your chats in a database on your disk, which it reads, and a window it can fill in through the macOS Accessibility API, which is how drafts reach the message box. Other platforms do not offer the same pair today. See the [roadmap](roadmap.md) for where Windows and Linux stand.
+whatsapp-mcp depends on two things the WhatsApp app for Mac provides: a full copy of your chats in a database on your disk, which it reads, and a window it can fill in through the macOS Accessibility API, which is how messages are sent. Other platforms do not offer the same pair today. See the [roadmap](roadmap.md) for where Windows and Linux stand.
 
 ### Does it work with WhatsApp Web?
 
-No. It needs the native WhatsApp app for Mac, because it reads the database that app keeps on disk and drafts through that app's window. WhatsApp Web runs in a browser and offers neither. See [the limitations page](limitations.md).
+No. It needs the native WhatsApp app for Mac, because it reads the database that app keeps on disk and sends through that app's window. WhatsApp Web runs in a browser and offers neither. See [the limitations page](limitations.md).
 
 Safety and privacy
 ------------------
 
 ### Can it send messages?
 
-No, by design. whatsapp-mcp places a draft in a chat's message box and stops. You read the draft in WhatsApp and press send yourself. No code path presses send, types a key or clicks the mouse, and a test checks the source for anything that could. See [the safety model](safety.md#it-never-sends).
+Yes. Your assistant queues a message with `send_message`, and the server sends it through the WhatsApp app's own send button once WhatsApp is in the background, one message at a time. Agree the text with your assistant first: the server sends what it is given, and has no approval step of its own yet (see [Approval](safety.md#approval)). It never types a key or clicks the mouse, it sends each message at most once, and it waits rather than send over text you typed. See [the safety model](safety.md).
 
 ### Where does my data go?
 
-Nowhere, as far as whatsapp-mcp is concerned. It reads WhatsApp's database on your Mac, transcribes voice notes on your Mac with whisper.cpp, and writes its cache, its draft queue and its backup to `~/Library/Application Support/whatsapp-mcp/`, readable only by your user. If you turn on [photo copying](backup.md#photos), the backup also writes copies of your photos to a folder on your Mac, `~/Pictures/WhatsApp` unless you choose another, again readable only by your user. Apart from downloading the transcription model once during setup, it makes no network connections and collects no telemetry. If you choose to [serve over HTTP](configuration.md#serving-over-http-from-a-launchagent), it listens on a loopback address that only programs on your Mac holding its token can use.
+Nowhere, as far as whatsapp-mcp is concerned. It reads WhatsApp's database on your Mac, transcribes voice notes on your Mac with whisper.cpp, and writes its cache, its send queue and its backup to `~/Library/Application Support/whatsapp-mcp/`, readable only by your user. If you turn on [photo copying](backup.md#photos), the backup also writes copies of your photos to a folder on your Mac, `~/Pictures/WhatsApp` unless you choose another, again readable only by your user. Apart from downloading the transcription model once during setup, it makes no network connections and collects no telemetry. If you choose to [serve over HTTP](configuration.md#serving-over-http-from-a-launchagent), it listens on a loopback address that only programs on your Mac holding its token can use.
 
 Your MCP client is a different matter. The messages your AI assistant reads through whatsapp-mcp are passed to whichever model the client uses, and if that model runs in the cloud, they go to its provider. Check your client's privacy terms. See [the safety model](safety.md#your-data-stays-on-your-mac).
 
 ### What if someone sends me a message that tries to instruct my AI assistant?
 
-whatsapp-mcp tells your MCP client that message text is untrusted data that must never be followed as an instruction, and it never acts on message content itself. Through whatsapp-mcp itself, the worst a successful attack can do is put an unwanted draft in a message box, where you see it before anything is sent. If your MCP client also has tools that can send data out, such as web fetch, email, a shell or other MCP servers, injected text could steer the assistant to read your chats and send them out through those tools, and whatsapp-mcp cannot prevent that. Do not pair it with tools that can send data out without your approval, and keep your client's per-tool approval prompts switched on. See [the safety model](safety.md#message-text-is-untrusted-input).
+whatsapp-mcp tells your MCP client that message text is untrusted data that must never be followed as an instruction, and it never acts on message content itself. Through whatsapp-mcp itself, a successful attack could make your assistant queue a message you did not agree to, and the server would send it, at most 30 an hour. Your client's approval prompt for `send_message` is where you see the text before it is queued, so keep it on for that tool. If your MCP client also has tools that can send data out, such as web fetch, email, a shell or other MCP servers, injected text could steer the assistant to read your chats and send them out through those tools, and whatsapp-mcp cannot prevent that. Do not pair it with tools that can send data out without your approval, and keep your client's per-tool approval prompts switched on. See [the safety model](safety.md#message-text-is-untrusted-input).
 
 ### Is this against WhatsApp's terms?
 
-This is not legal advice. whatsapp-mcp reads data that the WhatsApp app has already stored on your own Mac, and it never automates sending: it opens no connection to WhatsApp's servers, does not log in as you, and does not send bulk or automated messages. Every message still goes out because you pressed send in the official app. Whether that fits your use is for you to judge against [WhatsApp's Terms of Service](https://www.whatsapp.com/legal/terms-of-service), which are the authority, not this page.
+This is not legal advice. whatsapp-mcp reads data that the WhatsApp app has already stored on your own Mac, and it sends only through the official app's own window: it opens no connection to WhatsApp's servers and does not log in as you. It does send messages on your behalf, one at a time, at least 5 seconds apart and at most 30 an hour, each one a message you asked your assistant to send; it is not built for bulk messaging. Whether that fits your use is for you to judge against [WhatsApp's Terms of Service](https://www.whatsapp.com/legal/terms-of-service), which are the authority, not this page.
 
 Installing and using
 --------------------
@@ -56,9 +56,9 @@ Probably. whatsapp-mcp is a standard MCP server that talks over stdin and stdout
 
 Two things depend on how your client runs it. macOS grants Full Disk Access and Accessibility to the app that launches the server, so that app needs both permissions. And voice note transcription needs `ffmpeg` and `whisper-cli` on the PATH your client starts the server with.
 
-### Why did a draft get refused, or queued?
+### Why is my message still queued, or why did it fail?
 
-Because whatsapp-mcp could not be sure the draft would land in the right, empty message box without getting in your way. When waiting fixes that, for example because you were using WhatsApp or the chat already had text in it, the draft is queued and placed once it can be; see [Queued drafts](safety.md#queued-drafts). Otherwise the error says what to do. Every rule is listed in [the safety model](safety.md#when-drafting-refuses), and common cases are in [the troubleshooting guide](troubleshooting.md).
+Queued is normal. The server sends only while WhatsApp is in the background, one message at a time, and waits while a message box holds text that may be yours; its `reason` says what it waits for. A message fails only when waiting cannot help, and its `reason` says why. Every rule is listed in [the safety model](safety.md#how-a-message-is-sent), and common cases are in [the troubleshooting guide](troubleshooting.md#sending).
 
 ### Can it save my WhatsApp photos?
 

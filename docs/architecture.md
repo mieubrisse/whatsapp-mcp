@@ -1,7 +1,7 @@
 Architecture
 ============
 
-whatsapp-mcp is one Go binary for macOS with commands such as `serve` and `backup`. `whatsapp-mcp serve` is the MCP server your MCP client starts and talks to over stdin and stdout, or, with `--http`, a long-running server that clients reach over local HTTP. `whatsapp-mcp backup` copies WhatsApp's messages into a private database, and an hourly launchd job runs it through a small launcher program. This page shows how the pieces fit, what `draft_message` checks before it touches WhatsApp, and where each file lives on disk.
+whatsapp-mcp is one Go binary for macOS with commands such as `serve` and `backup`. `whatsapp-mcp serve` is the MCP server your MCP client starts and talks to over stdin and stdout, or, with `--http`, a long-running server that clients reach over local HTTP. `whatsapp-mcp backup` copies WhatsApp's messages into a private database, and an hourly launchd job runs it through a small launcher program. This page shows how the pieces fit, how a queued message is sent, and where each file lives on disk.
 
 For the reasoning behind these choices, see [the design decisions page](design.md). For the guarantees they add up to, see [the safety model](safety.md).
 
@@ -33,8 +33,8 @@ flowchart LR
 
     subgraph state["~/Library/Application Support/whatsapp-mcp"]
         cache[("transcripts.sqlite")]
-        queue[("drafts.sqlite")]
-        lock["draft.lock"]
+        queue[("outbox.sqlite")]
+        lock["draft.lock<br/>send-queue.lock"]
     end
 
     macos["macOS: lsappinfo, ioreg, open -g"]
@@ -58,11 +58,11 @@ flowchart LR
 
 | Component | What it does |
 |---|---|
-| `pkg/commands/serve` | Defines the nine MCP tools (`list_chats`, `read_chat`, `search_messages`, `find_contact`, `draft_message`, `draft_status`, `list_drafts`, `update_draft`, `cancel_draft`) and the instructions the server sends to the client. See `tools.go`. It also runs the draft queue's worker. |
+| `pkg/commands/serve` | Defines the nine MCP tools (`list_chats`, `read_chat`, `search_messages`, `find_contact`, `send_message`, `message_status`, `list_messages`, `update_message`, `cancel_message`) and the instructions the server sends to the client. See `tools.go`. It also runs the send queue's worker. |
 | `pkg/store` | Opens WhatsApp's `ChatStorage.sqlite` and `ContactsV2.sqlite` read-only and answers every query. `list_chats` and `find_contact` show only the chats WhatsApp's own chat list shows (status sessions and broadcasts are left out). |
 | `pkg/transcribe` | Turns voice notes into text with ffmpeg and whisper.cpp on your Mac, and caches each transcript so a note is transcribed once. |
-| `pkg/draft` | The drafting procedure: every refusal check, the cross-process lock, navigation, and read-back verification. |
-| `pkg/draft/ax` | The cgo layer over the macOS Accessibility API. It reads element attributes, presses chat-list rows, and sets the message box's value. Nothing else. |
+| `pkg/draft` | The send queue and the sending procedure: every check, the cross-process locks, navigation, read-back, the press, pacing and confirmation. The package keeps its name from when it placed drafts. |
+| `pkg/draft/ax` | The cgo layer over the macOS Accessibility API. It reads element attributes, presses chat-list rows and the send button, scrolls the chat list, and sets the message box's value. Nothing else. |
 | `pkg/backup`, `pkg/commands/backup` | The `backup` command and the backup database it writes. |
 | `pkg/commands/httpagent` | The `http` command: installs `serve --http` as a LaunchAgent from its own copy of the binary, prints the header clients send, and records the tokens of other machines that reach the server through a proxy (`http client`). `serve --http` itself is in `pkg/commands/serve/http.go`, and its client tokens in `clients.go`. See [the configuration guide](configuration.md#serving-over-http-from-a-launchagent). |
 | `cmd/whatsapp-mcp-backup` | The launcher launchd runs every hour. It holds the Full Disk Access grant and starts `whatsapp-mcp backup` as a child process. |
@@ -74,153 +74,140 @@ Reading is a straight line: the client calls `list_chats`, `read_chat`, `search_
 
 Message text and transcripts are capped at 4,000 characters in tool output, with ` [truncated]` marking a cut.
 
-Drafting is where the care goes, because it is the only tool that touches the WhatsApp app.
+Sending is where the care goes, because it is the only thing that touches the WhatsApp app. It is split in two: the tools only queue and report, and a worker in the server sends.
 
-`draft_message`, step by step
------------------------------
+| Tool | What it does |
+|---|---|
+| `send_message(chat_id, text)` | Checks that the message could ever be sent (non-empty text, a real chat the user can type into, a name no other chat shares), queues it, and returns at once with its id, state `queued` and the check-back hint. It never touches WhatsApp. A message that can never be sent is refused here and nothing is queued. |
+| `message_status(id)` | The message's state, reason, times and check-back hint. |
+| `list_messages()` | Every message still `queued` or `sending`, and every one finished in the last 24 hours, oldest first. |
+| `update_message(id, text)` | Changes the text of a message that is still `queued`. It keeps its place in the queue. |
+| `cancel_message(id)` | Withdraws a message that is still `queued`, so it is never sent. |
 
-`draft_message` takes a `chat_id` and the draft `text`. It refuses at the first check that fails, and each refusal comes back to the client as an error that says what you or the assistant should do next, except the refusals that waiting fixes, which queue the draft instead (see [the draft queue](#the-draft-queue)). The order below is the order of the code in `pkg/draft/draft.go`. A queued draft goes through the same steps when the server places it.
+Each returns, per message: `id`, `state`, `chat_id`, `chat_name`, `text`, `reason`, `queued_at`, `send_pressed_at` (once the send button has been, or is about to be, pressed), `resolved_at` (once finished), and, while the message is `queued` or `sending`, `whatsapp_active_for_s` and `retry_after_s`.
+
+Sending a message, step by step
+-------------------------------
+
+The worker sends a queued message through `Sender.Send` in `pkg/draft/send.go`. The steps and the reason for each are in [the safety model](safety.md#how-a-message-is-sent); this diagram shows the order and who is asked what. It stops at the first check that fails, and the queue then decides whether the message waits, is tried again or fails (see [the send queue](#the-send-queue)).
 
 ```mermaid
 sequenceDiagram
     autonumber
-    participant C as MCP client
-    participant D as draft (pkg/draft)
+    participant Q as send queue worker
+    participant S as Sender (pkg/draft)
     participant DB as WhatsApp database (read-only)
     participant M as macOS
     participant L as draft.lock
     participant W as WhatsApp (Accessibility)
 
-    C->>D: draft_message(chat_id, text)
-    Note over D: Refuse if the text is empty
-    D->>DB: Load the chat by id
-    Note over D: Refuse if no chat has that id, if it is a status or broadcast session, or if it has no name
-    D->>DB: Find listed chats with the same name
-    Note over D: Refuse if another chat has the same name
-    D->>W: Connect to the running app
-    Note over D: Refuse if WhatsApp is not running or Accessibility is not granted
-    D->>W: Is there a window, and is the chat list showing?
-    Note over D: Refuse if there is no window, or no chat list (for example, WhatsApp is locked)
-    D->>M: Which app is frontmost? (lsappinfo)
-    opt WhatsApp is frontmost, or the frontmost app is unknown
-        D->>M: Seconds since last keyboard or mouse input (ioreg)
-        Note over D: Refuse (queue) if idle time cannot be read or is under 20 seconds
-    end
-    D->>L: Take the exclusive lock
-    Note over D: Refuse if another draft holds it for more than 30 seconds
-    Note over D: Repeat the window, chat list, frontmost and idle checks under the lock
-    D->>W: Read the open chat's title
+    Q->>DB: The chat's newest message id (the baseline)
+    Q->>Q: Mark the message sending, then read its text
+    Q->>S: Send(chat_id, text, record-the-press)
+    Note over S: Refuse an empty text, an unknown, unlisted or unnamed chat, or a shared name
+    S->>W: Connect; is there a window, and is the chat list showing?
+    S->>M: Which app is frontmost? (lsappinfo)
+    Note over S: Wait if WhatsApp is, or may be, frontmost, or was within the last 10 seconds (mayNavigate)
+    S->>L: Take the exclusive lock
+    Note over S: Repeat the window, chat list and mayNavigate checks under the lock
+    S->>DB: The chat's saved draft, read twice, 2 seconds apart
+    Note over S: Wait (this chat only) unless both reads are empty and agree
+    S->>W: Read the open chat's message box
+    Note over S: Wait if it holds text: this chat only if it is the message's chat, else every message
     alt The chat is already open
-        Note over D: No navigation (the live message box is checked below)
-    else Another chat must be opened
-        D->>M: Which app is frontmost? (lsappinfo)
-        Note over D: Refuse (queue) if WhatsApp is, or may be, frontmost, however idle the Mac is, or was within the last 10 seconds (mayNavigate)
-    end
-    alt The chat has a phone number, and is not open
-        D->>DB: Does the chat have a saved, unsent draft? (read twice, 2 seconds apart)
-        Note over D: Refuse if it has one, or one that cannot be read (the link would erase it); queue if the two reads differ
-        D->>W: Read the open chat's message box
-        Note over D: Refuse if it holds text (the link could erase it)
-        Note over D: Repeat the frontmost, idle and mayNavigate checks
-        D->>M: open -g whatsapp://send?phone=DIGITS (opens the chat in the background)
-    else No phone number (groups and some contacts), and not open
-        D->>DB: Does the chat have a saved, unsent draft? (read twice, 2 seconds apart)
-        Note over D: Refuse if it has one, or one that cannot be read; queue if the two reads differ
-        Note over D: Repeat the frontmost, idle and mayNavigate checks
-        D->>W: Read the visible chat-list rows
-        Note over D: Refuse if two visible rows have the chat's name
-        opt Row not visible and the chat is archived
-            D->>W: Press the Archived entry, then look for the row again
-            Note over D: Refuse if the Archived entry is not visible
-        end
-        opt Row still not visible
-            loop Up to 1,500 times, until the row shows or the list stops moving
-                Note over D: Stop if WhatsApp is frontmost, or was in the last 10 seconds
-                D->>W: Scroll the last visible row fully into view (AXScrollToVisible), read the rows again
-            end
-        end
-        Note over D: Refuse if the row is still not visible
-        Note over D: Repeat the frontmost, idle and mayNavigate checks
-        D->>W: Press the chat's row
-        opt The list was scrolled
-            D->>W: Scroll it back until the row first on screen before is first again
-        end
-        opt The Archived list was opened above
-            D->>W: Press the Archived list's Back button (best effort, also when the row was not found; skipped if WhatsApp is in front)
-        end
+        Note over S: No navigation
+    else The chat has a phone number
+        S->>M: open -g whatsapp://send?phone=DIGITS (after mayNavigate)
+    else No phone number (groups and some contacts)
+        S->>W: Find the row: Archived entry for an archived chat, scroll the list if needed (mayNavigate before each step)
+        S->>W: Press the chat's row, then scroll back and press Back as needed
     end
     loop Up to 5 seconds
-        D->>W: Read the open chat's title
+        S->>W: Read the open chat's title
     end
-    Note over D: Stop if the title never matches. The message box is not touched
+    Note over S: Stop if the title never matches. The message box is not touched
     loop For a 500 ms settle window
-        D->>W: Read the message box
+        S->>W: Read the message box
     end
-    Note over D: Refuse if the box holds text at any read (WhatsApp can restore a saved draft a moment after opening)
-    D->>W: Re-read the title
-    Note over D: Stop if WhatsApp switched chats
-    D->>W: Set the message box's value (once)
+    Note over S: Wait (this chat only) if the box holds text at any read
+    Note over S: Re-read the title; mayNavigate
+    S->>W: Set the message box's value (once)
     loop Up to 5 seconds
-        D->>W: Read the message box back
+        S->>W: Read the message box back
     end
-    Note over D: Fail if it never reads back exactly as the draft
-    D->>W: Re-read the title
-    Note over D: Fail, and warn the draft may be in the wrong chat, if WhatsApp switched chats
-    D->>L: Release the lock
-    D-->>C: id, state: placed, chat_id, chat_name, text, placed_text, verified: true
+    Note over S: Last checks: not stopping, mayNavigate, the title, the box holds exactly the text
+    S->>Q: Record the press (pressed_at) in outbox.sqlite
+    Note over S: If the record fails, nothing is pressed
+    S->>W: Press ChatBar_SendButton (AXPress)
+    S->>L: Release the lock
+    S-->>Q: Pressed, or why not
+    Note over Q: Later passes look for the message in WhatsApp's database, after the baseline
 ```
+
+If a check fails after the text is set and before the press, the box is emptied, but only while the chat is still open and its box holds exactly the text the server set. If it holds anything else, it is left alone, and the message fails with a warning to check the chat.
 
 A few things the diagram compresses:
 
-- **The lock is a file lock** (`flock`) on `draft.lock` in the state directory, so it serialises drafts across every `serve` process on your Mac, not only within one. Each MCP client session usually starts its own server process, and two drafts at once would race the single WhatsApp window.
-- **The frontmost app is read from LaunchServices** (`/usr/bin/lsappinfo`) in a fresh process each time. If it cannot be determined, the code treats it as possibly WhatsApp. Each read that finds WhatsApp (or cannot tell) is recorded, in memory shared by the server's tool calls and its queue worker, as the last time WhatsApp was seen in front; `mayNavigate` (`pkg/draft/foreground.go`) opens no other chat within 10 seconds of it. A server counts WhatsApp as seen in front when it starts. Idle time is `HIDIdleTime` from `/usr/sbin/ioreg`, which counts keyboard and mouse input to the whole Mac.
+- **The locks are file locks** (`flock`) in the state directory, so they hold across every `serve` process on your Mac, not only within one. Each MCP client session usually starts its own server process. `send-queue.lock` lets one process at a time work the queue; `draft.lock` serialises every use of the WhatsApp window. It keeps its name from the drafting builds, so an older server still running cannot race a newer one for the window.
+- **The frontmost app is read from LaunchServices** (`/usr/bin/lsappinfo`) in a fresh process each time. If it cannot be determined, the code treats it as possibly WhatsApp. Each read that finds WhatsApp (or cannot tell) is recorded, in memory shared by the server's tool calls and its queue worker, as the last time WhatsApp was seen in front; `mayNavigate` (`pkg/draft/foreground.go`) lets nothing be opened or sent within 10 seconds of it. A server counts WhatsApp as seen in front when it starts. Idle time (`HIDIdleTime` from `/usr/sbin/ioreg`) is read only for the check-back hint: sending waits for WhatsApp to be in the background however idle the Mac is.
 - **Names are compared exactly**, after stripping the invisible left-to-right and right-to-left marks WhatsApp puts in some labels and the surrounding spaces.
-- **The link is `open -g`**, which opens the chat without bringing WhatsApp forward. It only works for one-to-one chats with a known phone number. Everything else is opened by pressing its row in the chat list, which only exposes the rows currently on screen, so drafting scrolls the list to bring a row into view. See [the limitations page](limitations.md#chats-far-down-the-chat-list).
+- **The link is `open -g`**, which opens the chat without bringing WhatsApp forward. It only works for one-to-one chats with a known phone number. Everything else is opened by pressing its row in the chat list, which only exposes the rows currently on screen, so the server scrolls the list to bring a row into view. See [the limitations page](limitations.md#chats-far-down-the-chat-list).
+- **The send button is found by its identifier**, `ChatBar_SendButton`, and must be the one such element, with the button role and `AXPress`. This has not yet been verified on real WhatsApp; see [the safety model](safety.md#the-send-button).
 
-The draft queue
----------------
+The send queue
+--------------
 
-`draft_message` never makes the assistant wait for you to stop using WhatsApp. It records every draft in `drafts.sqlite` in the state directory, gives it an id, and tries to place it at once, unless an earlier draft for the same chat is still queued or placed. If the attempt is refused only because you are using WhatsApp, because a message box holds text, or because another draft is in progress, the draft stays queued and `draft_message` returns at once with state `queued`. Any other refusal is returned as an error and nothing is queued. The code is `pkg/draft/queue.go`.
+`send_message` records each message in `outbox.sqlite` in the state directory and returns at once; it never waits for WhatsApp. The old drafting builds' `drafts.sqlite` is never read, so nothing they queued for you to review is ever sent. The code is split across `pkg/draft/queue.go`, `queue_ops.go` and `queue_worker.go`.
 
-A worker in each `serve` process looks at the queue every 5 seconds. One process at a time does the work, under `draft-queue.lock`, which `draft_message`, `update_draft` and `cancel_draft` also take, so a draft is never placed twice. The code is split across `queue.go`, `queue_ops.go` and `queue_worker.go`. Each pass:
+A worker in each `serve` process looks at the queue every 5 seconds, and at once when a message is queued. One process at a time does the work, under `send-queue.lock`; another process that finds it held skips that pass. Each pass:
 
-1. Marks `failed` any draft left mid-placement by a server that stopped. Its text may be in a message box, so it is never placed again.
-2. Expires drafts queued for over 24 hours, and stops watching drafts placed over 72 hours ago with no outcome (`expired`; such a draft may still be in the box).
-3. Decides the outcome of each placed draft (below).
-4. Empties the message box of each canceled draft that is still to be emptied, if you are not using WhatsApp.
-5. Places what it can, oldest first, through `Draft` (or `Replace`, for an update to a placed draft) in `pkg/draft/draft.go`: only the oldest queued draft of each chat, and only in a chat with no draft placed or box still to be emptied. It stops at the first one that finds you using WhatsApp; one that waits only because it would open another chat while WhatsApp is in front, or just was, is passed over, so a draft for the chat already open is still placed. A placement marks the draft `placing` before it reads the text to place. A refusal that waiting fixes leaves the draft queued; so does WhatsApp not running, having no window, being locked, or Accessibility not being granted. A refusal waiting cannot fix (`ErrCannotPlace`), or a draft that was set but did not verify, marks it `failed` with the error as its reason. Any other refusal, made before anything was set, is tried again on later passes, three tries in all, then marks it `failed`. An update that fails leaves the earlier text in the box, and the draft `placed` with its earlier text.
+1. Deletes messages that finished over 7 days ago: the database holds their text.
+2. Marks `failed` any message left `sending` with no press recorded, by a server that stopped mid-send. Its text may be in a message box, so it is never tried again.
+3. Expires messages queued for over 24 hours.
+4. Confirms each message whose send button was pressed (below). While any is still being confirmed, nothing else is sent.
+5. Checks pacing: at least 5 seconds since the last press (`minSendGap`), and fewer than 30 presses in the last hour (`maxSendsPerHour`), counting every press recorded in the database whatever became of it. Otherwise every queued message waits, with the reason.
+6. Makes at most one send attempt, on the oldest queued message of the first chat whose head may go (the head-of-line rule below). The attempt marks the message `sending`, with the baseline, in a write that applies only while it is `queued`, and only then reads its text.
 
-`update_draft` and `cancel_draft` wait up to 30 seconds for `draft-queue.lock`. If it is still held, a draft that is only queued (not in any message box) is changed or canceled anyway, by one database write that applies only while the draft is still `queued`; anything else is refused with nothing changed and a time to try again.
+The result of an attempt:
 
-The worker stops with the server: on shutdown it finishes or abandons the draft in hand (a draft stopped before its text was set goes back to the queue), and the server waits up to 10 seconds for it before closing the queue.
+- **Pressed**: the message stays `sending` while it is confirmed.
+- **The press returned an error**: the message may have gone, so it stays `sending` and is confirmed like any other. It is never pressed again.
+- **A wait** (WhatsApp in front, text in a box, WhatsApp out of reach, the lock): the message goes back to `queued` with the reason.
+- **Text may be left in a box, the message can never be sent, or the send button was not found**: `failed` at once.
+- **Anything else, with nothing pressed**: back to `queued`, and tried again; the third failed try marks it `failed`. A wait does not count as a try.
+
+The worker stops with the server: on shutdown it finishes the attempt in hand and records its result (an attempt stopped before the press goes back to the queue), and the server waits up to 10 seconds for it before closing the queue.
+
+### Order and the head-of-line rule
+
+- One send attempt at a time, across every chat and every server process.
+- Messages to one chat go strictly in the order queued. A later message to a chat is not tried while an earlier one is queued; its reason says it waits for an earlier message.
+- When the oldest queued message of a chat waits only because of text in that chat's own message box or saved draft, it holds up that chat alone, and the pass moves on to the oldest message of the next chat. Every other wait holds up the whole queue: the pass stops there, and every later message gets the same reason.
 
 ### Lifecycle and outcomes
 
-A draft moves `queued` → `placed` → `sent`, `sent_edited`, `cleared` or `expired`. It can also end `canceled` (by `cancel_draft`) or `failed`. `update_draft` on a placed draft puts it back to `queued` until its new text is placed, or straight back to `placed` with the new text when that can happen at once; [the safety model](safety.md#changing-a-placed-draft) gives the rules for changing or emptying a box the server wrote to.
+A message moves `queued` → `sending` → `sent`, `unconfirmed` or `failed`. While `queued` it can also end `canceled` (by `cancel_message`) or `expired`.
 
-When it places a draft, the server records the chat's highest message id (`ZWAMESSAGE.Z_PK`). After that, each pass:
+| State | Meaning |
+|---|---|
+| `queued` | Waiting its turn. `reason` says what it waits for. `update_message` and `cancel_message` work. |
+| `sending` | An attempt is under way, or the send button was pressed and the message is being confirmed. It can no longer be changed or canceled. |
+| `sent` | A message from you with this text appeared in the chat after the press. |
+| `unconfirmed` | The send button was pressed (or may have been), but no matching message appeared within 60 seconds. It may or may not have gone out; check the chat. It is never sent again. |
+| `failed` | It could not be sent. `reason` says why, and whether its text may be left in the chat's message box. |
+| `canceled` | Withdrawn with `cancel_message` while queued. |
+| `expired` | Still queued 24 hours after it was queued. |
 
-- **`sent`**: a message you sent in that chat (`ZISFROMME`), with an id above the recorded one, has the text the server last placed, ignoring surrounding spaces.
-- Otherwise it reads the chat's message box: the live box through Accessibility when that chat is the one open in WhatsApp, else the draft WhatsApp saved for the chat (`ZSAVEDINPUT`). When the box has read empty for 15 seconds in a row (WhatsApp may save a chat's draft a moment after you leave it):
-  - **`sent_edited`**: you sent at least one message in the chat since the draft was placed, with other text, most likely the draft after you edited it;
-  - **`cleared`**: you sent nothing.
+Before each attempt, the worker records the chat's highest message id (`ZWAMESSAGE.Z_PK`) as the baseline. A message is `sent` when a message you sent in that chat (`ZISFROMME`), with an id above the baseline, has the same text, ignoring surrounding white space and line-ending style. Not seen within 60 seconds (`confirmTimeout`) of the press, it is `unconfirmed`. How long WhatsApp takes to write a sent message to its database has not been measured.
 
-What this cannot tell apart, or has not been measured:
-
-- Clearing the draft and sending something unrelated reads as `sent_edited`.
-- Sending the draft from your phone while the Mac's box still holds it reads as `sent` once the message syncs; the box keeps the text.
-- Whether WhatsApp keeps a draft placed through Accessibility as a saved draft when you leave the chat has not been measured. If it does not, the draft is gone from the box, and it reads as `cleared`, which is what happened to it.
-- Whether a sent message's `ZTEXT` always equals the box's text byte for byte has not been measured; if WhatsApp changes the text on sending, a sent draft reads as `sent_edited`.
-- An unreadable saved draft is not an empty box, so such a draft stays `placed` until it expires.
-
-Each placement and outcome is logged with the draft id, the chat id and the durations from queueing to placement and from placement to the outcome (never the text or the chat's name), so the hint below can be checked against real waits.
+Each queueing, press and outcome is logged with the message id, the chat id, the state and the durations from queueing to the press and to the outcome; never the text, the chat's name or the reason.
 
 ### The check-back hint
 
-`draft_message`, `draft_status` and `list_drafts` return, for a draft still queued or placed, `whatsapp_active_for_s` and `retry_after_s`:
+For a message still `queued` or `sending`, the tools return `whatsapp_active_for_s` and `retry_after_s`:
 
-- `whatsapp_active_for_s` is how long WhatsApp has been continuously in use (frontmost, with the Mac used in the last 20 seconds), as the worker has seen it, sampling every 5 seconds whatever the queue holds. It is 0 when WhatsApp is not in use.
-- `retry_after_s` follows the Copernican (Lindy) rule: a wait is likely to last about as long again as it already has. For a queued draft it is the longer of `whatsapp_active_for_s` and the time the draft has waited; for a placed draft, the time since it was placed. Either way it is kept between 60 and 1,800 seconds.
+- `whatsapp_active_for_s` is how long WhatsApp has been continuously in use (frontmost, with the Mac used in the last 20 seconds), as the worker has seen it, sampling every 5 seconds while messages are pending and every 30 seconds otherwise. It is 0 when WhatsApp is not in use.
+- `retry_after_s` follows the Copernican (Lindy) rule: a wait is likely to last about as long again as it already has. For a queued message it is the longer of `whatsapp_active_for_s` and the time the message has waited; for a message being sent, the shortest hint. Either way it is kept between 60 and 1,800 seconds.
 
 Backup data flow
 ----------------
@@ -270,7 +257,7 @@ whatsapp-mcp reads one directory it does not own and writes to one it does, plus
 
 | Path | Used for |
 |---|---|
-| `ChatStorage.sqlite` | Chats, messages, saved drafts (opened with `mode=ro`) |
+| `ChatStorage.sqlite` | Chats, messages, the drafts WhatsApp saves for each chat (opened with `mode=ro`) |
 | `ContactsV2.sqlite` | Phone numbers for contacts WhatsApp identifies by a private ID (opened with `mode=ro`) |
 | `Message/...` | Voice note audio, read by ffmpeg for transcription, and downloaded photos, read by the backup to copy them |
 
@@ -280,9 +267,10 @@ whatsapp-mcp reads one directory it does not own and writes to one it does, plus
 |---|---|
 | `transcripts.sqlite` | Voice note transcript cache, mode 0600. Shared by `serve` and `backup`. |
 | `models/ggml-large-v3-turbo.bin` | The Whisper model (about 1.6 GB). |
-| `draft.lock` | The cross-process draft lock. Holds no data. |
-| `drafts.sqlite` | The draft queue, mode 0600: each draft's chat, text, state and times. Finished drafts are deleted after 7 days. Shared by every `serve` process. |
-| `draft-queue.lock` | The lock that lets one process at a time place a queued draft. Holds no data. |
+| `draft.lock` | The cross-process lock every use of the WhatsApp window takes. Holds no data. |
+| `outbox.sqlite` | The send queue, mode 0600: each message's chat, chat name, text, state, reason and times. Finished messages are deleted after 7 days. Shared by every `serve` process. |
+| `send-queue.lock` | The lock that lets one process at a time work the send queue. Holds no data. |
+| `drafts.sqlite`, `draft-queue.lock` | Left by drafting builds, if you ran one. Never read; safe to delete once no such server runs. |
 | `backup.sqlite` | The backup, mode 0600. |
 | `backup-snapshot.sqlite` | A complete copy of the backup, mode 0600, replaced after each run that worked. |
 | `backup-photos` | Present only while photo copying is on; holds the absolute path of the photos folder. |

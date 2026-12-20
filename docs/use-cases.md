@@ -79,41 +79,36 @@ Which WhatsApp chat has the number +44 7700 900123?
 
 These use `find_contact`, which finds chats by part of a name or by a phone number, archived chats included. A number is matched on its digits, and WhatsApp stores numbers with their country code, so leave out a leading 0. For each match it returns the chat's ID, name and type (a one-to-one chat or a group), and whether WhatsApp has a phone number for it. The assistant uses the ID with the other tools. It does not return the phone number itself.
 
-Drafting a reply
-----------------
+Sending a reply
+---------------
 
 ```text
-Draft a reply to Sam saying I can make Thursday at 7 and will bring the tickets.
+Send Sam a reply saying I can make Thursday at 7 and will bring the tickets. Show me the text first.
 ```
 
 ```text
-Read my chat with the Five-a-side group, then draft a reply confirming I'm in for Saturday.
+Read my chat with the Five-a-side group, then send a reply confirming I'm in for Saturday. Check the wording with me before you send it.
 ```
 
-These use `find_contact` or `list_chats` to find the chat, then `draft_message`. The draft is placed in WhatsApp's message box for that chat, and never sent. You read it in WhatsApp, change it if you like, and send it yourself. whatsapp-mcp has no way to send a message. See [the limitations page](limitations.md#no-sending-by-design).
+These use `find_contact` or `list_chats` to find the chat, then `send_message`. The server has no approval step of its own, so agree the exact text and chat with the assistant before it calls `send_message`, or keep your MCP client's approval prompt on for that tool. See [the safety model](safety.md#approval).
 
-After placing the text, `draft_message` reads the message box back and checks the chat's title, and reports `verified` only when both match. If you are using WhatsApp, or the chat already has text in its message box, the draft is queued instead, and placed by itself once it safely can be: the assistant can move on and tell you the draft will appear. It refuses rather than risk the wrong chat or your own text, so a draft can fail with a reason, for example:
+`send_message` only queues the message and returns at once. The server sends it by itself when it safely can: not while you are using WhatsApp, not while the chat has text in its message box, at least 5 seconds after the last send and no more than 30 in an hour. It then checks WhatsApp's own database to confirm the message went out. If it cannot be sure, it marks the message `unconfirmed` and never sends it again. [The safety model](safety.md#how-a-message-is-sent) describes each step and why a message waits or fails.
 
-- WhatsApp is not open, or has no window open.
-- Two chats share the chat's name.
-
-[The safety model](safety.md#when-drafting-refuses) lists every refusal and what to do about each.
-
-Each draft gets an id, so you or the assistant can follow it up:
+Each message gets an id, so you or the assistant can follow it up:
 
 ```text
-Did I send the draft to Sam?
+Did my message to Sam go out?
 ```
 
 ```text
-Change the draft to Sam: say 7:30, not 7.
+Change the message to Sam before it goes: say 7:30, not 7.
 ```
 
 ```text
-Which drafts are still waiting? Cancel the one to the Five-a-side group.
+Which messages are still waiting? Cancel the one to the Five-a-side group.
 ```
 
-These use `draft_status`, `list_drafts`, `update_draft` and `cancel_draft`. A draft is `queued`, `placed` (in the message box), then `sent`, `sent_edited`, `cleared` or `expired`. `update_draft` and `cancel_draft` change or empty a placed draft's message box only while it still holds exactly the text the server put there, so anything you typed is left alone. See [the draft queue](architecture.md#the-draft-queue).
+These use `message_status`, `list_messages`, `update_message` and `cancel_message`. A message is `queued`, then `sending`, then `sent`, `unconfirmed` or `failed`; a queued message can instead be `canceled`, or `expired` after 24 hours. `update_message` and `cancel_message` work only while the message is still queued. While a message waits, its `reason` says why and `retry_after_s` says when it is worth checking again. See [the send queue](architecture.md#the-send-queue).
 
 Working with the hourly backup
 ------------------------------
