@@ -100,14 +100,17 @@ func (f *foreground) awayFor() (time.Duration, bool) {
 // and returns the wording that says so; otherwise it returns "".
 func (e *Env) inFront() string {
 	front := e.Frontmost()
+	inFront := front == ax.BundleID || front == ""
 	if e.front != nil {
+		// A sighting is recorded before the check that counts it, so a
+		// concurrent mayNavigate never sees the check without the sighting.
+		if inFront {
+			e.front.seen()
+		}
 		e.front.checkedNow()
 	}
-	if front != ax.BundleID && front != "" {
+	if !inFront {
 		return ""
-	}
-	if e.front != nil {
-		e.front.seen()
 	}
 	if front == "" {
 		return "the frontmost app cannot be determined (it may be WhatsApp)"

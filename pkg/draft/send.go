@@ -668,7 +668,8 @@ func (s *Sender) waitForTitle(ctx context.Context, ui UI, name string) error {
 // checks, records the press, makes the last checks again, and presses the
 // send button. From the set on, any failure before the press empties the box
 // if it holds exactly text (removeOurs), so no text of this server's is left
-// behind unreported.
+// behind unreported. Once the text has read back, a box found empty means the
+// user may have sent it themselves, so the message is treated as maybe sent.
 func (s *Sender) setAndPress(ctx context.Context, ui UI, name, text string, press PressRecord) error {
 	// Nothing slow (no subprocess) between these reads and the set, so a chat
 	// switch has the smallest window to land in.
@@ -687,16 +688,17 @@ func (s *Sender) setAndPress(ctx context.Context, ui UI, name, text string, pres
 	}
 	if err := ui.SetComposerValue(text); err != nil {
 		// The set may have landed anyway.
-		return s.removeOurs(ctx, ui, name, text, uiError("set the message box", err))
+		return s.removeOurs(ctx, ui, name, text, false, uiError("set the message box", err))
 	}
-	if err := s.readBack(ctx, ui, name, text); err != nil {
-		return s.removeOurs(ctx, ui, name, text, err)
+	if seen, err := s.readBack(ctx, ui, name, text); err != nil {
+		return s.removeOurs(ctx, ui, name, text, seen, err)
 	}
+	// From here the text has read back in the box.
 	if err := s.lastChecks(ctx, ui, name, text); err != nil {
-		return s.removeOurs(ctx, ui, name, text, err)
+		return s.removeOurs(ctx, ui, name, text, true, err)
 	}
 	if err := press.Record(); err != nil {
-		return s.removeOurs(ctx, ui, name, text, fmt.Errorf("record the send before pressing: %w", err))
+		return s.removeOurs(ctx, ui, name, text, true, fmt.Errorf("record the send before pressing: %w", err))
 	}
 	// The record may have taken a while: the same checks again, and the press
 	// straight after them.
@@ -739,35 +741,41 @@ func (s *Sender) lastChecks(ctx context.Context, ui UI, name, text string) error
 	return nil
 }
 
-// unpress takes back a recorded press that did not happen, then removes the
-// text. If the record cannot be taken back it stands, and the message is
-// treated as pressed: never sent again.
+// unpress removes the text after a recorded press that did not happen, then
+// takes the record back. The record stands when the box was found empty (the
+// user may have sent the text: ErrMaybeSent) or cannot be taken back; either
+// way the message is treated as pressed and never sent again.
 func (s *Sender) unpress(ctx context.Context, ui UI, name, text string, press PressRecord, cause error) error {
-	if err := press.Undo(); err != nil {
-		cause = fmt.Errorf("%w (and the recorded press could not be taken back: %v)", cause, err)
+	err := s.removeOurs(ctx, ui, name, text, true, cause)
+	if errors.Is(err, ErrMaybeSent) {
+		return err
 	}
-	return s.removeOurs(ctx, ui, name, text, cause)
+	if uerr := press.Undo(); uerr != nil {
+		return fmt.Errorf("%w (and the recorded press could not be taken back: %v)", err, uerr)
+	}
+	return err
 }
 
 // readBack waits for the message box to hold exactly text, then confirms the
-// chat did not change under it.
-func (s *Sender) readBack(ctx context.Context, ui UI, name, text string) error {
+// chat did not change under it. seen reports whether the box was read holding
+// exactly text.
+func (s *Sender) readBack(ctx context.Context, ui UI, name, text string) (bool, error) {
 	deadline := time.Now().Add(s.env.Timeout)
 	for {
 		got, err := ui.ComposerValue()
 		if err != nil {
-			return uiError("read back the message box", err)
+			return false, uiError("read back the message box", err)
 		}
 		if got == text {
 			// The box read is not tied to a chat: confirm the chat did not
 			// change under it.
-			return stillOpen(ui, name)
+			return true, stillOpen(ui, name)
 		}
 		if !time.Now().Before(deadline) {
-			return fmt.Errorf("the message box in chat %q did not read back exactly the text to send", name)
+			return false, fmt.Errorf("the message box in chat %q did not read back exactly the text to send", name)
 		}
 		if err := sleep(ctx, s.env.PollEvery); err != nil {
-			return err
+			return false, err
 		}
 	}
 }
@@ -777,8 +785,11 @@ func (s *Sender) readBack(ctx context.Context, ui UI, name, text string) error {
 // and its box holds exactly text, and checks the box reads back empty. The
 // result wraps cause: with errRemoved when no text of this server's is left
 // in the box (emptied, or it never landed), with ErrTextLeft when it may be.
+// If seen (the text was read back in the box) and the box is already empty,
+// the user may have sent the text by hand, so the result is ErrMaybeSent and
+// the message is never sent again: sending it would send it twice.
 // It runs even when ctx has ended, so a stopping server still cleans up.
-func (s *Sender) removeOurs(ctx context.Context, ui UI, name, text string, cause error) error {
+func (s *Sender) removeOurs(ctx context.Context, ui UI, name, text string, seen bool, cause error) error {
 	ctx = context.WithoutCancel(ctx)
 	left := func(why string) error {
 		return mark(ErrTextLeft, fmt.Errorf("%w. The text was set in chat %q's message box and %s, so it may still be "+
@@ -791,8 +802,11 @@ func (s *Sender) removeOurs(ctx context.Context, ui UI, name, text string, cause
 	switch {
 	case err != nil:
 		return left("the box could not be read to remove it")
+	case box == "" && seen:
+		return mark(ErrMaybeSent, fmt.Errorf("%w. The text was in chat %q's message box and has gone from it without "+
+			"this server pressing send, so the user may have sent it; it is never sent again", cause, name))
 	case box == "":
-		return mark(errRemoved, cause) // the set never landed, or the box was emptied
+		return mark(errRemoved, cause) // the set never landed
 	case box != text:
 		return left("the box now holds other text, which may be the user's, so it was left alone")
 	}

@@ -289,3 +289,42 @@ func TestRunSendsWithTheWatchRequired(t *testing.T) {
 		return slices.ContainsFunc(h.app.log, func(c call) bool { return c.op == opSend })
 	}, 3*queueTick, 50*time.Millisecond)
 }
+
+// TestUserSendingOurTextIsNeverSentAgain: the user brings WhatsApp forward
+// while the server's text sits in the box, before or after the press is
+// recorded, and sends it themselves. The last checks stop the press, the box
+// is found empty, and the message is confirmed from WhatsApp's database, never
+// sent a second time.
+func TestUserSendingOurTextIsNeverSentAgain(t *testing.T) {
+	for name, at := range map[string]int{"before the record": 1, "after the record": 2} {
+		t.Run(name, func(t *testing.T) {
+			qh := newQueueHarness(t)
+			afterSet := 0
+			qh.env.Frontmost = func() string {
+				qh.app.mu.Lock()
+				defer qh.app.mu.Unlock()
+				if !slices.ContainsFunc(qh.app.log, func(c call) bool { return c.op == opSet }) {
+					return otherApp
+				}
+				afterSet++
+				if afterSet != at {
+					return otherApp
+				}
+				if box := qh.app.composers[qh.app.title]; box != "" && qh.app.onSend != nil {
+					qh.app.onSend(qh.app.title, box) // the user presses Enter
+				}
+				qh.app.composers[qh.app.title] = ""
+				return ax.BundleID
+			}
+			st := qh.submit(t, idAlice, "on my way")
+			qh.tick()
+			for range 5 {
+				qh.leaveAndSettle()
+				qh.next()
+			}
+			assert.Equal(t, []string{"on my way"}, qh.sentTexts(idAlice), "sent once, by the user")
+			assert.Equal(t, StateSent, qh.status(t, st.ID).State)
+			assert.False(t, qh.app.called(opSend), "the server pressed nothing")
+		})
+	}
+}

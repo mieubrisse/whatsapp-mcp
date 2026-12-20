@@ -29,8 +29,10 @@ var (
 	// ErrNoSendButton: WhatsApp's send button was not found as exactly one
 	// pressable button, so nothing was pressed. Waiting does not fix it.
 	ErrNoSendButton = errors.New("WhatsApp's send button was not found")
-	// ErrMaybeSent: the send button's press ran and returned an error, so the
-	// message may have been sent. It must never be sent again.
+	// ErrMaybeSent: the message may have been sent, because the send button's
+	// press ran and returned an error, or because the text read back in the
+	// box and then left it without a press (the user may have sent it). It
+	// must never be sent again.
 	ErrMaybeSent = errors.New("the message may have been sent")
 	// ErrTextLeft: the text was set in a message box, a later check stopped
 	// the send, and the text could not be removed. It may still be there.

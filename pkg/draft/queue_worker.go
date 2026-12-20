@@ -320,6 +320,15 @@ func (q *Queue) record(ctx context.Context, e *entry, sendErr error, pressed, st
 		zap.L().Info("message send pressed", zap.Int64("message_id", e.id), zap.Int64("chat_id", e.chatID),
 			zap.Duration("queued_for", q.now().Sub(e.queuedAt)))
 		return err
+	case errors.Is(sendErr, ErrMaybeSent) && !pressed:
+		// The text left the box without a press of the server's: the user may
+		// have sent it. Record it as pressed now, so it is confirmed like one
+		// and never sent again.
+		_, err := q.db.ExecContext(ctx, `UPDATE messages SET reason = ?, pressed_at = ? WHERE id = ? AND pressed_at = 0`,
+			sendErr.Error()+"; "+reasonChecking, millis(q.now()), e.id)
+		zap.L().Warn("message text left the box before the press", zap.Int64("message_id", e.id),
+			zap.Int64("chat_id", e.chatID))
+		return err
 	case errors.Is(sendErr, ErrMaybeSent):
 		_, err := q.db.ExecContext(ctx, `UPDATE messages SET reason = ? WHERE id = ?`,
 			sendErr.Error()+"; "+reasonConfirming, e.id)

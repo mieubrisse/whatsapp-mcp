@@ -96,6 +96,7 @@ const (
 	reasonEarlier    = "waiting for an earlier message to this chat to be sent"
 	reasonSending    = "being sent now"
 	reasonConfirming = "the send button was pressed; confirming in WhatsApp's database that the message went out"
+	reasonChecking   = "checking WhatsApp's database for whether the message went out"
 	reasonCanceled   = "canceled before it was sent"
 	reasonExpired    = "not sent within 24 hours of being queued; queue it again if it is still wanted"
 	reasonStopped    = "a server stopped while sending this message, before pressing send, so its text may be in the chat's " +
