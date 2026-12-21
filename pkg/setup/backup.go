@@ -17,11 +17,30 @@ import (
 // bootstrapRetryDelay is how long to wait before retrying a failed launchctl bootstrap.
 var bootstrapRetryDelay = time.Second
 
-const (
-	// BackupAgentLabel is the launchd label of the hourly backup job.
-	BackupAgentLabel = "com.swade1987.whatsapp-mcp.backup"
-	launcherFile     = "whatsapp-mcp-backup"
-)
+// BackupAgentLabel is the launchd label of the hourly backup job.
+const BackupAgentLabel = "com.swade1987.whatsapp-mcp.backup"
+
+// agent describes one launchd job that runs a copy of the launcher from the state directory.
+type agent struct {
+	label    string // the launchd label, and the job file's name without .plist
+	launcher string // the launcher copy's file name in the state directory
+	log      string // the log's file name in the state directory
+	template string // the job file template, with @LAUNCHER@, @HOME@ and @LOG@
+	what     string // what the job is called in messages
+}
+
+var backupAgent = &agent{
+	label: BackupAgentLabel, launcher: "whatsapp-mcp-backup", log: "backup.log",
+	template: launchd.BackupPlist, what: "backup job",
+}
+
+// plistPath is where the job file lives for home.
+func (a *agent) plistPath(home string) string {
+	return filepath.Join(home, "Library", "LaunchAgents", a.label+".plist")
+}
+
+// target is the job's service target in guiDomain, as bootout and kickstart take it.
+func (a *agent) target() string { return guiDomain() + "/" + a.label }
 
 // InstallBackupAgent installs the hourly backup job and returns the launcher's path. installed
 // reports whether the launcher was copied in this call, in which case it needs Full Disk Access.
@@ -40,14 +59,21 @@ const (
 func InstallBackupAgent(
 	stateDir, launcherSrc, home string, launchctl func(args ...string) error,
 ) (launcher string, installed bool, err error) {
+	return backupAgent.install(stateDir, launcherSrc, home, launchctl)
+}
+
+// install installs the job as InstallBackupAgent describes.
+func (a *agent) install(
+	stateDir, launcherSrc, home string, launchctl func(args ...string) error,
+) (launcher string, installed bool, err error) {
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		return "", false, fmt.Errorf("create %s: %w", stateDir, err)
 	}
-	path := filepath.Join(stateDir, launcherFile)
-	plistPath := filepath.Join(home, "Library", "LaunchAgents", BackupAgentLabel+".plist")
+	path := filepath.Join(stateDir, a.launcher)
+	plistPath := a.plistPath(home)
 	if info, err := os.Lstat(plistPath); err == nil && info.Mode()&os.ModeSymlink != 0 {
-		return "", false, fmt.Errorf("%s is a symlink, so setup left it alone; remove it and run setup again to install the backup job",
-			plistPath)
+		return "", false, fmt.Errorf("%s is a symlink, so setup left it alone; remove it and run setup again to install the %s",
+			plistPath, a.what)
 	}
 	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
 		if err := copyLauncher(launcherSrc, path); err != nil {
@@ -61,14 +87,14 @@ func InstallBackupAgent(
 		if err != nil && installed {
 			// A launcher that never ran has no grant to lose; removing it keeps the next run's signal.
 			// launchd may have loaded the job even though bootstrap reported a failure, so unload it first.
-			_ = launchctl("bootout", agentTarget())
+			_ = launchctl("bootout", a.target())
 			_ = os.Remove(path)
 			_ = os.Remove(plistPath)
 			installed = false
 		}
 	}()
 
-	plist, err := renderBackupPlist(path, home, filepath.Join(stateDir, "backup.log"))
+	plist, err := a.render(path, home, filepath.Join(stateDir, a.log))
 	if err != nil {
 		return "", installed, err
 	}
@@ -78,7 +104,7 @@ func InstallBackupAgent(
 	if err := replaceFile(plistPath, bytes.NewReader(plist), 0o644); err != nil {
 		return "", installed, fmt.Errorf("write %s: %w", plistPath, err)
 	}
-	if err := load(launchctl, plistPath); err != nil {
+	if err := load(launchctl, a.target(), plistPath); err != nil {
 		if installed {
 			return "", installed, fmt.Errorf("%w; the launcher and job file were removed so nothing is half-installed, run setup again", err)
 		}
@@ -88,9 +114,10 @@ func InstallBackupAgent(
 	return path, installed, nil
 }
 
-// load reloads the job at plistPath, retrying bootstrap once after bootstrapRetryDelay.
-func load(launchctl func(args ...string) error, plistPath string) error {
-	_ = launchctl("bootout", agentTarget()) // fails when the job is not loaded, which is fine
+// load reloads the job at plistPath, whose service target is target, retrying bootstrap once after
+// bootstrapRetryDelay.
+func load(launchctl func(args ...string) error, target, plistPath string) error {
+	_ = launchctl("bootout", target) // fails when the job is not loaded, which is fine
 	err := launchctl("bootstrap", guiDomain(), plistPath)
 	if err != nil {
 		time.Sleep(bootstrapRetryDelay)
@@ -105,9 +132,6 @@ func load(launchctl func(args ...string) error, plistPath string) error {
 // guiDomain is the launchd domain of the current user's login session.
 func guiDomain() string { return fmt.Sprintf("gui/%d", os.Getuid()) }
 
-// agentTarget is the backup job's service target in guiDomain, as bootout takes it.
-func agentTarget() string { return guiDomain() + "/" + BackupAgentLabel }
-
 // copyLauncher copies src to dst (mode 0700) through a temporary file in dst's directory.
 func copyLauncher(src, dst string) error {
 	in, err := os.Open(src)
@@ -121,8 +145,8 @@ func copyLauncher(src, dst string) error {
 	return nil
 }
 
-// renderBackupPlist fills in the job template, escaping each value for XML, and checks the result parses.
-func renderBackupPlist(launcher, home, logPath string) ([]byte, error) {
+// render fills in the job template, escaping each value for XML, and checks the result parses.
+func (a *agent) render(launcher, home, logPath string) ([]byte, error) {
 	esc := func(s string) string {
 		var b strings.Builder
 		_ = xml.EscapeText(&b, []byte(s)) // writing to a strings.Builder cannot fail
@@ -130,13 +154,13 @@ func renderBackupPlist(launcher, home, logPath string) ([]byte, error) {
 	}
 	out := []byte(strings.NewReplacer(
 		"@LAUNCHER@", esc(launcher), "@HOME@", esc(home), "@LOG@", esc(logPath),
-	).Replace(launchd.BackupPlist))
+	).Replace(a.template))
 	dec := xml.NewDecoder(bytes.NewReader(out))
 	for {
 		if _, err := dec.Token(); errors.Is(err, io.EOF) {
 			return out, nil
 		} else if err != nil {
-			return nil, fmt.Errorf("rendered backup job is not valid XML: %w", err)
+			return nil, fmt.Errorf("rendered %s is not valid XML: %w", a.what, err)
 		}
 	}
 }

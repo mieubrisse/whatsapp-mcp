@@ -793,6 +793,31 @@ func TestErrorsNameTheFix(t *testing.T) {
 	}
 }
 
+// TestNotTrustedNamesThePermissionHint: the server that runs the drafter knows who holds the drafting
+// permission and what macOS calls it, so its hint replaces the default advice, whichever call failed.
+// The draft is still refused, and nothing in WhatsApp is touched.
+func TestNotTrustedNamesThePermissionHint(t *testing.T) {
+	const hint = "grant the drafting permission to the test launcher"
+	for name, set := range map[string]func(h *harness){
+		"open": func(h *harness) { h.env.OpenUI = func() (UI, error) { return nil, ax.ErrNotTrusted } },
+		"later call": func(h *harness) {
+			h.app.errs = map[string]error{"ChatTitle": ax.ErrNotTrusted}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			set(h)
+			h.env.PermissionHint = hint
+			_, err := h.draft(idAlice, "x")
+			require.Error(t, err)
+			assert.ErrorIs(t, err, ErrUnavailable)
+			assert.Contains(t, err.Error(), hint)
+			assert.NotContains(t, err.Error(), "the app that runs your MCP client")
+			assert.False(t, h.app.called(opSet))
+		})
+	}
+}
+
 func TestRefusesEmptyText(t *testing.T) {
 	h := newHarness(t)
 	_, err := h.draft(idTeam, "")

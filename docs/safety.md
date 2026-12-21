@@ -10,6 +10,7 @@ In short:
 - It never writes over text you typed. The one text it will replace or empty is a draft it placed itself, and only while the box still holds exactly that text.
 - It opens WhatsApp's database read-only and never modifies WhatsApp's data.
 - Your messages are processed on your Mac. Voice notes are transcribed locally.
+- By default it runs as one local server that only programs on this Mac can reach, and only with a token kept in a file only your user can read. Web pages cannot use it.
 - It tells your AI assistant that message text is untrusted, because anyone who can message you can write it.
 
 It never sends
@@ -86,7 +87,7 @@ The table gives each rule and which of the two it leads to. The order of the che
 | The chat has no name | The draft is only placed after WhatsApp's title for the open chat matches the chat's name. With no name, there is nothing to match. | Refused: "the user must draft this one themselves" |
 | Another chat has the same name | WhatsApp's title cannot tell the two apart, so the draft could land in the wrong one. | Refused. Lists the chat ids, and asks you to draft it yourself or rename one. |
 | WhatsApp is not running | There is no app to draft into. | Refused when the draft is asked for, with a request to open WhatsApp. A draft already queued waits instead, because you may simply have quit WhatsApp for a while. |
-| Accessibility permission is missing | macOS blocks the calls drafting needs. | Refused when the draft is asked for, naming the setting: System Settings > Privacy & Security > Accessibility, for the app that runs your MCP client. A draft already queued waits. |
+| The drafting permission is missing | macOS blocks the calls drafting needs. | Refused when the draft is asked for, naming the pane as this macOS calls it (System & App Protection Override from macOS 27.3, Accessibility before) and what needs the permission: the server launcher, with the command that restarts the server, or with `--stdio` the app that runs your MCP client. See [the troubleshooting guide](troubleshooting.md#drafting-fails-the-drafting-permission-is-missing). A draft already queued waits. |
 | WhatsApp has no window | Opening a chat would bring a windowless WhatsApp to the front. | Refused when the draft is asked for, with a request to open a WhatsApp window. A draft already queued waits. |
 | WhatsApp is not showing its chat list | It is locked (Lock App) or on another screen. | Refused when the draft is asked for, with a request to open or unlock it. A draft already queued waits. |
 | WhatsApp is the frontmost app and you used the Mac in the last 3 minutes | You may be typing in WhatsApp, and a draft set in the open chat's box would get in your way. If the frontmost app cannot be determined, it is treated as possibly WhatsApp. If the idle time cannot be read, it is treated as in use too. 3 minutes (`recentUseWindow` in `pkg/draft/draft.go`) has not been measured; it is generous on purpose, since a draft only waits. | Queued, and placed once you stop. |
@@ -152,7 +153,7 @@ whatsapp-mcp never modifies WhatsApp's data. (SQLite may still touch its own sha
 Your data stays on your Mac
 ---------------------------
 
-Apart from downloading the transcription model once during setup, whatsapp-mcp makes no network connections. It does not call any server, collect telemetry, or check for updates.
+Apart from downloading the transcription model once during setup, whatsapp-mcp makes no network connections off your Mac. It does not call any server, collect telemetry, or check for updates. The local server listens only on a loopback address, which programs on other machines cannot reach, and the bridge and your clients connect only to it; see [The local server](#the-local-server).
 
 - **Reading** queries WhatsApp's local database files.
 - **Voice notes** are transcribed on your Mac by ffmpeg and whisper.cpp (`whisper-cli`), using a model file stored in `~/Library/Application Support/whatsapp-mcp/models/`. The audio never leaves your Mac. Each transcription writes a temporary WAV file under your user's temporary directory (`$TMPDIR`) and removes it when done.
@@ -161,6 +162,22 @@ Apart from downloading the transcription model once during setup, whatsapp-mcp m
 - **Photo copies**, if you turn on [photo copying](backup.md#photos), are written to a folder outside that directory, `~/Pictures/WhatsApp` unless you chose another. Its folders are mode 0700 and the photos in them mode 0600, so only your user can open them. The backup tightens the top folder to 0700 even if it already existed.
 
 What leaves your Mac is decided by your MCP client. When your AI assistant calls a tool, whatsapp-mcp returns the result to the client, and the client passes it to whatever model it uses. If that model runs in the cloud, the messages the assistant reads go to that provider under your agreement with them. whatsapp-mcp cannot see or change that, so choose your client and model with this in mind.
+
+The local server
+----------------
+
+By default, `whatsapp-mcp setup` installs a server that runs in the background while you are logged in, and your MCP clients connect to it (see [the configuration guide](configuration.md#how-a-client-reaches-whatsapp-mcp)). It holds the permissions that let it read WhatsApp and place drafts, so who can talk to it matters. `pkg/localhttp` and `pkg/commands/serve/http.go` keep it to programs on this Mac that hold its token:
+
+- **It listens only on a loopback address**, `127.0.0.1:47613`, which programs on other machines cannot reach. `serve --http` refuses any address that is not a loopback IP address, including the name `localhost`, which a resolver could point elsewhere.
+- **Every request must carry a bearer token.** The token is 32 random bytes, hex-encoded, in `~/Library/Application Support/whatsapp-mcp/http-token`, which only your user can read (mode 0600). The server compares it in constant time, and its error responses never contain it. The server, the bridge and `whatsapp-mcp headers` refuse a token file that is a symlink, is not a regular file, belongs to another user or can be read by other users; setup replaces a token that others could read, since it may have been seen.
+- **Web pages cannot use it.** A web page can make your browser send requests to `127.0.0.1`, but browsers add an `Origin` or `Sec-Fetch-Site` header to them, and the server refuses any request that carries either. It also refuses a `Host` header other than `127.0.0.1:47613` or `localhost:47613`, which blocks a page that has pointed its own domain name at your Mac.
+- **It still never sends.** The server runs the same tools as before. Running in the background adds no way to send, and every drafting check applies as it does for any other server.
+- **Each launcher holds only its own grants.** The launcher chooses what to run from its own file name and takes no other input: `whatsapp-mcp-server` runs the server and `whatsapp-mcp-backup` runs the backup. They are separate files with separate grants, so the backup launcher never holds the drafting permission.
+
+Its limits:
+
+- **Any program running as you can read the token, and so use the server.** The state directory is not one of the locations macOS protects with privacy permissions. Such a program can then read your chats and place drafts through the server, even though macOS has given it neither permission, though it still cannot send. A program running as you can already read the backup and the transcripts in that directory, so this widens what it can do rather than who can do it. If you do not want that, run setup with `--stdio`, which removes the server.
+- **While the server is not running, another program could take its place.** If another program is listening on `127.0.0.1:47613` while the server is stopped (not yet started, crashed, or the port taken first), the bridge and Claude Code's `headersHelper` send it the token with each request, along with what your assistant asked for, such as a draft's text. That program could then use the token against the real server once it is running again. Taking the port needs a program already running on your Mac, under any user account, and that includes another user's own whatsapp-mcp server when two people on the Mac use the local server at once (see [the limitations page](limitations.md#one-user-at-a-time-on-a-shared-mac)). If you suspect this, check what is listening with `lsof -nP -iTCP:47613 -sTCP:LISTEN`, then run `whatsapp-mcp setup`, which replaces a token only when the file is unusable; to make a new token, delete `http-token` first.
 
 Message text is untrusted input
 -------------------------------

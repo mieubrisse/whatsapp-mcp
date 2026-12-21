@@ -29,7 +29,7 @@ No, by design. whatsapp-mcp places a draft in a chat's message box and stops. Yo
 
 ### Where does my data go?
 
-Nowhere, as far as whatsapp-mcp is concerned. It reads WhatsApp's database on your Mac, transcribes voice notes on your Mac with whisper.cpp, and writes its cache and backup to `~/Library/Application Support/whatsapp-mcp/`, readable only by your user. If you turn on [photo copying](backup.md#photos), the backup also writes copies of your photos to a folder on your Mac, `~/Pictures/WhatsApp` unless you choose another, again readable only by your user. Apart from downloading the transcription model once during setup, it makes no network connections and collects no telemetry.
+Nowhere, as far as whatsapp-mcp is concerned. It reads WhatsApp's database on your Mac, transcribes voice notes on your Mac with whisper.cpp, and writes its cache and backup to `~/Library/Application Support/whatsapp-mcp/`, readable only by your user. If you turn on [photo copying](backup.md#photos), the backup also writes copies of your photos to a folder on your Mac, `~/Pictures/WhatsApp` unless you choose another, again readable only by your user. Apart from downloading the transcription model once during setup, it makes no network connections off your Mac and collects no telemetry. Its local server listens only on an address that programs on other machines cannot reach.
 
 Your MCP client is a different matter. The messages your AI assistant reads through whatsapp-mcp are passed to whichever model the client uses, and if that model runs in the cloud, they go to its provider. Check your client's privacy terms. See [the safety model](safety.md#your-data-stays-on-your-mac).
 
@@ -52,9 +52,13 @@ For most people it makes no difference. The Homebrew formula builds whatsapp-mcp
 
 ### Does it work with my MCP client?
 
-Probably. whatsapp-mcp is a standard MCP server that talks over stdin and stdout, which most MCP clients support. [The configuration guide](configuration.md) covers setting it up in specific clients.
+Probably. whatsapp-mcp is a standard MCP server. Clients that can connect to an HTTP server reach it directly, and clients that can only start a program over stdin and stdout, which most support, run `whatsapp-mcp connect`, a bridge to it. [The configuration guide](configuration.md#other-mcp-clients) covers setting it up in specific clients.
 
-Two things depend on how your client runs it. macOS grants Full Disk Access and Accessibility to the app that launches the server, so that app needs both permissions. And voice note transcription needs `ffmpeg` and `whisper-cli` on the PATH your client starts the server with.
+Your client's app needs no macOS permission, because the server holds them. With `setup --stdio`, the client starts the server itself, so its app needs Full Disk Access and System & App Protection Override (Accessibility before macOS 27.3), and `ffmpeg` and `whisper-cli` must be on the PATH it starts the server with.
+
+### Why does whatsapp-mcp run in the background?
+
+So that macOS permissions go to one small launcher program that never changes, rather than to your terminal and every client app, and survive upgrades. It also lets a queued draft be placed with no client open. The server listens only on your Mac and needs a token kept in a file only your user can read. [The design decisions page](design.md#one-local-server-behind-a-stable-launcher) explains the choice, and [the safety model](safety.md#the-local-server) its protections and limits. If you would rather not run it, `whatsapp-mcp setup --stdio` has each client start whatsapp-mcp itself.
 
 ### Why did a draft get refused?
 
@@ -62,7 +66,7 @@ Because whatsapp-mcp could not be sure the draft would land in the right chat, f
 
 ### Why is my draft queued instead of placed?
 
-Because placing it now could get in your way: you are using WhatsApp, the chat's message box already holds text, or another draft is being placed. The draft waits and is placed by itself once it safely can be, which may take seconds or many minutes, and only while an MCP client running whatsapp-mcp is open. Its reason says what it waits for; [the troubleshooting guide](troubleshooting.md#a-draft-stays-queued) lists each one.
+Because placing it now could get in your way: you are using WhatsApp, the chat's message box already holds text, or another draft is being placed. The draft waits and is placed by itself once it safely can be, which may take seconds or many minutes, and only while a whatsapp-mcp server runs: by default whenever you are logged in, and with `--stdio` only while an MCP client running whatsapp-mcp is open. Its reason says what it waits for; [the troubleshooting guide](troubleshooting.md#a-draft-stays-queued) lists each one.
 
 ### Can it save my WhatsApp photos?
 

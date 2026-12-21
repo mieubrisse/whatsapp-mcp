@@ -52,12 +52,16 @@ In scope is anything in this repository that could:
 - leak message content, transcripts or the backup off your Mac
 - let message text defeat the server's untrusted-data framing, for example text that passes itself off as tool output or as the server's own instructions (prompt injection; the framing is in `pkg/commands/serve/tools.go`)
 - let message text, or anything else, get around one of the checks that make drafting refuse or wait, or make `update_draft` or `cancel_draft` write over text this server did not place
+- reach the local server (`whatsapp-mcp serve --http`, which setup installs by default) without its bearer token, from another machine, or from a web page; make it listen on anything but a loopback address; or make it, the bridge (`whatsapp-mcp connect`) or `whatsapp-mcp headers` reveal the token or accept a token file it should refuse (`pkg/localhttp`, `pkg/commands/serve/http.go`)
+- make a launcher in the state directory run anything other than `whatsapp-mcp serve --http 127.0.0.1:47613` (as `whatsapp-mcp-server`) or `whatsapp-mcp backup` (as any other name), since each holds macOS permissions (`cmd/whatsapp-mcp-backup`)
 
 Out of scope:
 
 - vulnerabilities in WhatsApp, macOS, your MCP client or the AI model itself; report those to their vendors
 - an AI model following instructions found in message text that whatsapp-mcp labels as untrusted data; the server can label message text, but it cannot stop a model from obeying what it reads
 - another process running as you reading the backup or transcripts in `~/Library/Application Support/whatsapp-mcp/`; macOS trusts processes running as the same user everywhere outside locations it protects with privacy permissions, and that directory is not one of them
+- another process running as you reading the local server's token from that directory and using the server, which lets it read your chats and place drafts without macOS permissions of its own; this is a known limit, described in [docs/safety.md](docs/safety.md#the-local-server), and `whatsapp-mcp setup --stdio` avoids it
+- a program on your Mac that listens on `127.0.0.1:47613` while the local server is not running, and so receives the token and requests from the bridge or Claude Code's `headersHelper`; this is a known limit, also described in [docs/safety.md](docs/safety.md#the-local-server)
 - the documented behaviour in [docs/limitations.md](docs/limitations.md), unless you can show it is exploitable
 
 The backup holds your message history in a plain SQLite database, protected only by your macOS user account and FileVault, if you have it turned on.

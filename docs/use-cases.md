@@ -113,7 +113,7 @@ Draft replies to everyone who messaged me about Saturday's match.
 
 You can run several assistant sessions, or one assistant drafting several replies, at the same time. Each draft gets an id and joins one queue on your Mac. The server places them one at a time, so they never collide in WhatsApp's window. Drafts for different chats are placed as each chat's turn comes; two drafts for the same chat are placed in order, the second only once you have sent or cleared the first.
 
-Queued drafts are placed only while whatsapp-mcp is running, which means while an MCP client that uses it is open. A draft not placed within 24 hours expires. See [the limitations page](limitations.md#queued-drafts-move-only-while-a-server-runs).
+Queued drafts are placed only while whatsapp-mcp is running: by default whenever you are logged in, and with `setup --stdio` only while an MCP client that uses it is open. A draft not placed within 24 hours expires. See [the limitations page](limitations.md#queued-drafts-move-only-while-a-server-runs).
 
 Checking on, changing or withdrawing a draft
 --------------------------------------------

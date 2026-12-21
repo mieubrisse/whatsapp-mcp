@@ -85,6 +85,12 @@ type Env struct {
 	// SavedRecheck is the gap between the two reads of a chat's saved draft
 	// before drafting opens it; savedDraftRecheck when zero.
 	SavedRecheck time.Duration
+	// PermissionHint, when set, is the whole message a draft is refused with
+	// when macOS will not let this process use the drafting permission. The
+	// server sets it to name what holds that permission (the client's app, or
+	// the server launcher) and what this macOS calls it. It changes only the
+	// wording: the draft is refused either way.
+	PermissionHint string
 	// front records when WhatsApp was last seen frontmost. It is shared by
 	// every copy of the Env; nil means it is not known, and no other chat is
 	// ever opened.
@@ -232,7 +238,8 @@ func (d *Drafter) Replace(ctx context.Context, chatID int64, old, text string) (
 
 // run opens chat and sets its message box to text, after every check; rep
 // is nil for a new draft.
-func (d *Drafter) run(ctx context.Context, chat *store.Chat, text string, rep *replacement) (Outcome, error) {
+func (d *Drafter) run(ctx context.Context, chat *store.Chat, text string, rep *replacement) (_ Outcome, err error) {
+	defer func() { withPermissionHint(err, d.env.PermissionHint) }()
 	ui, err := d.env.OpenUI()
 	if err != nil {
 		return Outcome{}, openError(err)
@@ -851,10 +858,29 @@ func openError(err error) error {
 	case errors.Is(err, ax.ErrNotRunning):
 		return mark(ErrUnavailable, errors.New("WhatsApp is not running: ask the user to open WhatsApp, then try again"))
 	case errors.Is(err, ax.ErrNotTrusted):
-		return mark(ErrUnavailable, errors.New("this server may not use Accessibility: grant Accessibility to the app that "+
-			"runs your MCP client (System Settings > Privacy & Security > Accessibility), restart it, then try again"))
+		return mark(ErrUnavailable, &notTrustedError{})
 	}
 	return fmt.Errorf("reach WhatsApp: %w", err)
+}
+
+// notTrustedError is ax.ErrNotTrusted explained for the user: with hint, the
+// server's own words (see Env.PermissionHint), otherwise the default advice.
+type notTrustedError struct{ hint string }
+
+func (e *notTrustedError) Error() string {
+	if e.hint != "" {
+		return e.hint
+	}
+	return "this server may not use Accessibility: grant Accessibility to the app that runs your MCP client " +
+		"(System Settings > Privacy & Security > Accessibility), restart it, then try again"
+}
+
+// withPermissionHint gives hint to the notTrustedError in err, if there is one.
+func withPermissionHint(err error, hint string) {
+	var nt *notTrustedError
+	if hint != "" && errors.As(err, &nt) {
+		nt.hint = hint
+	}
 }
 
 // uiError explains a failed Accessibility call made after WhatsApp was reached.

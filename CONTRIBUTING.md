@@ -55,7 +55,7 @@ The unit tests use fixture data and temporary directories. They do not read your
 
 ### Live tests
 
-A few tests run against the real WhatsApp app and its data on your machine. They skip unless you set `WAMCP_LIVE=1`, so a plain `go test ./...` never runs them. The app you run them from (usually your terminal) needs Full Disk Access to read WhatsApp's data, and Accessibility for the tests in `pkg/draft` and `pkg/draft/ax`, which talk to the WhatsApp app. Grant both in System Settings > Privacy & Security; [docs/configuration.md](docs/configuration.md) explains each permission.
+A few tests run against the real WhatsApp app and its data on your machine. They skip unless you set `WAMCP_LIVE=1`, so a plain `go test ./...` never runs them. The app you run them from (usually your terminal) needs Full Disk Access to read WhatsApp's data, and Accessibility (System & App Protection Override on macOS 27.3 and later) for the tests in `pkg/draft` and `pkg/draft/ax`, which talk to the WhatsApp app. Grant both in System Settings > Privacy & Security; [docs/configuration.md](docs/configuration.md) explains each permission.
 
 | Test | Package | What it does |
 |---|---|---|

@@ -15,7 +15,7 @@ It runs on macOS 13 Ventura or later. Windows: planned, being evaluated. Linux: 
 
 ```mermaid
 flowchart LR
-    client["Your AI assistant<br/>(MCP client)"] <--> server["whatsapp-mcp"]
+    client["Your AI assistants<br/>(MCP clients)"] <--> server["whatsapp-mcp<br/>(local server on your Mac)"]
     server -- "reads, read-only" --> db[("WhatsApp's database<br/>on your Mac")]
     server -- "transcribes voice notes locally" --> whisper["ffmpeg and whisper.cpp"]
     server -- "places a draft, never sends" --> app["WhatsApp app for Mac"]
@@ -31,7 +31,7 @@ brew install swade1987/tap/whatsapp-mcp
 whatsapp-mcp setup
 ```
 
-Setup downloads the speech recognition model (about 1.6 GB), registers whatsapp-mcp with the MCP clients it finds, and installs an hourly backup of your chats. Setup ends with a list of what is left for you to do. Follow every step on it: grant Full Disk Access and Accessibility to the app that runs your MCP client, give the backup launcher Full Disk Access, and restart the app. The hourly backup can also copy your WhatsApp photos into a folder per chat on your Mac, where they stay; that is off until you [turn it on](docs/backup.md#photos).
+Setup downloads the speech recognition model (about 1.6 GB), installs whatsapp-mcp as a small server that runs in the background while you are logged in, connects the MCP clients it finds to it, and installs an hourly backup of your chats. Setup ends with a list of what is left for you to do. Follow every step on it: give the server launcher Full Disk Access and System & App Protection Override (Accessibility before macOS 27.3) and restart it, give the backup launcher Full Disk Access, and restart your clients. The permissions go to those two launchers only, not to your terminal or client apps, and survive upgrades. The hourly backup can also copy your WhatsApp photos into a folder per chat on your Mac, where they stay; that is off until you [turn it on](docs/backup.md#photos).
 
 Then ask your assistant about your chats, for example "What has Sam said in WhatsApp today?". For more prompts, from reading voice notes to drafting a reply, read the [example prompts](docs/use-cases.md).
 
@@ -41,7 +41,7 @@ Safety
 ------
 
 - whatsapp-mcp cannot send a message: no code path presses send, and a test scans the source for anything that could. Drafting places text only in the right, empty message box, waits or refuses when it cannot be sure of that, and never writes over text you typed.
-- It opens WhatsApp's database read-only and, apart from downloading the model during setup, makes no network connections.
+- It opens WhatsApp's database read-only and, apart from downloading the model during setup, makes no network connections off your Mac. Its server listens only on your Mac, answers only requests that carry its token, and refuses requests from web pages; any program running as you can read that token ([details](docs/safety.md#the-local-server)).
 - Anything your assistant reads goes to the model your MCP client uses. If that client also has tools that can send data out, such as web fetch, email or a shell, a message written to instruct your assistant could make it use them. Read the [section on untrusted message text](docs/safety.md#message-text-is-untrusted-input) before you use whatsapp-mcp alongside such tools.
 
 If you want to know more about these guarantees and the code that keeps them, read the [safety model](docs/safety.md).

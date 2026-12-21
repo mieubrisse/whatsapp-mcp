@@ -50,6 +50,8 @@ For the backup, setup does three things (`pkg/setup/backup.go`):
 
 From a clone of this repository, `make backup-agent` runs `make install` and then `whatsapp-mcp setup --skip-model --skip-clients`.
 
+Because of `--skip-clients`, each `whatsapp-mcp setup` command on this page restarts the local server only if it is already installed, and does not install it.
+
 The job runs once as soon as it is loaded and then every hour (`StartInterval` 3600 in the plist). Because it is a LaunchAgent, it runs only while you are logged in.
 
 That first run fails until you grant the launcher Full Disk Access, which is the next step.
@@ -77,6 +79,8 @@ The launcher and Full Disk Access
 
 A launchd job does not inherit the Full Disk Access grant that your terminal or MCP client app holds, and macOS ties a grant to the exact program file. Reinstalling `whatsapp-mcp` replaces that file, which would void a grant given to it every time. So the job runs a small, separate program, `whatsapp-mcp-backup` (`cmd/whatsapp-mcp-backup`), which is built once and never rebuilt by an install. It starts `whatsapp-mcp backup` as a child process, rather than replacing itself with it, so the child runs under the launcher's grant. Reinstalling or upgrading `whatsapp-mcp` leaves the grant in place.
 
+The local server uses a second copy of the same program, `whatsapp-mcp-server`. The launcher picks what to run from its own file name: as `whatsapp-mcp-server` it runs `whatsapp-mcp serve --http 127.0.0.1:47613`, and under any other name `whatsapp-mcp backup`. The two copies are separate files with separate grants, so the backup launcher needs only Full Disk Access. Everything below applies to the server launcher too, except that it also holds the drafting permission; see [the configuration guide](configuration.md#macos-permissions).
+
 The launcher takes no arguments and reads no environment of its own. The path of the `whatsapp-mcp` it starts is fixed when the launcher is built: with `make install`, that is `whatsapp-mcp` in your Go bin directory. The trade-off is that whatever program sits at that path runs with Full Disk Access on the next hourly run. [The design decisions page](design.md#the-backup-launcher-and-full-disk-access) covers why that adds no new attacker.
 
 If the launcher is rebuilt, moved or replaced, its grant is void and you need to grant it again. To rebuild it on purpose, for example after moving `whatsapp-mcp` somewhere else:
@@ -86,7 +90,7 @@ cd ~/Library/Application\ Support/whatsapp-mcp
 mv whatsapp-mcp-backup whatsapp-mcp-backup.old
 ```
 
-Then run `whatsapp-mcp setup --skip-model --skip-clients`, grant Full Disk Access to the new `whatsapp-mcp-backup`, and remove the old file and its entry in the Full Disk Access list.
+Then run `whatsapp-mcp setup --skip-model --skip-clients`, grant Full Disk Access to the new `whatsapp-mcp-backup`, and remove the old file and its entry in the Full Disk Access list. If you moved `whatsapp-mcp`, replace `whatsapp-mcp-server` the same way, and see [the troubleshooting guide](troubleshooting.md#claude-code-cannot-connect-after-whatsapp-mcp-moved) for Claude Code.
 
 If `whatsapp-mcp` is missing from the path the launcher was built with, each run exits 1 and writes `whatsapp-mcp-backup: target <path> not found. Put whatsapp-mcp back at that path, or delete this launcher, ...` to `backup.log`. Either put `whatsapp-mcp` back at that path, or replace the launcher as above. This happens, for example, if you installed with `make install` and later moved to Homebrew.
 

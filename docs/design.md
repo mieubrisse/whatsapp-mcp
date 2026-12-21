@@ -79,7 +79,7 @@ A refused draft costs you a few seconds: you draft it yourself, or ask again lat
 - **The link brings a windowless WhatsApp to the front.** *Measured.* So a missing window is refused before any navigation.
 - **You might be using WhatsApp.** Three options were weighed: always refuse while WhatsApp is frontmost, never refuse, or refuse only when WhatsApp is frontmost *and* the Mac has had keyboard or mouse input recently. The last was chosen, with a 3-minute threshold: it protects you while you are typing in WhatsApp, and still drafts when you have walked away with WhatsApp in front. The threshold is unmeasured and generous on purpose, since a draft that meets it is queued, not lost. It only decides whether the open chat's box may be written. No other chat is opened while WhatsApp is frontmost at all, however idle the Mac, because switching chats under someone reading a chat or watching a video in WhatsApp sends their next typing to the wrong chat.
 - **WhatsApp saves a chat's draft late.** WhatsApp may write the text you left in a chat as its saved draft some time after you leave the chat, and the link erases a saved draft. So no other chat is opened until WhatsApp has been in the background for 10 seconds, and a chat's saved draft is read twice, 2 seconds apart, and trusted only when the two reads agree. Both figures are margins, not measured save times; [the safety model](safety.md#what-the-saved-draft-checks-cannot-promise) says what they cannot promise.
-- **Several assistants may draft at once.** Each MCP client session usually starts its own server process, and there is one WhatsApp window, so file locks serialise drafts across processes, and drafts that must wait share one queue.
+- **Several assistants may draft at once.** There is one WhatsApp window, and with `--stdio` each MCP client session usually starts its own server process, so file locks serialise drafts across processes, and drafts that must wait share one queue. The local server's sessions share one process, and the same locks apply.
 - **The title is the only proof of which chat is open.** So chats with no name, or a name another chat shares, are refused rather than guessed at.
 
 The text is set once, read back for an exact match, and the title is checked again afterwards. A draft whose text may have been set is never set again, because a retry that went wrong could make things worse. The queue tries a draft again only after a failure that came before anything was set, three tries in all.
@@ -95,7 +95,7 @@ Three consequences shape the queue:
 
 - **Drafts for one chat are placed strictly in order**, each only once the one before has been sent or cleared. This falls out of the rule that a box holding text waits: a second draft never lands on the first.
 - **An assistant can learn what became of a draft.** Each draft keeps a state, decided by watching WhatsApp's database (read-only) and the message box, with a check-back hint so assistants check back at sensible times rather than polling. The hint follows the Copernican rule: a wait is likely to last about as long again as it already has. See [the draft queue](architecture.md#the-draft-queue).
-- **The queue lives in the server.** whatsapp-mcp runs over stdio, started by your MCP client, so the queue moves only while a client is open. A queued draft expires after 24 hours rather than landing long after the conversation has moved on. See [the limitations page](limitations.md#queued-drafts-move-only-while-a-server-runs).
+- **The queue lives in the server.** It moves only while a server runs. By default that is the local server, which runs while you are logged in; with `--stdio`, a server runs only while a client that started it is open. A queued draft expires after 24 hours rather than landing long after the conversation has moved on. See [the limitations page](limitations.md#queued-drafts-move-only-while-a-server-runs).
 
 Change only the text the server placed
 --------------------------------------
@@ -119,6 +119,44 @@ Transcribe voice notes locally
 
 The model is about 1.6 GB, which is the main cost of this choice. Transcription is also slow enough that one `read_chat` call could run for minutes on a backlog, so each call transcribes at most five new notes and marks the rest `pending`. The cache is keyed by the message, the audio file's path and its size, so a note is transcribed again only if its audio file's path or size changes. There is no cut-off date: any voice note whose audio is on disk is transcribed when it is read.
 
+One local server behind a stable launcher
+-----------------------------------------
+
+**Decision:** by default, run one long-lived MCP server over HTTP on a loopback address, started by a LaunchAgent through a copy of the backup launcher named `whatsapp-mcp-server`, and give the macOS permissions to that launcher alone. Claude Code connects over HTTP; other clients run `whatsapp-mcp connect`, a stdio bridge to the server. `whatsapp-mcp setup --stdio` keeps the earlier arrangement, where each client starts its own server. Issue [#153](https://github.com/swade1987/whatsapp-mcp/issues/153) has the discussion.
+
+Before this, every client started `whatsapp-mcp serve` itself, so macOS held the app running the client responsible for it, and that app needed Full Disk Access and the drafting permission. That had three costs:
+
+- **Grants went to apps far broader than whatsapp-mcp.** A terminal with Full Disk Access gives it to everything run in it, and you needed it in every terminal and editor you ran Claude Code from.
+- **Grants did not survive change.** macOS ties a grant to the exact program file and path, so a new terminal, an editor update that replaced its binary, or a move between install methods meant granting again.
+- **Queued drafts moved only while a client was open**, because the queue's worker runs inside the server.
+
+A server started by launchd fixes all three, if the grant can live on a program that never changes. That is what the backup launcher already does for Full Disk Access ([the next section](#the-backup-launcher-and-full-disk-access)), so the question was whether it also works for the drafting permission, and for a child that is replaced on every upgrade. *Measured* on macOS 27.3, with a launcher that starts a child process (not by `exec`), as `whatsapp-mcp-backup` does, and a child that reports `AXIsProcessTrusted()` and whether it can read the start of WhatsApp's `ChatStorage.sqlite`:
+
+| Run | Accessibility (`AXIsProcessTrusted`) | Full Disk Access |
+|---|---|---|
+| launchd starts the launcher, nothing granted (control) | false | denied |
+| launcher granted both, in a folder with no other path to it | true | read |
+| the child replaced with a different build, launcher unchanged | true | read |
+| launchd starts the child directly, child granted Accessibility only | true | denied |
+
+So macOS holds the program launchd started responsible for both permissions, not the child it starts, and a new build of the child needs no new grant. A grant to a program under `/tmp`, a symlink to `/private/tmp`, did not apply: macOS stored it under the `/tmp` path while the program ran from `/private/tmp`. So the launcher lives in the state directory, which has no second path. On macOS 27.3 the drafting permission for programs like this is granted under System & App Protection Override ([#159](https://github.com/swade1987/whatsapp-mcp/issues/159)).
+
+The same launcher binary serves both jobs and picks what to run from its own file name: `whatsapp-mcp-server` runs `whatsapp-mcp serve --http 127.0.0.1:47613`, and any other name runs `whatsapp-mcp backup`. It still takes no flags and reads no environment, so nothing can point it at another command, and the two copies hold separate grants: the backup launcher never gets the drafting permission.
+
+**Why HTTP, and why a bridge.** A long-lived server cannot use stdio, which ties the server to the client that started it. MCP's streamable HTTP transport lets any number of clients reach one server, and the server is stateless, so a client keeps working across a server restart. Claude Code supports HTTP servers, and gets the token by running `whatsapp-mcp headers` (its `headersHelper`), so the token is never copied into its configuration. Claude Desktop's configuration file does not reliably accept HTTP servers, according to community reports that this project has not checked. So Claude Desktop, Cursor and any client that can start a program run `whatsapp-mcp connect`, which reads the token from its file for each request and forwards each message to the server. The bridge never opens WhatsApp's data or touches its window, and a test checks it does not import the packages that do, so the app running it needs no permission.
+
+**Why a token, on a loopback address.** Any program on the Mac can connect to a loopback port, and so can a web page, through the browser. The server binds only a loopback IP address, never a name a resolver could redirect; requires a 256-bit token from a file only your user can read; and refuses requests with browser headers or an unexpected `Host`. [The safety model](safety.md#the-local-server) lists these and their limits, including that any program running as you can read the token.
+
+**Alternatives considered:**
+
+| Option | Why not |
+|---|---|
+| Keep stdio, granting each client app | The three costs above. It remains available as `--stdio`. |
+| Grant `whatsapp-mcp` itself and run it from launchd | Every install or upgrade replaces the file and voids the grant. |
+| No token, relying on the loopback address | Any web page could reach the server through the browser, and any program on the Mac, under any user account, could use it without a credential. |
+
+The cost is a process that runs all the time while you are logged in, a port that another program could take first ([the safety model](safety.md#the-local-server) says what that exposes), and one more launcher to grant.
+
 The backup launcher and Full Disk Access
 ----------------------------------------
 
@@ -127,7 +165,7 @@ The hourly backup reads WhatsApp's data from a launchd job. Two macOS behaviours
 - A launchd job is its own "responsible process", so it does not inherit the Full Disk Access grant of your terminal or MCP client app. *Measured:* the same binary that could read the database from a terminal with the grant got "operation not permitted" when run as a LaunchAgent.
 - A grant on an ad hoc signed binary is tied to that exact build. On Apple silicon, Go signs binaries ad hoc, so every rebuild of `whatsapp-mcp` silently voids a grant given to it.
 
-**Decision:** a tiny, separate launcher, `whatsapp-mcp-backup`, holds the grant. It is built once and never rebuilt by a normal install. launchd runs it, and it starts `whatsapp-mcp backup` as a child process, which inherits the launcher's grant.
+**Decision:** a tiny, separate launcher, `whatsapp-mcp-backup`, holds the grant. It is built once and never rebuilt by a normal install. launchd runs it, and it starts `whatsapp-mcp backup` as a child process, which inherits the launcher's grant. The local server uses a second copy of the same launcher, as [the section above](#one-local-server-behind-a-stable-launcher) describes.
 
 **Alternatives considered:**
 
@@ -140,9 +178,9 @@ The hourly backup reads WhatsApp's data from a launchd job. Two macOS behaviours
 
 The launcher spawns rather than `exec`s, because `exec` would replace the launcher with `whatsapp-mcp` and make the ungranted binary the responsible process. It takes no arguments and reads no environment: the target path is fixed when it is built, so nothing can point it at another program.
 
-The trade-off is that whatever sits at that fixed path gets Full Disk Access on the next hourly run. The same goes for the transcription tools: `whatsapp-mcp backup` runs `ffmpeg` and `whisper-cli` as found on the `PATH` in the job's plist (`/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin`), and they inherit the grant too. Replacing any of these files needs write access to those locations, which means already running as your user (or as an administrator), so this adds no new attacker. It is still the reason the path is fixed and the launcher accepts no input.
+The trade-off is that whatever sits at that fixed path gets Full Disk Access on the next hourly run, and, through the server launcher, Full Disk Access and the drafting permission the next time the server starts. The same goes for the transcription tools: `whatsapp-mcp backup` runs `ffmpeg` and `whisper-cli` as found on the `PATH` in the job's plist (`/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin`), and they inherit the grant too. Replacing any of these files needs write access to those locations, which means already running as your user (or as an administrator), so this adds no new attacker. It is still the reason the path is fixed and the launcher accepts no input.
 
-The launcher always runs `whatsapp-mcp backup` with its defaults, so the hourly job cannot be given `--max-transcriptions 0`. To keep it from running ffmpeg and whisper-cli at all, run `whatsapp-mcp setup --skip-model --skip-clients --skip-backup --no-backup-transcription`, which creates a file named `no-backup-transcription` in the state directory: a backup run without `--max-transcriptions` then transcribes nothing. The setting lives in a file rather than in the job's arguments so the launcher can go on accepting no input. See [the backup guide](backup.md#voice-note-transcription).
+The launcher always runs `whatsapp-mcp backup` with its defaults, so the hourly job cannot be given `--max-transcriptions 0`. To keep it from running ffmpeg and whisper-cli at all, run `whatsapp-mcp setup --skip-model --skip-clients --skip-backup --no-backup-transcription` (which, because of `--skip-clients`, does not install the local server), which creates a file named `no-backup-transcription` in the state directory: a backup run without `--max-transcriptions` then transcribes nothing. The setting lives in a file rather than in the job's arguments so the launcher can go on accepting no input. See [the backup guide](backup.md#voice-note-transcription).
 
 The backup's other choices follow from its purpose, which is to keep what WhatsApp might lose:
 
