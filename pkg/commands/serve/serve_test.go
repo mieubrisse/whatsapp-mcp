@@ -321,10 +321,17 @@ func TestListChatsReportsPinned(t *testing.T) {
 	var out ListChatsOut
 	require.NoError(t, json.Unmarshal([]byte(text(res)), &out))
 	require.NotEmpty(t, out.Chats)
-	assert.Equal(t, "Pinned", out.Chats[0].Name)
-	assert.True(t, out.Chats[0].Pinned)
-	assert.Equal(t, "pinned real", out.Chats[0].LastMessage)
-	assert.False(t, out.Chats[1].Pinned)
+	// The pinned chat is ordered by its last message, so it is not first, but it is still marked.
+	assert.False(t, out.Chats[0].Pinned)
+	var pinned *chatOut
+	for i := range out.Chats {
+		if out.Chats[i].Name == "Pinned" {
+			pinned = &out.Chats[i]
+		}
+	}
+	require.NotNil(t, pinned)
+	assert.True(t, pinned.Pinned)
+	assert.Equal(t, "pinned real", pinned.LastMessage)
 	assert.NotContains(t, text(res), "GI2L4NgG", "raw blob must not reach the client")
 
 	res = call(t, cs, "find_contact", map[string]any{keyQuery: "Pinned"})

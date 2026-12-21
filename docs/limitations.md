@@ -129,6 +129,10 @@ Reading
 
 Message text and transcripts are capped at 4,000 characters in tool output, to bound what one message can put in front of the assistant; the [backup](backup.md) keeps the full text.
 
+### Pinned chats are not listed first
+
+WhatsApp shows pinned chats at the top of its own chat list. `list_chats` does not: it orders every chat by the time of its last message, newest first, so a small `limit` returns your most recent chats and a pinned chat whose last message is old can fall outside it. Each chat still carries `pinned`, so the assistant can tell which are pinned. A chat with no last-message time at all comes last. `find_contact` orders its matches the same way.
+
 ### Search covers message text only
 
 `search_messages` matches message text and captions, not voice note transcripts, which live in a separate cache; the backup can search both.

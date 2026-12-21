@@ -76,7 +76,7 @@ With `--stdio` there is no launchd job, launcher, bridge or HTTP guard: each cli
 | Component | What it does |
 |---|---|
 | `pkg/commands/serve` | Defines the nine MCP tools (`list_chats`, `read_chat`, `search_messages`, `find_contact`, `draft_message`, `draft_status`, `list_drafts`, `update_draft`, `cancel_draft`) and the instructions the server sends to the client. See `tools.go`. It also runs the draft queue's worker for as long as the server runs. |
-| `pkg/store` | Opens WhatsApp's `ChatStorage.sqlite` and `ContactsV2.sqlite` read-only and answers every query. `list_chats` and `find_contact` show only the chats WhatsApp's own chat list shows (status sessions and broadcasts are left out). |
+| `pkg/store` | Opens WhatsApp's `ChatStorage.sqlite` and `ContactsV2.sqlite` read-only and answers every query. `list_chats` and `find_contact` show only the chats WhatsApp's own chat list shows (status sessions and broadcasts are left out). Both order chats by the chat's last-message time (falling back to WhatsApp's last-message date when there is no message row), not by that date alone, which WhatsApp sets far in the future for pinned chats. |
 | `pkg/transcribe` | Turns voice notes into text with ffmpeg and whisper.cpp on your Mac, and caches each transcript so a note is transcribed once. |
 | `pkg/draft` | The drafting procedure: every refusal check, the cross-process locks, navigation, and read-back verification. It also holds the draft queue (`queue.go`, `queue_ops.go`, `queue_worker.go`), which keeps drafts that must wait, places them, and watches what became of each. |
 | `pkg/draft/ax` | The cgo layer over the macOS Accessibility API. It reads element attributes, presses chat-list rows, and sets the message box's value. Nothing else. |
