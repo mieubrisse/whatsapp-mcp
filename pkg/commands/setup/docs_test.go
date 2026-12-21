@@ -89,3 +89,18 @@ func TestRestartStepsSayClosingTheWindowIsNotEnough(t *testing.T) {
 		require.Contains(t, clients[id].restart, "not just closing the window", id)
 	}
 }
+
+// TestReadmeLeavesSetupStepsToTheGuide keeps README.md from restating the steps setup prints. The
+// steps live in setup's output and docs/installation.md, which TestInstallationGuideMatchesNextSteps
+// keeps in step; a copy in the README is not checked and drifts, as one did in 1.2.0 when it still
+// said to restart the server after granting. The README names what the permissions are for and links
+// to the guide. Keep the path README.md in the ReadFile call so .github/scripts/docs-only.sh finds it.
+func TestReadmeLeavesSetupStepsToTheGuide(t *testing.T) {
+	data, err := os.ReadFile("../../../README.md")
+	require.NoError(t, err)
+	readme := string(data)
+	require.Contains(t, readme, "(docs/installation.md#grant-the-macos-permissions)", "the README links to the steps")
+	for _, step := range []string{"launchctl", "kickstart", "Command-Shift-G", "click +", "restart it", "restart the server"} {
+		require.NotContains(t, readme, step, "the README restates a setup step; link to docs/installation.md instead")
+	}
+}

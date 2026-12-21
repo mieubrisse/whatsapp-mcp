@@ -28,7 +28,7 @@ Before you open a pull request
 Update the documentation in the same pull request
 -------------------------------------------------
 
-Most of what a user knows about this project comes from `docs/`, so a change that alters what a user sees is not finished until the page that describes it says the new thing. Before you open the pull request, search `docs/` and `README.md` for the names your change touches (the tool, the column, the flag, the error message) and read every hit. Do not trust your memory of which pages mention it.
+Most of what a user knows about this project comes from `docs/`, so a change that alters what a user sees is not finished until the page that describes it says the new thing. Before you open the pull request, search `docs/` and `README.md` for the names your change touches (the tool, the column, the flag, the error message) and read every hit. Pages paraphrase, so when you add, remove or change something a user does, also search for the plain words a page would use to tell them (for a removed restart step, `restart`), not only for the command. Do not trust your memory of which pages mention it.
 
 A search only finds pages that already mention your change, so it misses the pages where a reader would expect to hear about it for the first time. Three kinds of people read these docs, and a change a user can see must reach each of them:
 

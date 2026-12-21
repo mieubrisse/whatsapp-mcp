@@ -18,7 +18,9 @@ expect() {
 }
 
 expect true docs/faq.md
-expect true README.md docs/faq.md CONTRIBUTING.md
+expect true docs/faq.md CONTRIBUTING.md
+# pkg/commands/setup/docs_test.go reads README.md, so a README change runs the Go tests.
+expect false README.md
 expect true zensical.toml .github/requirements/docs.txt .github/scripts/docs-index.py
 expect true .github/workflows/docs.yml .github/ISSUE_TEMPLATE/bug_report.yml
 expect false docs/installation.md

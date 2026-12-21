@@ -8,7 +8,7 @@ At a glance
 
 1. Install whatsapp-mcp with Homebrew.
 2. Run `whatsapp-mcp setup`. It installs a small local server that runs in the background while you are logged in, and connects your MCP clients to it.
-3. Give the server launcher Full Disk Access, and System & App Protection Override (called Accessibility before macOS 27.3).
+3. Give the server launcher Full Disk Access, and System & App Protection Override (called Accessibility before macOS 27.3) if you want drafts.
 4. Give the backup launcher Full Disk Access.
 5. Restart your MCP clients.
 6. Ask your assistant to list your most recent WhatsApp chats.
@@ -81,7 +81,15 @@ Setup prints a line saying whether backups copy photos and where. Photos are cop
 Grant the macOS permissions
 ---------------------------
 
-The server needs two permissions: Full Disk Access to read WhatsApp's database, and a second one to place a draft in WhatsApp's message box. macOS 27.3 and later call the second one **System & App Protection Override**; earlier versions call it **Accessibility**. Setup checks your macOS version and uses the right name. Both go to the server launcher, `whatsapp-mcp-server`, and to nothing else: not to whatsapp-mcp, your terminal or your MCP client apps. The hourly backup's launcher needs Full Disk Access as well.
+You grant three permissions, once:
+
+| Launcher | Permission | What it allows | Without it |
+|---|---|---|---|
+| `whatsapp-mcp-server` | Full Disk Access | Reading your chats from WhatsApp's database | Your assistant cannot read WhatsApp |
+| `whatsapp-mcp-server` | System & App Protection Override (macOS 27.3 and later), or Accessibility (earlier) | Placing a draft in WhatsApp's message box | Reading still works; drafting fails |
+| `whatsapp-mcp-backup` | Full Disk Access | The hourly backup | Every backup fails |
+
+The permissions go to these two small launcher files and to nothing else: not to whatsapp-mcp, your terminal or your MCP client apps, so no other program those apps run gains the access. Setup never replaces a launcher once it exists, so the grants survive upgrades and you give them only once. Setup checks your macOS version and names the right pane.
 
 On macOS 27.3, after a first setup with all three clients, the **What to do next** list reads as below. Follow it in order:
 
