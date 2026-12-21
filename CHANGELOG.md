@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.2.0](https://github.com/swade1987/whatsapp-mcp/compare/v1.1.0...v1.2.0) (2026-12-21)
+
+
+### Features
+
+* **draft:** queue drafts from parallel agents instead of refusing them ([#156](https://github.com/swade1987/whatsapp-mcp/issues/156)) ([9af28cb](https://github.com/swade1987/whatsapp-mcp/commit/9af28cb9e9feacf200b9f6e2bc16c09a24ab3639))
+* **setup:** run whatsapp-mcp as a local HTTP server that holds the permissions ([#160](https://github.com/swade1987/whatsapp-mcp/issues/160)) ([8b61656](https://github.com/swade1987/whatsapp-mcp/commit/8b616563c0ed1ff2dd3411ec049811bf2af34d2a))
+
+
+### Bug Fixes
+
+* **draft:** reach chats far down the chat list, and keep grants across rebuilds ([#155](https://github.com/swade1987/whatsapp-mcp/issues/155)) ([686ec55](https://github.com/swade1987/whatsapp-mcp/commit/686ec55b2232ebaaed274a3518bcb19e48dde9cf))
+
 ## [1.1.0](https://github.com/swade1987/whatsapp-mcp/compare/v1.0.1...v1.1.0) (2026-12-19)
 
 
