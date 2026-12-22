@@ -24,6 +24,8 @@ expect false README.md
 expect true zensical.toml .github/requirements/docs.txt .github/scripts/docs-index.py
 expect true .github/workflows/docs.yml .github/ISSUE_TEMPLATE/bug_report.yml
 expect false docs/installation.md
+# pkg/backup/photos_test.go reads docs/backup.md for the statement that copies photos again.
+expect false docs/backup.md
 expect false docs/zz/zz.go
 expect false docs/zz/zz.c
 expect false docs/go.mod

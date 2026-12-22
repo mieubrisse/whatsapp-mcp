@@ -109,7 +109,7 @@ func (a *agent) install(
 			return "", installed, fmt.Errorf("%w; the launcher and job file were removed so nothing is half-installed, run setup again", err)
 		}
 		return "", installed, fmt.Errorf("%w; the job is installed and will start at your next login, or load it now with "+
-			"`launchctl bootstrap %s %s`", err, guiDomain(), shellQuote(plistPath))
+			"`launchctl bootstrap %s %s`", err, guiDomain(), ShellQuote(plistPath))
 	}
 	return path, installed, nil
 }

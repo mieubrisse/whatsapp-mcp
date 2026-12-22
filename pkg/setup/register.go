@@ -177,7 +177,7 @@ func claudeCodeHTTPChange(e *mcpEntry, bin string) (Outcome, error) {
 			return Unchanged, nil
 		}
 		if secrets := secretKeys(e.extra); len(secrets) > 0 {
-			helper, _ := encode(shellQuote(bin)+" headers", "") //nolint:errchkjson // encoding a string cannot fail
+			helper, _ := encode(ShellQuote(bin)+" headers", "") //nolint:errchkjson // encoding a string cannot fail
 			return Unchanged, fmt.Errorf("the whatsapp server registered with Claude Code gets its token from %q, not from "+
 				"this whatsapp-mcp (%q), but setup left it alone because it also sets %s, which may hold a secret, and adding "+
 				"the entry again would put that on claude's command line, where other users of this Mac can see it. To update "+
@@ -219,7 +219,7 @@ func addJSONArgs(bin string, extra map[string]json.RawMessage) []string {
 		Type          string `json:"type"`
 		URL           string `json:"url"`
 		HeadersHelper string `json:"headersHelper"`
-	}{"http", ServerURL, shellQuote(bin) + " headers"}, "")
+	}{"http", ServerURL, ShellQuote(bin) + " headers"}, "")
 	if len(extra) > 0 {
 		entry := maps.Clone(extra)
 		base, _ := decodeObject(cfg)
@@ -242,13 +242,13 @@ func addArgs(bin string, env []string) []string {
 func manualAdd(bin string, env []string) string {
 	cmd := "claude mcp add -s user " + serverName
 	for _, kv := range env {
-		cmd += " -e " + shellQuote(kv)
+		cmd += " -e " + ShellQuote(kv)
 	}
-	return cmd + " -- " + shellQuote(bin) + " " + serveArg
+	return cmd + " -- " + ShellQuote(bin) + " " + serveArg
 }
 
-// shellQuote single-quotes s for a POSIX shell.
-func shellQuote(s string) string {
+// ShellQuote single-quotes s for a POSIX shell, so a path with spaces or quotes pastes as one argument.
+func ShellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
@@ -332,7 +332,7 @@ func helperBinary(helper string) (bin string, ok bool) {
 	}
 	if len(cmd) >= 2 && cmd[0] == '\'' && cmd[len(cmd)-1] == '\'' {
 		bin = strings.ReplaceAll(cmd[1:len(cmd)-1], `'\''`, "'")
-		return bin, filepath.IsAbs(bin) && shellQuote(bin) == cmd
+		return bin, filepath.IsAbs(bin) && ShellQuote(bin) == cmd
 	}
 	return cmd, filepath.IsAbs(cmd) && !strings.ContainsAny(cmd, " \t\n'\"\\$`;&|<>(){}[]*?#~!")
 }

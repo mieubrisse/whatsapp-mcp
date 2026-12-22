@@ -93,7 +93,8 @@ func transcriptionChoice(on, off bool) (Transcription, error) {
 // does to photo copying, and the absolute folder to copy into when it turns it on. A leading ~ is
 // the home directory, and a relative path is resolved from the current directory; the default folder is
 // Pictures/WhatsApp in the home directory. A folder that is, or is inside, one of the protected directories
-// (WhatsApp's data and the state directory) is refused, because the backup must never write there.
+// (WhatsApp's data and the state directory) is refused, because the backup must never write there. The check
+// follows symlinks and ignores letter case, as APFS does by default, so neither can hide such a folder.
 func photosChoice(on, off bool, dir, home string, protected []string) (Photos, string, error) {
 	switch {
 	case on && off:
@@ -127,10 +128,30 @@ func photosChoice(on, off bool, dir, home string, protected []string) (Photos, s
 	return PhotosOn, abs, nil
 }
 
-// within reports whether path is dir or inside it, comparing whole path elements so /a/bc is not in /a/b.
+// within reports whether path is dir or inside it, comparing whole path elements so /a/bc is not in /a/b. It
+// compares where both lead once symlinks are followed, ignoring letter case, so it errs towards yes.
 func within(path, dir string) bool {
-	rel, err := filepath.Rel(filepath.Clean(dir), path)
+	path, dir = strings.ToLower(resolve(path)), strings.ToLower(resolve(dir))
+	rel, err := filepath.Rel(dir, path)
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// resolve returns the absolute path p leads to: symlinks are followed in the nearest part of it that exists,
+// and the rest, which does not exist yet, is kept as it is.
+func resolve(p string) string {
+	p = filepath.Clean(p)
+	rest := ""
+	for {
+		if resolved, err := filepath.EvalSymlinks(p); err == nil {
+			return filepath.Join(resolved, rest)
+		}
+		parent := filepath.Dir(p)
+		if parent == p {
+			return filepath.Join(p, rest)
+		}
+		rest = filepath.Join(filepath.Base(p), rest)
+		p = parent
+	}
 }
 
 // exitError turns Run's error into the command's exit: status 130 and no further message after

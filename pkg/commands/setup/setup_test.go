@@ -772,38 +772,75 @@ func TestRunTurnsBackupPhotosOnAndOff(t *testing.T) {
 	require.Contains(t, f.out.String(), "already off")
 
 	f.out.Reset()
-	f.opts.BackupPhotos, f.opts.PhotosDir = PhotosOn, "/p"
+	p := filepath.Join(f.env.Home, "Pictures", "WhatsApp")
+	q := filepath.Join(f.env.Home, "q")
+	f.opts.BackupPhotos, f.opts.PhotosDir = PhotosOn, p
 	require.NoError(t, f.run())
 	got, err := backup.PhotosDir(f.opts.StateDir)
 	require.NoError(t, err)
-	require.Equal(t, "/p", got)
-	require.Contains(t, f.out.String(), "Photos are copied to /p by every backup.")
+	require.Equal(t, p, got)
+	require.Contains(t, f.out.String(), "Created the photos folder "+p+".")
+	require.Contains(t, f.out.String(), "Photos are copied to "+p+" by every backup.")
+	st, err := os.Stat(p)
+	require.NoError(t, err, "setup creates the folder, because the backup creates it only when the folder it goes in exists")
+	require.True(t, st.IsDir())
+	require.Equal(t, os.FileMode(0o700), st.Mode().Perm())
 
 	f.out.Reset()
 	require.NoError(t, f.run())
 	require.Contains(t, f.out.String(), "already")
+	require.NotContains(t, f.out.String(), "Created")
 
 	f.out.Reset()
-	f.opts.PhotosDir = "/q"
+	require.NoError(t, os.Remove(p))
+	require.NoError(t, f.run())
+	require.DirExists(t, p, "running setup again recreates a deleted folder")
+	require.Contains(t, f.out.String(), "Created the photos folder")
+	require.Contains(t, f.out.String(), "already")
+
+	f.out.Reset()
+	f.opts.PhotosDir = q
 	require.NoError(t, f.run())
 	got, err = backup.PhotosDir(f.opts.StateDir)
 	require.NoError(t, err)
-	require.Equal(t, "/q", got)
-	require.Contains(t, f.out.String(), "/p")
-	require.Contains(t, f.out.String(), "/q")
+	require.Equal(t, q, got)
+	require.DirExists(t, q)
+	require.Contains(t, f.out.String(), p)
+	require.Contains(t, f.out.String(), q)
 
 	f.out.Reset()
 	f.opts.BackupPhotos, f.opts.PhotosDir = PhotosUnchanged, ""
 	require.NoError(t, f.run())
 	require.FileExists(t, file, "a run without either flag keeps the choice")
-	require.Contains(t, f.out.String(), "/q")
+	require.Contains(t, f.out.String(), q)
 	require.Contains(t, f.out.String(), "--no-backup-photos")
 
 	f.out.Reset()
 	f.opts.BackupPhotos = PhotosOff
 	require.NoError(t, f.run())
 	require.NoFileExists(t, file)
-	require.Contains(t, f.out.String(), "Stopped copying photos. Photos already copied to /q are kept.")
+	require.Contains(t, f.out.String(), "Stopped copying photos. Photos already copied to "+q+" are kept.")
+	require.DirExists(t, q, "turning copying off deletes no folder")
+}
+
+func TestRunDoesNotTurnPhotosOnWhenTheFolderCannotBeCreated(t *testing.T) {
+	f := newFixture(t)
+	f.opts.SkipModel, f.opts.SkipClients, f.opts.SkipBackup = true, true, true
+	// A folder under a regular file cannot be created, as a folder on a drive that is not connected cannot.
+	blocker := filepath.Join(f.env.Home, "file")
+	require.NoError(t, os.WriteFile(blocker, nil, 0o600))
+	f.opts.BackupPhotos, f.opts.PhotosDir = PhotosOn, filepath.Join(blocker, "WhatsApp")
+
+	require.ErrorContains(t, f.run(), "1 step failed")
+	require.Contains(t, f.out.String(), "Backup photos: failed")
+	require.Contains(t, f.out.String(), "create the photos folder")
+	require.NoFileExists(t, backup.PhotosPath(f.opts.StateDir), "copying stays off")
+
+	f.out.Reset()
+	f.opts.PhotosDir = blocker
+	require.ErrorContains(t, f.run(), "1 step failed", "a file is not a folder")
+	require.Contains(t, f.out.String(), "not a folder")
+	require.NoFileExists(t, backup.PhotosPath(f.opts.StateDir))
 }
 
 func TestRunPhotosWithAnInvalidSetting(t *testing.T) {
@@ -827,7 +864,7 @@ func TestRunReportsAFailedPhotosChange(t *testing.T) {
 	f := newFixture(t)
 	f.opts.Stdio = true // the steps for clients that run whatsapp-mcp themselves
 	f.opts.SkipModel, f.opts.SkipClients, f.opts.SkipBackup = true, true, true
-	f.opts.BackupPhotos, f.opts.PhotosDir = PhotosOn, "/p"
+	f.opts.BackupPhotos, f.opts.PhotosDir = PhotosOn, filepath.Join(f.env.Home, "p")
 	require.NoError(t, os.MkdirAll(filepath.Dir(f.opts.StateDir), 0o700))
 	require.NoError(t, os.WriteFile(f.opts.StateDir, nil, 0o600), "a file where the state directory should be")
 
@@ -843,6 +880,7 @@ func TestSetupCommandTurnsBackupPhotosOnAndOff(t *testing.T) {
 	got, err := backup.PhotosDir(filepath.Dir(file))
 	require.NoError(t, err)
 	require.Equal(t, filepath.Join(home, "Pictures", "WhatsApp"), got)
+	require.DirExists(t, got)
 	runSetupCommand(t, home)
 	require.FileExists(t, file, "neither flag leaves it alone")
 	runSetupCommand(t, home, "--backup-photos", "--photos-dir", "~/Elsewhere")
@@ -851,4 +889,63 @@ func TestSetupCommandTurnsBackupPhotosOnAndOff(t *testing.T) {
 	require.Equal(t, filepath.Join(home, "Elsewhere"), got)
 	runSetupCommand(t, home, "--no-backup-photos")
 	require.NoFileExists(t, file)
+}
+
+func TestPhotosChoiceSeesThroughSymlinksAndCase(t *testing.T) {
+	home := t.TempDir()
+	tmp := t.TempDir()
+	wa := filepath.Join(tmp, "wa")
+	require.NoError(t, os.MkdirAll(filepath.Join(wa, "Media"), 0o700))
+	link := filepath.Join(tmp, "link")
+	require.NoError(t, os.Symlink(wa, link))
+	parentLink := filepath.Join(tmp, "parent")
+	require.NoError(t, os.Symlink(tmp, parentLink))
+
+	for _, bad := range []string{
+		link,                                     // a symlink to the protected folder
+		filepath.Join(link, "photos"),            // a folder that does not exist yet, under that symlink
+		filepath.Join(link, "new", "deeper"),     // several levels that do not exist yet
+		filepath.Join(link, "Media"),             // an existing folder reached through the symlink
+		filepath.Join(parentLink, "wa", "x"),     // a symlink to a folder above the protected one
+		filepath.Join(tmp, "WA"),                 // a different letter case
+		filepath.Join(tmp, "Wa", "media", "new"), // different case, below it
+	} {
+		_, _, err := photosChoice(true, false, bad, home, []string{wa})
+		require.ErrorContains(t, err, "inside", bad)
+	}
+	// The protected folder itself given through a symlink, as a protected path may be.
+	_, _, err := photosChoice(true, false, filepath.Join(wa, "x"), home, []string{link})
+	require.ErrorContains(t, err, "inside")
+
+	for _, ok := range []string{filepath.Join(tmp, "wa2"), filepath.Join(tmp, "w"), tmp} {
+		_, path, err := photosChoice(true, false, ok, home, []string{wa})
+		require.NoError(t, err, ok)
+		require.Equal(t, ok, path, "the folder is stored as given, not resolved")
+	}
+}
+
+func TestRunRefusesADanglingSymlinkAsThePhotosFolder(t *testing.T) {
+	f := newFixture(t)
+	f.opts.SkipModel, f.opts.SkipClients, f.opts.SkipBackup = true, true, true
+	link := filepath.Join(f.env.Home, "photos")
+	require.NoError(t, os.Symlink(filepath.Join(f.env.Home, "absent", "x"), link))
+	f.opts.BackupPhotos, f.opts.PhotosDir = PhotosOn, link
+
+	require.ErrorContains(t, f.run(), "1 step failed")
+	require.Contains(t, f.out.String(), "is a symlink to something that does not exist")
+	require.NotContains(t, f.out.String(), "connect the drive")
+	require.NoFileExists(t, backup.PhotosPath(f.opts.StateDir))
+}
+
+func TestRunSaysWhenTheChosenPhotosFolderIsMissing(t *testing.T) {
+	f := newFixture(t)
+	f.opts.SkipModel, f.opts.SkipClients, f.opts.SkipBackup = true, true, true
+	dir := filepath.Join(f.env.Home, "My Drive", "WhatsApp")
+	require.NoError(t, os.MkdirAll(f.opts.StateDir, 0o700))
+	require.NoError(t, backup.SetPhotosDir(f.opts.StateDir, dir))
+
+	require.NoError(t, f.run(), "a missing folder is not a failed step")
+	require.Contains(t, f.out.String(), dir+" does not exist")
+	require.Contains(t, f.out.String(), "--backup-photos --photos-dir '"+dir+"'", "the path is quoted for pasting")
+	require.NoDirExists(t, dir, "a run without either flag creates nothing")
 }

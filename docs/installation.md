@@ -76,7 +76,7 @@ whatsapp-mcp setup --skip-model --skip-clients --skip-backup --backup-photos
 
 Because of `--skip-clients`, this command restarts the local server only if it is already installed, and does not install it.
 
-Setup prints a line saying whether backups copy photos and where. Photos are copied by the hourly backup once its launcher has Full Disk Access, which the next section covers. To see the first photos arrive, follow [Check photos are being copied](backup.md#check-photos-are-being-copied). [The backup guide](backup.md#photos) also explains how to choose another folder, how to turn copying off, and what gets copied.
+Setup creates the folder and prints a line saying whether backups copy photos and where. Photos are copied by the hourly backup once its launcher has Full Disk Access, which the next section covers. To see the first photos arrive, follow [Check photos are being copied](backup.md#check-photos-are-being-copied). [The backup guide](backup.md#photos) also explains how to choose another folder, how to turn copying off, and what gets copied.
 
 Grant the macOS permissions
 ---------------------------

@@ -11,13 +11,17 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"go.uber.org/zap"
 	"golang.org/x/sys/unix"
 )
 
+// maxFolderBytes is the longest file name macOS allows, in bytes.
+const maxFolderBytes = 255
+
 // photoFolder names the folder for a chat: its name with path separators made safe, or the number part of
-// its JID when the name is empty, or "unknown chat".
+// its JID when the name is empty, or "unknown chat". A name too long for a folder is cut to maxFolderBytes.
 func photoFolder(name, jid string) string {
 	if f := cleanFolder(name); f != "" {
 		return f
@@ -30,7 +34,18 @@ func photoFolder(name, jid string) string {
 
 func cleanFolder(s string) string {
 	s = strings.NewReplacer("/", "-", ":", "-").Replace(s)
-	return strings.TrimLeft(strings.TrimSpace(s), ".")
+	return capBytes(strings.TrimLeft(strings.TrimSpace(s), "."), maxFolderBytes)
+}
+
+// capBytes cuts s to at most n bytes without splitting a UTF-8 character.
+func capBytes(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }
 
 // photoName is the file name for a photo: sent time in loc, then the message ID, then the source's extension.
@@ -118,6 +133,7 @@ func (b *Backup) copyPhotos(ctx context.Context, dir string) int {
 	if !prepareRoot(dir) {
 		return 0
 	}
+	removeStaleTemps(dir, time.Now().Add(-staleTempAge))
 	loc := b.photoLoc
 	if loc == nil {
 		loc = time.Local
@@ -184,19 +200,70 @@ func ensureFolder(folder string) error {
 	return os.Chmod(folder, 0o700)
 }
 
-// prepareRoot creates the photos folder and makes it private, once per run. It returns false, after one
-// warning, when the folder cannot be created (an unmounted drive, say), so the run does not warn per photo and
-// the rows stay for a later run. A folder that exists but cannot be made 0700, as on some network shares,
-// only warns.
+// missingRootFix is what the warning for a missing photos folder tells the user to do.
+const missingRootFix = "if the folder is on a drive, connect the drive; otherwise run whatsapp-mcp setup --backup-photos " +
+	"again, with the same --photos-dir, to create it"
+
+// prepareRoot makes sure the photos folder exists and is private, once per run. It creates the folder only when
+// the folder it goes in exists, and never creates that one: a drive macOS mounts under /Volumes has no folder
+// there while it is not connected, so nothing is made on the Mac's own disk in its place. It returns false,
+// after one warning, when the folder is missing or unusable, so the run does not warn per photo and the rows
+// stay for a later run. A folder that cannot be made 0700, as on some network shares, only warns.
 func prepareRoot(dir string) bool {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	st, err := os.Stat(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		if parent, perr := os.Stat(filepath.Dir(dir)); perr != nil || !parent.IsDir() {
+			zap.L().Warn("backup: photos folder missing; no photos copied this run", zap.String("fix", missingRootFix))
+			return false
+		}
+		if err = os.Mkdir(dir, 0o700); err == nil {
+			st, err = os.Stat(dir)
+		}
+	}
+	switch {
+	case err != nil:
 		zap.L().Warn("backup: photos folder unavailable; no photos copied this run", zap.NamedError("cause", pathFree(err)))
+		return false
+	case !st.IsDir():
+		zap.L().Warn("backup: photos folder unavailable; no photos copied this run", zap.NamedError("cause", unix.ENOTDIR))
 		return false
 	}
 	if err := os.Chmod(dir, 0o700); err != nil {
 		zap.L().Warn("backup: could not make the photos folder private", zap.NamedError("cause", pathFree(err)))
 	}
 	return true
+}
+
+// staleTempAge is how old a temp file left by copyViaTemp must be before a run removes it. A copy in
+// progress keeps writing its temp file, so one this old was left by a run that was killed.
+const staleTempAge = time.Hour
+
+// removeStaleTemps removes the temp files copyViaTemp left in the chat folders of root, one level down, that
+// were last changed before cutoff. It follows no symlink, and a file it cannot remove is left for a later run.
+func removeStaleTemps(root string, cutoff time.Time) {
+	chats, err := os.ReadDir(root)
+	if err != nil {
+		return
+	}
+	for _, c := range chats {
+		if !c.IsDir() { // a symlink to a folder is not a dir entry, so it is skipped
+			continue
+		}
+		folder := filepath.Join(root, c.Name())
+		files, err := os.ReadDir(folder)
+		if err != nil {
+			continue
+		}
+		for _, f := range files {
+			name := f.Name()
+			if !f.Type().IsRegular() || !strings.HasPrefix(name, ".photo-") || !strings.HasSuffix(name, ".tmp") {
+				continue
+			}
+			if info, err := f.Info(); err == nil && info.ModTime().Before(cutoff) {
+				_ = os.Remove(filepath.Join(folder, name))
+			}
+		}
+	}
 }
 
 func (b *Backup) photosToCopy(ctx context.Context) ([]photoRow, error) {
