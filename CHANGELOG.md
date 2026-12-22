@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.2.1](https://github.com/swade1987/whatsapp-mcp/compare/v1.2.0...v1.2.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* **backup:** close the photo-copy edge cases ([#168](https://github.com/swade1987/whatsapp-mcp/issues/168)) ([927f208](https://github.com/swade1987/whatsapp-mcp/commit/927f2086f99965095cf10dc7d24265898e78b46c))
+* **setup:** keep Claude Code entry environment values off the command line with --stdio ([#170](https://github.com/swade1987/whatsapp-mcp/issues/170)) ([d2fd882](https://github.com/swade1987/whatsapp-mcp/commit/d2fd882da73f81e72cee8615507dbe0e14bccd3a))
+* **setup:** notice when Claude Code still runs a whatsapp-mcp that has moved ([#167](https://github.com/swade1987/whatsapp-mcp/issues/167)) ([3c5ebda](https://github.com/swade1987/whatsapp-mcp/commit/3c5ebda76eb934c3236ab370e681e7df7648f615))
+* **store:** list chats newest first, not pinned first ([#165](https://github.com/swade1987/whatsapp-mcp/issues/165)) ([0e35404](https://github.com/swade1987/whatsapp-mcp/commit/0e35404ccaa5493bb62a8f027d5cfd2eccc6079a))
+
 ## [1.2.0](https://github.com/swade1987/whatsapp-mcp/compare/v1.1.0...v1.2.0) (2026-12-21)
 
 
