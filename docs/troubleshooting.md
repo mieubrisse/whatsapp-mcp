@@ -234,15 +234,19 @@ Then start a new Claude Code session.
 
 ### Setup left Claude Code's entry alone because it may hold a secret
 
-Setup says `Claude Code: failed: the whatsapp server registered with Claude Code gets its token from "<old path>", not from this whatsapp-mcp ("<path>"), but setup left it alone because it also sets <settings>, which may hold a secret, ...`.
+Setup says one of:
 
-**What it means:** whatsapp-mcp moved, so Claude Code's entry runs the old path, and the entry has settings setup does not write, such as `headers` or `env`. Setup would have to pass them to `claude` on its command line to keep them, and other users of the Mac can see a command line while it runs, so it changed nothing. Setup never prints the values.
+- `Claude Code: failed: the whatsapp server registered with Claude Code gets its token from "<old path>", not from this whatsapp-mcp ("<path>"), but setup left it alone because it also sets <settings>, which may hold a secret, ...`
+- With `--stdio`: `Claude Code: failed: the whatsapp server registered with Claude Code runs "<old path>", not this whatsapp-mcp ("<path>"), but setup left it alone because it also sets the environment variables <names>, which may hold a secret, ...`
+- With `--stdio`: `Claude Code: failed: the whatsapp server registered with Claude Code runs this whatsapp-mcp ("<path>") without the argument "serve", but setup left it alone because it also sets the environment variables <names>, which may hold a secret, ...`
+
+**What it means:** whatsapp-mcp moved, so Claude Code's entry runs the old path (or, with `--stdio`, the entry runs this whatsapp-mcp without `serve`), and the entry has settings setup does not write: `headers` or `env`, for example, or with `--stdio` any environment variable. Setup would have to pass them to `claude` on its command line to keep them, and other users of the Mac can see a command line while it runs, so it changed nothing. With `--stdio`, the one exception is an entry whose only variable is `PATH`, set as in [Setting PATH and other environment variables](configuration.md#setting-path-and-other-environment-variables): `PATH` is not a secret, so setup updates that entry and keeps it. A local-server entry with `env`, `PATH` included, is still left alone. Setup names the settings but never prints their values. (With `--stdio`, setup reads the variables from `claude mcp get`, which hides some values, showing `[REDACTED]`, so setup could not copy those anyway.)
 
 **Fix:** update the entry yourself.
 
 1. Open the configuration file the message names (`~/.claude.json`, or `.claude.json` in the folder `CLAUDE_CONFIG_DIR` names). Under `mcpServers`, copy the value of `whatsapp`: everything from its `{` to the matching `}`.
-2. In the copy, replace the `headersHelper` line with the one the message gives, such as `"headersHelper": "'/opt/homebrew/bin/whatsapp-mcp' headers"`.
-3. Remove the old entry and add the edited one, pasting your copy between the two `EOF` lines. The entry contains single quotes, so it is passed this way rather than in quotes on the command line:
+2. In the copy, change the path to the one the message gives. For the local server, replace the `headersHelper` line with the one in the message, such as `"headersHelper": "'/opt/homebrew/bin/whatsapp-mcp' headers"`. With `--stdio`, change `"command"` to the new path, such as `"command": "/opt/homebrew/bin/whatsapp-mcp"`, and keep `args` and `env` as they are. If the message says the entry runs this whatsapp-mcp without `serve`, set `"args"` to `["serve"]` instead of changing `"command"`.
+3. Remove the old entry and add the edited one, pasting your copy between the two `EOF` lines. The entry may contain single quotes, so it is passed this way rather than in quotes on the command line:
 
    ```console
    claude mcp remove whatsapp -s user
@@ -252,12 +256,14 @@ Setup says `Claude Code: failed: the whatsapp server registered with Claude Code
    )"
    ```
 
+   With `--stdio`, the copy looks like `{"type": "stdio", "command": "/opt/homebrew/bin/whatsapp-mcp", "args": ["serve"], "env": {"PATH": "/opt/homebrew/bin:/usr/bin:/bin", "MY_SETTING": "your value"}}`.
+
    Your settings are on `claude`'s command line while this runs, as with any `claude mcp add` command.
-4. Run `whatsapp-mcp setup` again. It reports `Claude Code: unchanged`. Start a new Claude Code session.
+4. Run `whatsapp-mcp setup` again (with `--stdio` if you use it). It reports `Claude Code: unchanged`. Start a new Claude Code session.
 
 ### Setup cannot install the server
 
-When setup cannot set up the server, because of any message below except the restart message and the two `Claude Code: failed` messages, or because of `Token: failed` (see [The token file is refused](#the-token-file-is-refused)), it also leaves your clients as they were and says so under **MCP clients**:
+When setup cannot set up the server, because of any message below except the restart message and the `Claude Code: failed` messages, or because of `Token: failed` (see [The token file is refused](#the-token-file-is-refused)), it also leaves your clients as they were and says so under **MCP clients**:
 
 ```text
 Left each client as it was, because the local server could not be set up (see Local server above). Fix that and run setup again, or run setup with --stdio to have each client run whatsapp-mcp itself.
@@ -272,7 +278,10 @@ A client that ran whatsapp-mcp itself keeps doing so, so nothing that worked sto
 | ``Server: failed: launchctl bootstrap <plist> failed twice: ...; the job is installed and will start at your next login, or load it now with `launchctl bootstrap gui/<uid> '<plist>'` `` | Run the command in the message, or log out and in. Your existing launcher was kept, with its permissions. |
 | ``Server: failed: the server job is installed but restarting it failed: ...; restart it with `launchctl kickstart -k gui/<uid>/com.swade1987.whatsapp-mcp.server` `` | The line above it says the launcher was installed or kept and `it has not been restarted (see below)`. The job is installed, so setup still sets up your clients. Run that command. The permission steps are still listed. |
 | `Claude Code: failed: the whatsapp server registered with Claude Code gets its token from "<old path>", not from this whatsapp-mcp ("<path>"), but setup left it alone because it also sets <settings>, which may hold a secret, ...` | whatsapp-mcp moved, and the entry has settings setup will not put on a command line. Follow [Setup left Claude Code's entry alone because it may hold a secret](#setup-left-claude-codes-entry-alone-because-it-may-hold-a-secret). |
-| `Claude Code: failed: the whatsapp server registered with Claude Code ... so setup left it alone. ...` | Your Claude Code entry has arguments or environment variables that switching would lose. Run `claude mcp remove whatsapp -s user` and setup again to use the local server, or run setup with `--stdio` to keep it. |
+| `Claude Code: failed: the whatsapp server registered with Claude Code runs "<old path>", not this whatsapp-mcp ("<path>"), but setup left it alone because it also sets the environment variables <names>, which may hold a secret, ...` | With `--stdio`: whatsapp-mcp moved, and the entry has environment variables setup will not put on a command line. Follow [Setup left Claude Code's entry alone because it may hold a secret](#setup-left-claude-codes-entry-alone-because-it-may-hold-a-secret). |
+| `Claude Code: failed: the whatsapp server registered with Claude Code runs this whatsapp-mcp ("<path>") without the argument "serve", but setup left it alone because it also sets the environment variables <names>, which may hold a secret, ...` | With `--stdio`: the entry runs the current whatsapp-mcp with no arguments, and has environment variables setup will not put on a command line. Follow [Setup left Claude Code's entry alone because it may hold a secret](#setup-left-claude-codes-entry-alone-because-it-may-hold-a-secret), setting `"args"` to `["serve"]`. |
+| `Claude Code: failed: the whatsapp server registered with Claude Code runs "<old path>" with arguments "serve ...", so setup left it alone rather than guess where one argument ends and the next begins. ...` | With `--stdio`: whatsapp-mcp moved, and the entry passes arguments after `serve`, which setup cannot rebuild exactly. Run the two commands the message gives, appending your arguments to the second as it says. |
+| `Claude Code: failed: the whatsapp server registered with Claude Code ... so setup left it alone. ...` | Your Claude Code entry has arguments or environment variables that switching would lose. Run `claude mcp remove whatsapp -s user` and setup again to use the local server, or run setup with `--stdio` to keep it. If the entry runs an old path and sets variables other than `PATH`, setup with `--stdio` leaves it alone too; follow [Setup left Claude Code's entry alone because it may hold a secret](#setup-left-claude-codes-entry-alone-because-it-may-hold-a-secret). |
 
 Voice notes
 -----------

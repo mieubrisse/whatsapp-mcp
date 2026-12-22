@@ -129,8 +129,34 @@ func TestRegisterClaudeCodeKeepsExtraArgsWhenCurrent(t *testing.T) {
 	require.Equal(t, []string{getLine}, r.calls)
 }
 
-func TestRegisterClaudeCodeReplacesStaleCommandKeepingEnv(t *testing.T) {
-	r := registered(getOutput("user", "/old/whatsapp-mcp", "serve", "LOGLEVEL=debug", "NOTE=a b"))
+// TestRegisterClaudeCodeKeepsStaleCommandWithEnv: adding the entry again would put its environment
+// values on claude's command line, where other users of the Mac can see them, so setup leaves it alone,
+// names the variables and never their values, and says where the manual steps are.
+func TestRegisterClaudeCodeKeepsStaleCommandWithEnv(t *testing.T) {
+	for name, args := range map[string]string{
+		"serve": serveArg, "more arguments": serveArg + " --state-dir /Users/someone/state", "no arguments": "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := registered(getOutput("user", "/old/whatsapp-mcp", args, "API_TOKEN=invented-1", "PATH=/invented/bin:/usr/bin"))
+
+			got, err := RegisterClaudeCode(r.run, foundClaude, testHome, testConfig, testBin, Stdio)
+			require.Equal(t, Unchanged, got)
+			require.ErrorContains(t, err, "/old/whatsapp-mcp")
+			require.ErrorContains(t, err, testBin)
+			require.ErrorContains(t, err, "API_TOKEN, PATH")
+			require.ErrorContains(t, err, testConfig)
+			require.ErrorContains(t, err, secretSettingsURL)
+			require.NotContains(t, err.Error(), "invented-1", "an environment value never appears in setup's output")
+			require.NotContains(t, err.Error(), "/invented/bin", "an environment value never appears in setup's output")
+			require.Equal(t, []string{getLine}, r.calls, "nothing is removed or added")
+		})
+	}
+}
+
+// TestRegisterClaudeCodeReplacesStaleCommandKeepingPath: PATH, which the configuration guide tells stdio
+// users to set, is not a secret, so an entry whose only variable is PATH is updated and keeps it.
+func TestRegisterClaudeCodeReplacesStaleCommandKeepingPath(t *testing.T) {
+	r := registered(getOutput("user", "/old/whatsapp-mcp", serveArg, "PATH=/invented/bin:/usr/bin"))
 
 	got, err := RegisterClaudeCode(r.run, foundClaude, testHome, testConfig, testBin, Stdio)
 	require.NoError(t, err)
@@ -138,23 +164,91 @@ func TestRegisterClaudeCodeReplacesStaleCommandKeepingEnv(t *testing.T) {
 	require.Equal(t, []string{
 		getLine,
 		removeLine,
-		testClaude + " mcp add -s user whatsapp -e LOGLEVEL=debug -e NOTE=a b -- " + testBin + " serve",
+		testClaude + " mcp add -s user whatsapp -e PATH=/invented/bin:/usr/bin -- " + testBin + " serve",
 	}, r.calls)
+}
+
+// TestRegisterClaudeCodeKeepsStaleCommandWithPathAndMore: PATH alongside any other variable, or a PATH
+// whose value claude mcp get hid, is left alone like any other variable, and no value is printed.
+func TestRegisterClaudeCodeKeepsStaleCommandWithPathAndMore(t *testing.T) {
+	for name, env := range map[string][]string{
+		"PATH and another":  {"PATH=/invented/bin", "LOGLEVEL=invented-2"},
+		"redacted PATH":     {"PATH=[REDACTED]"},
+		"PATH in lowercase": {"path=/invented/bin"},
+		"two PATHs":         {"PATH=/invented/bin", "PATH=/invented/other"},
+		"empty PATH":        {"PATH="},
+		"relative element":  {"PATH=/invented/bin:invented/other"},
+		"empty element":     {"PATH=/invented/bin::/invented/other"},
+		"masked PATH":       {"PATH=*****"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := registered(getOutput("user", "/old/whatsapp-mcp", serveArg, env...))
+
+			got, err := RegisterClaudeCode(r.run, foundClaude, testHome, testConfig, testBin, Stdio)
+			require.Equal(t, Unchanged, got)
+			require.ErrorContains(t, err, secretSettingsURL)
+			for _, v := range []string{"/invented/bin", "invented-2", "[REDACTED]", "/invented/other"} {
+				require.NotContains(t, err.Error(), v, "an environment value never appears in setup's output")
+			}
+			require.Equal(t, []string{getLine}, r.calls, "nothing is removed or added")
+		})
+	}
+}
+
+// TestRegisterClaudeCodeRefusesStaleCommandWithExtraArgsKeepingPath: the command setup prints for an
+// entry with more arguments keeps a PATH it could carry over, quoted for a shell.
+func TestRegisterClaudeCodeRefusesStaleCommandWithExtraArgsKeepingPath(t *testing.T) {
+	r := registered(getOutput("user", "/old/whatsapp-mcp", serveArg+" --state-dir /Users/someone/state", "PATH=/invented/my bin:/usr/bin"))
+
+	got, err := RegisterClaudeCode(r.run, foundClaude, testHome, testConfig, testBin, Stdio)
+	require.Equal(t, Unchanged, got)
+	require.ErrorContains(t, err, `claude mcp add -s user whatsapp -e 'PATH=/invented/my bin:/usr/bin' -- '`+testBin+`' serve`)
+	require.Equal(t, []string{getLine}, r.calls)
+}
+
+// TestRegisterClaudeCodeKeepsCurrentCommandWithoutServeAndEnv: the entry runs this whatsapp-mcp but
+// without serve, so the message says serve is missing rather than that the path differs.
+func TestRegisterClaudeCodeKeepsCurrentCommandWithoutServeAndEnv(t *testing.T) {
+	r := registered(getOutput("user", testBin, "", "API_TOKEN=invented-1"))
+
+	got, err := RegisterClaudeCode(r.run, foundClaude, testHome, testConfig, testBin, Stdio)
+	require.Equal(t, Unchanged, got)
+	require.ErrorContains(t, err, "without the argument \"serve\"")
+	require.ErrorContains(t, err, `"args"`)
+	require.NotContains(t, err.Error(), "not this whatsapp-mcp")
+	require.NotContains(t, err.Error(), "invented-1")
+	require.ErrorContains(t, err, secretSettingsURL)
+	require.Equal(t, []string{getLine}, r.calls)
+}
+
+// TestRegisterClaudeCodeStdioNeverPutsEnvOnACommandLine: whatever entry setup finds, no command it runs
+// carries an environment variable.
+func TestRegisterClaudeCodeStdioNeverPutsEnvOnACommandLine(t *testing.T) {
+	for _, out := range []string{
+		getOutput("user", "/old/whatsapp-mcp", "serve", "API_TOKEN=invented-1"),
+		getOutput("user", testBin, "serve", "API_TOKEN=invented-1"),
+		getOutput("user", "/old/whatsapp-mcp", "", "API_TOKEN=invented-1"),
+	} {
+		r := registered(out)
+		_, _ = RegisterClaudeCode(r.run, foundClaude, testHome, testConfig, testBin, Stdio)
+		for _, call := range r.calls {
+			require.NotContains(t, call, "invented-1")
+			require.NotContains(t, call, " -e ")
+		}
+	}
 }
 
 func TestRegisterClaudeCodeRefusesStaleCommandWithExtraArgs(t *testing.T) {
 	const bin = "/Users/some one/bin/whatsapp-mcp"
-	r := registered(getOutput("user", "/old/whatsapp-mcp", "serve --state-dir /Users/someone/my state", "LOGLEVEL=debug", "NOTE=it's here"))
+	r := registered(getOutput("user", "/old/whatsapp-mcp", "serve --state-dir /Users/someone/my state"))
 
 	got, err := RegisterClaudeCode(r.run, foundClaude, testHome, testConfig, bin, Stdio)
 	require.Equal(t, Unchanged, got)
 	require.ErrorContains(t, err, "claude mcp remove whatsapp -s user")
-	require.ErrorContains(t, err, `claude mcp add -s user whatsapp -e 'LOGLEVEL=debug' -e 'NOTE=it'\''s here' -- '`+bin+`' serve`)
+	require.ErrorContains(t, err, `claude mcp add -s user whatsapp -- '`+bin+`' serve`)
 	_, appended, found := strings.Cut(err.Error(), "quoting any that contain spaces: ")
 	require.True(t, found, err.Error())
-	require.True(t, strings.HasPrefix(appended, "--state-dir /Users/someone/my state ("),
-		"only the arguments after serve are to be appended: %s", appended)
-	require.ErrorContains(t, err, "environment values")
+	require.Equal(t, "--state-dir /Users/someone/my state", appended, "only the arguments after serve are to be appended")
 	require.Equal(t, []string{getLine}, r.calls, "arguments cannot be rebuilt exactly from get's output, so nothing is changed")
 }
 

@@ -45,7 +45,7 @@ const ServerURL = "http://" + localhttp.DefaultAddr + localhttp.MCPPath
 
 const (
 	// secretSettingsURL is the troubleshooting section for a moved Claude Code entry that setup leaves
-	// alone because its settings may hold a secret.
+	// alone because its settings (with Stdio, its environment variables) may hold a secret.
 	secretSettingsURL = "https://github.com/swade1987/whatsapp-mcp/blob/main/docs/troubleshooting.md" +
 		"#setup-left-claude-codes-entry-alone-because-it-may-hold-a-secret"
 	// serverName is the name whatsapp-mcp is registered under in every MCP client.
@@ -72,9 +72,15 @@ type Runner func(dir, name string, args ...string) (stdout, stderr []byte, err e
 // With Stdio:
 //   - In user scope, running bin with serve as its first argument: unchanged, whatever else it sets.
 //   - In user scope, running another binary with exactly `serve`, or with no arguments (which includes
-//     an HTTP entry): removed and added again for bin, keeping its environment variables, and the
-//     outcome is Updated.
+//     an HTTP entry), and no environment variables: removed and added again for bin, and the outcome is
+//     Updated.
 //   - In user scope, with arguments that do not start with serve: left alone, and the error says so.
+//   - In user scope, running another binary whose only environment variable is PATH, shown in full:
+//     updated as above, keeping PATH (see carriedPath).
+//   - In user scope, running another binary with other environment variables: left alone, because adding it
+//     again would put their values on claude's command line, which other users of the Mac can see
+//     (and get prints some values as [REDACTED], so they could not be carried over anyway). The error
+//     names the variables, never their values, and points at config and the steps to update it by hand.
 //   - In user scope, running another binary with more arguments: left alone, and the error gives the
 //     commands to update it by hand. get prints arguments joined by spaces, so an argument that
 //     contains a space (such as a path under Application Support) cannot be rebuilt exactly.
@@ -84,7 +90,7 @@ type Runner func(dir, name string, args ...string) (stdout, stderr []byte, err e
 //   - An entry whose URL is ServerURL, in user scope: get does not print the headersHelper, so it is read
 //     from config. If it runs another binary's headers subcommand, the entry is removed and added again
 //     for bin, keeping its other settings, and the outcome is Updated. If one of those settings may hold
-//     a secret (see mayHoldSecret), it would be on claude's command line, which other users of the Mac
+//     a secret (see secretKeys), it would be on claude's command line, which other users of the Mac
 //     can see, so the entry is left alone and the error says how to replace it by hand. Otherwise (the helper runs bin, or
 //     config is missing, unreadable or not JSON, or has no headersHelper setup can read for the entry):
 //     unchanged.
@@ -104,16 +110,16 @@ func RegisterClaudeCode(run Runner, lookPath func(string) (string, error), home,
 		return Unchanged, fmt.Errorf("the claude command was not found on PATH, so Claude Code cannot be registered; "+
 			"install Claude Code first: %w", err)
 	}
-	add, addCmd := func(env []string) []string { return addArgs(bin, env) }, "claude mcp add"
+	add, addCmd := addArgs(bin, ""), "claude mcp add"
 	if transport == HTTP {
-		add, addCmd = func([]string) []string { return addJSONArgs(bin, nil) }, "claude mcp add-json"
+		add, addCmd = addJSONArgs(bin, nil), "claude mcp add-json"
 	}
 	out, errOut, err := run(home, claude, "mcp", "get", serverName)
 	if err != nil {
 		if !bytes.Contains(errOut, []byte("No MCP server named")) {
 			return Unchanged, commandError("claude mcp get "+serverName, errOut, err)
 		}
-		if _, errOut, err := run(home, claude, add(nil)...); err != nil {
+		if _, errOut, err := run(home, claude, add...); err != nil {
 			return Unchanged, commandError(addCmd, errOut, err)
 		}
 		return Added, nil
@@ -122,8 +128,8 @@ func RegisterClaudeCode(run Runner, lookPath func(string) (string, error), home,
 	e := parseMCPGet(out)
 	if transport == HTTP && e.scope == userScope && e.url == ServerURL {
 		e.helper, e.extra = readUserHelper(config)
-		e.config = config
 	}
+	e.config = config
 	outcome, err := claudeCodeChange(&e, bin, transport)
 	if err != nil || outcome == Unchanged {
 		return outcome, err
@@ -131,9 +137,10 @@ func RegisterClaudeCode(run Runner, lookPath func(string) (string, error), home,
 	if _, errOut, err := run(home, claude, "mcp", "remove", "-s", "user", serverName); err != nil {
 		return Unchanged, commandError("claude mcp remove -s user "+serverName, errOut, err)
 	}
-	args := add(e.env)
-	if transport == HTTP {
-		args = addJSONArgs(bin, e.extra)
+	args := addJSONArgs(bin, e.extra)
+	if transport == Stdio {
+		path, _ := carriedPath(e.env) // claudeCodeChange has refused any other variable
+		args = addArgs(bin, path)
 	}
 	if _, errOut, err := run(home, claude, args...); err != nil {
 		return Unchanged, fmt.Errorf("the old whatsapp entry was removed from Claude Code, but adding the new one failed; "+
@@ -158,12 +165,24 @@ func claudeCodeChange(e *mcpEntry, bin string, transport Transport) (Outcome, er
 		return Unchanged, fmt.Errorf("the whatsapp server registered with Claude Code runs %q with arguments %q, which do not start "+
 			"with %q, so setup cannot tell what it runs and left it alone; remove it with `claude mcp remove whatsapp -s user` "+
 			"and run setup again", e.command, e.args, serveArg)
+	case len(e.env) > 0 && !carriesPath(e.env):
+		what, edit := fmt.Sprintf("runs %q, not this whatsapp-mcp (%q)", e.command, bin), fmt.Sprintf("change its \"command\" to %q", bin)
+		if e.command == bin {
+			what, edit = fmt.Sprintf("runs this whatsapp-mcp (%q) without the argument %q", bin, serveArg),
+				fmt.Sprintf("set its \"args\" to [%q]", serveArg)
+		}
+		return Unchanged, fmt.Errorf("the whatsapp server registered with Claude Code %s, but setup left it alone because it "+
+			"also sets the environment variables %s, which may hold a secret, and adding the entry again would put their values "+
+			"on claude's command line, where other users of this Mac can see them. To update it yourself, copy the whatsapp entry "+
+			"under mcpServers in %s, %s, run `claude mcp remove whatsapp -s user`, then add the edited entry with "+
+			"`claude mcp add-json --scope user whatsapp`, as %s shows, and run setup again",
+			what, strings.Join(envNames(e.env), ", "), e.config, edit, secretSettingsURL)
 	case e.args != "" && e.args != serveArg:
+		path, _ := carriedPath(e.env) // any other variable was refused above
 		return Unchanged, fmt.Errorf("the whatsapp server registered with Claude Code runs %q with arguments %q, so setup left it alone "+
 			"rather than guess where one argument ends and the next begins. To update it, run `claude mcp remove whatsapp -s user`, "+
-			"then `%s`, and before running that, append your other arguments to it, quoting any that contain spaces: %s "+
-			"(the command shows your environment values, as claude mcp get does)",
-			e.command, e.args, manualAdd(bin, e.env), strings.TrimPrefix(e.args, serveArg+" "))
+			"then `%s`, and before running that, append your other arguments to it, quoting any that contain spaces: %s",
+			e.command, e.args, manualAdd(bin, path), strings.TrimPrefix(e.args, serveArg+" "))
 	}
 	return Updated, nil
 }
@@ -229,22 +248,63 @@ func addJSONArgs(bin string, extra map[string]json.RawMessage) []string {
 	return []string{"mcp", "add-json", "--scope", "user", serverName, string(cfg)}
 }
 
-// addArgs is the argument list for `claude mcp add` registering bin with env (KEY=value entries).
-func addArgs(bin string, env []string) []string {
+// addArgs is the argument list for `claude mcp add` registering bin, with PATH set to path unless it is
+// "". It takes no other environment variable, because its value would be on claude's command line,
+// which other users of the Mac can see; PATH is not a secret (see carriedPath).
+func addArgs(bin, path string) []string {
 	args := []string{"mcp", "add", "-s", "user", serverName}
-	for _, kv := range env {
-		args = append(args, "-e", kv)
+	if path != "" {
+		args = append(args, "-e", "PATH="+path)
 	}
 	return append(args, "--", bin, serveArg)
 }
 
-// manualAdd is a shell command that adds bin with env (KEY=value entries) in user scope, each value single-quoted.
-func manualAdd(bin string, env []string) string {
+// carriedPath is the value of PATH if it is the only variable in env (KEY=value entries, as `claude mcp
+// get` prints them) and every colon-separated element of it is an absolute path. The configuration guide
+// tells stdio users to set PATH, and it is not a secret, so it may go on a command line. get hides some
+// values (as [REDACTED] in Claude Code 2.1.354), and a hidden value cannot be carried over; requiring
+// absolute paths refuses any masked form, however it is spelled.
+func carriedPath(env []string) (path string, ok bool) {
+	if len(env) != 1 {
+		return "", false
+	}
+	path, ok = strings.CutPrefix(env[0], "PATH=")
+	if !ok {
+		return "", false
+	}
+	for _, dir := range strings.Split(path, ":") {
+		if !strings.HasPrefix(dir, "/") {
+			return "", false
+		}
+	}
+	return path, true
+}
+
+// carriesPath reports whether carriedPath can carry env over.
+func carriesPath(env []string) bool {
+	_, ok := carriedPath(env)
+	return ok
+}
+
+// manualAdd is a shell command that adds bin in user scope, with PATH set to path unless it is "" (see
+// carriedPath), each argument single-quoted.
+func manualAdd(bin, path string) string {
 	cmd := "claude mcp add -s user " + serverName
-	for _, kv := range env {
-		cmd += " -e " + ShellQuote(kv)
+	if path != "" {
+		cmd += " -e " + ShellQuote("PATH="+path)
 	}
 	return cmd + " -- " + ShellQuote(bin) + " " + serveArg
+}
+
+// envNames is the variable names of env (KEY=value entries, as `claude mcp get` prints them), sorted.
+func envNames(env []string) []string {
+	names := make([]string, 0, len(env))
+	for _, kv := range env {
+		name, _, _ := strings.Cut(kv, "=")
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return names
 }
 
 // ShellQuote single-quotes s for a POSIX shell, so a path with spaces or quotes pastes as one argument.
@@ -261,7 +321,8 @@ func commandError(what string, stderr []byte, err error) error {
 }
 
 // mcpEntry is what `claude mcp get` reports about a server, with the headersHelper and the keys other
-// than type, url and headersHelper (extra) that Claude Code's config holds for a user-scope HTTP entry.
+// than type, url and headersHelper (extra) that Claude Code's config holds for a user-scope HTTP entry,
+// and the path of that config, for messages.
 type mcpEntry struct {
 	scope, command, args, url, helper, config string
 	env                                       []string
