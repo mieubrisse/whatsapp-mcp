@@ -209,7 +209,7 @@ make install
 launchctl kickstart -k gui/$(id -u)/com.swade1987.whatsapp-mcp.server
 ```
 
-The launchers setup copied into the state directory are never replaced by a reinstall, so they keep their permissions. They run `whatsapp-mcp` from your Go bin directory, so if you later switch to Homebrew, see [the backup guide](backup.md#the-launcher-and-full-disk-access) to replace them, and [the troubleshooting guide](troubleshooting.md#claude-code-cannot-connect-after-whatsapp-mcp-moved) for Claude Code.
+The launchers setup copied into the state directory are never replaced by a reinstall, so they keep their permissions. They run `whatsapp-mcp` from your Go bin directory, so if you later switch to Homebrew, see [the backup guide](backup.md#the-launcher-and-full-disk-access) to replace them. Running `whatsapp-mcp setup` from the Homebrew install also points Claude Code's entry at the new path and reports `Claude Code: updated`, unless the entry has settings that may hold a secret, in which case it leaves the entry alone and says why ([what to do then](troubleshooting.md#setup-left-claude-codes-entry-alone-because-it-may-hold-a-secret)); if it reports `unchanged` and Claude Code cannot connect, see [the troubleshooting guide](troubleshooting.md#claude-code-cannot-connect-after-whatsapp-mcp-moved).
 
 ### Building a binary you grant permissions to
 

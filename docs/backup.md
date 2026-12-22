@@ -90,7 +90,7 @@ cd ~/Library/Application\ Support/whatsapp-mcp
 mv whatsapp-mcp-backup whatsapp-mcp-backup.old
 ```
 
-Then run `whatsapp-mcp setup --skip-model --skip-clients`, grant Full Disk Access to the new `whatsapp-mcp-backup`, and remove the old file and its entry in the Full Disk Access list. If you moved `whatsapp-mcp`, replace `whatsapp-mcp-server` the same way, and see [the troubleshooting guide](troubleshooting.md#claude-code-cannot-connect-after-whatsapp-mcp-moved) for Claude Code.
+Then run `whatsapp-mcp setup --skip-model --skip-clients`, grant Full Disk Access to the new `whatsapp-mcp-backup`, and remove the old file and its entry in the Full Disk Access list. If you moved `whatsapp-mcp`, replace `whatsapp-mcp-server` the same way, and run `whatsapp-mcp setup --skip-model` once, this time without `--skip-clients`, so your MCP clients' entries run the new path ([the troubleshooting guide](troubleshooting.md#claude-code-cannot-connect-after-whatsapp-mcp-moved) covers the case where it cannot).
 
 If `whatsapp-mcp` is missing from the path the launcher was built with, each run exits 1 and writes `whatsapp-mcp-backup: target <path> not found. Put whatsapp-mcp back at that path, or delete this launcher, ...` to `backup.log`. Either put `whatsapp-mcp` back at that path, or replace the launcher as above. This happens, for example, if you installed with `make install` and later moved to Homebrew.
 

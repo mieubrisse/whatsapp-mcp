@@ -28,6 +28,8 @@ type Env struct {
 	Out  io.Writer
 	Home string
 	Bin  string // the path MCP clients run: the one the user runs, never a resolved Homebrew Cellar path
+	// ClaudeConfigDir is the CLAUDE_CONFIG_DIR environment variable, which moves Claude Code's config file.
+	ClaudeConfigDir string
 	// Launcher is the launcher to copy into the state directory, as whatsapp-mcp-backup for the backup
 	// job and as whatsapp-mcp-server for the server job; "" if none was found.
 	Launcher string
@@ -516,7 +518,8 @@ func register(env *Env, id string, stdio bool) (pkgsetup.Outcome, string, error)
 	}
 	switch id {
 	case ClaudeCode:
-		o, err := pkgsetup.RegisterClaudeCode(env.Run, claudeLookPath(env), env.Home, env.Bin, transport)
+		o, err := pkgsetup.RegisterClaudeCode(env.Run, claudeLookPath(env), env.Home,
+			pkgsetup.ClaudeCodeConfig(env.Home, env.ClaudeConfigDir), env.Bin, transport)
 		return o, "", err
 	case ClaudeDesktop:
 		return pkgsetup.RegisterJSONClient(

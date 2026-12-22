@@ -14,6 +14,8 @@ const (
 	testBin    = "/opt/homebrew/bin/whatsapp-mcp"
 	testClaude = "/usr/local/bin/claude"
 	testHome   = "/Users/someone"
+	// testConfig is Claude Code's user config file in testHome, which does not exist.
+	testConfig = testHome + "/.claude.json"
 	getLine    = testClaude + " mcp get whatsapp"
 	removeLine = testClaude + " mcp remove -s user whatsapp"
 	addLine    = testClaude + " mcp add -s user whatsapp -- " + testBin + " serve"
@@ -58,13 +60,16 @@ func getOutput(scope, command, args string, env ...string) string {
 	return out + "\nTo remove this server, run: claude mcp remove whatsapp -s " + scope + "\n"
 }
 
-const localScope = "local"
+const (
+	localScope   = "local"
+	projectScope = "project"
+)
 
 // scopeLabels is how `claude mcp get` names each scope on its Scope line.
 var scopeLabels = map[string]string{
-	"user":     "User config (available in all your projects)",
-	localScope: "Local config (private to you in this project)",
-	"project":  "Project config (shared via .mcp.json)",
+	"user":       "User config (available in all your projects)",
+	localScope:   "Local config (private to you in this project)",
+	projectScope: "Project config (shared via .mcp.json)",
 }
 
 func registered(out string) *recorder {
@@ -75,7 +80,7 @@ func TestRegisterClaudeCodeMissingCLI(t *testing.T) {
 	r := &recorder{}
 	lookPath := func(string) (string, error) { return "", errors.New("executable file not found in $PATH") }
 
-	got, err := RegisterClaudeCode(r.run, lookPath, testHome, testBin, Stdio)
+	got, err := RegisterClaudeCode(r.run, lookPath, testHome, testConfig, testBin, Stdio)
 	require.ErrorContains(t, err, "claude")
 	require.Equal(t, Unchanged, got)
 	require.Empty(t, r.calls)
@@ -84,7 +89,7 @@ func TestRegisterClaudeCodeMissingCLI(t *testing.T) {
 func TestRegisterClaudeCodeAddsWhenAbsent(t *testing.T) {
 	r := &recorder{replies: map[string]reply{getLine: {stderr: notFound, err: errors.New("exit status 1")}}}
 
-	got, err := RegisterClaudeCode(r.run, foundClaude, testHome, testBin, Stdio)
+	got, err := RegisterClaudeCode(r.run, foundClaude, testHome, testConfig, testBin, Stdio)
 	require.NoError(t, err)
 	require.Equal(t, Added, got)
 	require.Equal(t, []string{getLine, addLine}, r.calls)
@@ -93,7 +98,7 @@ func TestRegisterClaudeCodeAddsWhenAbsent(t *testing.T) {
 func TestRegisterClaudeCodeRunsGetFromHome(t *testing.T) {
 	r := registered(getOutput("user", testBin, "serve"))
 
-	_, err := RegisterClaudeCode(r.run, foundClaude, testHome, testBin, Stdio)
+	_, err := RegisterClaudeCode(r.run, foundClaude, testHome, testConfig, testBin, Stdio)
 	require.NoError(t, err)
 	require.Equal(t, []string{testHome}, r.dirs, "local scope depends on the working directory, so get runs from home")
 }
@@ -101,7 +106,7 @@ func TestRegisterClaudeCodeRunsGetFromHome(t *testing.T) {
 func TestRegisterClaudeCodeReportsGetFailure(t *testing.T) {
 	r := &recorder{replies: map[string]reply{getLine: {stderr: "permission denied reading config", err: errors.New("exit status 1")}}}
 
-	_, err := RegisterClaudeCode(r.run, foundClaude, testHome, testBin, Stdio)
+	_, err := RegisterClaudeCode(r.run, foundClaude, testHome, testConfig, testBin, Stdio)
 	require.ErrorContains(t, err, "permission denied reading config")
 	require.Equal(t, []string{getLine}, r.calls, "nothing is added when get fails for another reason")
 }
@@ -109,7 +114,7 @@ func TestRegisterClaudeCodeReportsGetFailure(t *testing.T) {
 func TestRegisterClaudeCodeSkipsWhenRegistered(t *testing.T) {
 	r := registered(getOutput("user", testBin, "serve"))
 
-	got, err := RegisterClaudeCode(r.run, foundClaude, testHome, testBin, Stdio)
+	got, err := RegisterClaudeCode(r.run, foundClaude, testHome, testConfig, testBin, Stdio)
 	require.NoError(t, err)
 	require.Equal(t, Unchanged, got)
 	require.Equal(t, []string{getLine}, r.calls)
@@ -118,7 +123,7 @@ func TestRegisterClaudeCodeSkipsWhenRegistered(t *testing.T) {
 func TestRegisterClaudeCodeKeepsExtraArgsWhenCurrent(t *testing.T) {
 	r := registered(getOutput("user", testBin, "serve --state-dir /Users/someone/state", "LOGLEVEL=debug"))
 
-	got, err := RegisterClaudeCode(r.run, foundClaude, testHome, testBin, Stdio)
+	got, err := RegisterClaudeCode(r.run, foundClaude, testHome, testConfig, testBin, Stdio)
 	require.NoError(t, err)
 	require.Equal(t, Unchanged, got)
 	require.Equal(t, []string{getLine}, r.calls)
@@ -127,7 +132,7 @@ func TestRegisterClaudeCodeKeepsExtraArgsWhenCurrent(t *testing.T) {
 func TestRegisterClaudeCodeReplacesStaleCommandKeepingEnv(t *testing.T) {
 	r := registered(getOutput("user", "/old/whatsapp-mcp", "serve", "LOGLEVEL=debug", "NOTE=a b"))
 
-	got, err := RegisterClaudeCode(r.run, foundClaude, testHome, testBin, Stdio)
+	got, err := RegisterClaudeCode(r.run, foundClaude, testHome, testConfig, testBin, Stdio)
 	require.NoError(t, err)
 	require.Equal(t, Updated, got)
 	require.Equal(t, []string{
@@ -141,7 +146,7 @@ func TestRegisterClaudeCodeRefusesStaleCommandWithExtraArgs(t *testing.T) {
 	const bin = "/Users/some one/bin/whatsapp-mcp"
 	r := registered(getOutput("user", "/old/whatsapp-mcp", "serve --state-dir /Users/someone/my state", "LOGLEVEL=debug", "NOTE=it's here"))
 
-	got, err := RegisterClaudeCode(r.run, foundClaude, testHome, bin, Stdio)
+	got, err := RegisterClaudeCode(r.run, foundClaude, testHome, testConfig, bin, Stdio)
 	require.Equal(t, Unchanged, got)
 	require.ErrorContains(t, err, "claude mcp remove whatsapp -s user")
 	require.ErrorContains(t, err, `claude mcp add -s user whatsapp -e 'LOGLEVEL=debug' -e 'NOTE=it'\''s here' -- '`+bin+`' serve`)
@@ -156,7 +161,7 @@ func TestRegisterClaudeCodeRefusesStaleCommandWithExtraArgs(t *testing.T) {
 func TestRegisterClaudeCodeRefusesStaleCommandNotRunningServe(t *testing.T) {
 	r := registered(getOutput("user", "/old/whatsapp-mcp", "foo serve"))
 
-	got, err := RegisterClaudeCode(r.run, foundClaude, testHome, testBin, Stdio)
+	got, err := RegisterClaudeCode(r.run, foundClaude, testHome, testConfig, testBin, Stdio)
 	require.Equal(t, Unchanged, got)
 	require.ErrorContains(t, err, `"foo serve"`)
 	require.ErrorContains(t, err, "do not start with \"serve\"")
@@ -167,7 +172,7 @@ func TestRegisterClaudeCodeRefusesStaleCommandNotRunningServe(t *testing.T) {
 func TestRegisterClaudeCodeReplacesStaleCommandWithNoArgs(t *testing.T) {
 	r := registered(getOutput("user", "/old/whatsapp-mcp", ""))
 
-	got, err := RegisterClaudeCode(r.run, foundClaude, testHome, testBin, Stdio)
+	got, err := RegisterClaudeCode(r.run, foundClaude, testHome, testConfig, testBin, Stdio)
 	require.NoError(t, err)
 	require.Equal(t, Updated, got)
 	require.Equal(t, []string{getLine, removeLine, addLine}, r.calls)
@@ -178,7 +183,7 @@ func TestRegisterClaudeCodeLeavesOtherScopes(t *testing.T) {
 		t.Run(scope, func(t *testing.T) {
 			r := registered(getOutput(scope, "/old/whatsapp-mcp", "serve"))
 
-			got, err := RegisterClaudeCode(r.run, foundClaude, testHome, testBin, Stdio)
+			got, err := RegisterClaudeCode(r.run, foundClaude, testHome, testConfig, testBin, Stdio)
 			require.Equal(t, Unchanged, got)
 			require.ErrorContains(t, err, scope)
 			require.ErrorContains(t, err, "claude mcp remove whatsapp -s "+scope)
@@ -190,7 +195,7 @@ func TestRegisterClaudeCodeLeavesOtherScopes(t *testing.T) {
 func TestRegisterClaudeCodeCurrentInLocalScope(t *testing.T) {
 	r := registered(getOutput("local", testBin, "serve"))
 
-	got, err := RegisterClaudeCode(r.run, foundClaude, testHome, testBin, Stdio)
+	got, err := RegisterClaudeCode(r.run, foundClaude, testHome, testConfig, testBin, Stdio)
 	require.NoError(t, err)
 	require.Equal(t, Unchanged, got)
 	require.Equal(t, []string{getLine}, r.calls)
@@ -200,7 +205,7 @@ func TestRegisterClaudeCodeReportsRemoveFailure(t *testing.T) {
 	r := registered(getOutput("user", "/old/whatsapp-mcp", "serve"))
 	r.replies[removeLine] = reply{stderr: "config file is locked", err: errors.New("exit status 1")}
 
-	_, err := RegisterClaudeCode(r.run, foundClaude, testHome, testBin, Stdio)
+	_, err := RegisterClaudeCode(r.run, foundClaude, testHome, testConfig, testBin, Stdio)
 	require.ErrorContains(t, err, "config file is locked")
 	require.Equal(t, []string{getLine, removeLine}, r.calls)
 }
@@ -211,7 +216,7 @@ func TestRegisterClaudeCodeReportsAddFailure(t *testing.T) {
 		addLine: {stderr: "invalid server name", err: errors.New("exit status 2")},
 	}}
 
-	_, err := RegisterClaudeCode(r.run, foundClaude, testHome, testBin, Stdio)
+	_, err := RegisterClaudeCode(r.run, foundClaude, testHome, testConfig, testBin, Stdio)
 	require.ErrorContains(t, err, "invalid server name")
 }
 
@@ -219,7 +224,7 @@ func TestRegisterClaudeCodeAddFailsAfterRemove(t *testing.T) {
 	r := registered(getOutput("user", "/old/whatsapp-mcp", "serve"))
 	r.replies[addLine] = reply{stderr: "disk full", err: errors.New("exit status 2")}
 
-	_, err := RegisterClaudeCode(r.run, foundClaude, testHome, testBin, Stdio)
+	_, err := RegisterClaudeCode(r.run, foundClaude, testHome, testConfig, testBin, Stdio)
 	require.ErrorContains(t, err, "removed")
 	require.ErrorContains(t, err, "disk full")
 }

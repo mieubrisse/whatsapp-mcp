@@ -401,3 +401,35 @@ func TestRunHTTPExistingClaudeCodeEntryIsReplaced(t *testing.T) {
 		"headersHelper": "'" + testBin + "' headers"}, cfg)
 	require.Contains(t, f.out.String(), "Your terminal app no longer needs")
 }
+
+// TestRunHTTPReplacesMovedClaudeCodeHelper is whatsapp-mcp moved, for example from make install to
+// Homebrew: setup reads the old path from Claude Code's config file, never writes that file, and adds
+// the entry again through the claude CLI.
+func TestRunHTTPReplacesMovedClaudeCodeHelper(t *testing.T) {
+	for name, configDir := range map[string]string{"in home": "", "in CLAUDE_CONFIG_DIR": t.TempDir()} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.opts.SkipModel, f.opts.SkipBackup = true, true
+			f.opts.Clients = []string{ClaudeCode}
+			f.env.ClaudeConfigDir = configDir
+			old := `{"type":"http","url":"http://127.0.0.1:47613/mcp","headersHelper":"'/old/bin/whatsapp-mcp' headers"}`
+			f.claude.addedJSON = old
+			dir := configDir
+			if dir == "" {
+				dir = f.env.Home
+			}
+			config := filepath.Join(dir, ".claude.json")
+			body := `{"mcpServers": {"whatsapp": ` + old + `}}`
+			require.NoError(t, os.WriteFile(config, []byte(body), 0o600))
+
+			require.NoError(t, f.run())
+			require.Equal(t, []string{
+				testClaude + " mcp get whatsapp",
+				testClaude + " mcp remove -s user whatsapp",
+				testClaude + " mcp add-json --scope user whatsapp " + testAddJSON,
+			}, f.claude.calls)
+			require.Contains(t, f.out.String(), "Claude Code: updated")
+			require.Equal(t, body, readFile(t, config), "setup never writes Claude Code's config")
+		})
+	}
+}

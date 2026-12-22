@@ -50,6 +50,7 @@ func Execute(c *cli.Context) error {
 		Out:             c.App.Writer,
 		Home:            home,
 		Bin:             bin,
+		ClaudeConfigDir: os.Getenv("CLAUDE_CONFIG_DIR"),
 		Launcher:        launcherSource(bin),
 		Euid:            os.Geteuid(),
 		AppDirs:         []string{"/Applications", filepath.Join(home, "Applications")},
