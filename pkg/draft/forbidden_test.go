@@ -2,6 +2,8 @@ package draft
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"go/ast"
@@ -542,6 +544,99 @@ func sendButtonViolations(code string) []string {
 	return out
 }
 
+// surroundingsPins holds a hash of the body (see bodyHash) of each C function that reads what
+// (*App).Surroundings returns, which is logged, and of the helpers they read attributes through. They
+// read roles, identifiers, children, parents, the window list and the window's flags. None may read a
+// label, a title or a value, which hold names and message text. A pattern for that missed one ordinary
+// edit after another, so any edit to one of them fails until its hash is changed here: before changing
+// it, check that the edit reads none of those three.
+var surroundingsPins = map[string]string{
+	"read_flag":        "9b24c4bfb9e8dc2f",
+	"wa_window_state":  "d1dfb5a35e031119",
+	"copy_utf8_attr":   "49cd6865a1a07eaa",
+	"list_near":        "32ebe6c10378e8e9",
+	"copy_parent":      "26b1c4c270c67b64",
+	"wa_near_composer": "5f8757d9df8550a3",
+	"copy_string_attr": "2b68564bb77a3ec4",
+	"copy_children":    "91e9d79835f0b34f",
+	"attr_equals":      "0cbdc25bd9035032",
+	"prune":            "29b0652a9af3ccdf",
+}
+
+// surroundingsGoPins does the same for the Go functions in pkg/draft/ax that those reads pass through
+// on the way to the log: they choose which reads are made, and withhold what does not look like an
+// identifier.
+var surroundingsGoPins = map[string]string{
+	"Surroundings": "e353fc74535a9b3e",
+	"nearLabel":    "422b05466cb770d1",
+	"isControl":    "9a5db363d9c09a25",
+}
+
+// bodyHash is a short SHA-256 of a function's body with its comments blanked and each run of white
+// space read as one space, so rewording a comment or reindenting changes nothing.
+func bodyHash(body string) string {
+	sum := sha256.Sum256([]byte(strings.Join(strings.Fields(body), " ")))
+	return hex.EncodeToString(sum[:8])
+}
+
+// surroundingsViolations checks surroundingsPins in ax_darwin.c (code with comments blanked): each
+// function must exist once, with the body whose hash is recorded.
+func surroundingsViolations(code string) []string {
+	bodies := map[string][]string{}
+	for _, f := range cFuncs(code) {
+		bodies[f.name] = append(bodies[f.name], code[f.start:f.end])
+	}
+	return pinViolations(surroundingsPins, bodies)
+}
+
+// surroundingsGoViolations checks surroundingsGoPins in the same way in the Go files of pkg/draft/ax,
+// given with their comments blanked.
+func surroundingsGoViolations(files ...string) []string {
+	bodies := map[string][]string{}
+	for _, code := range files {
+		fset := token.NewFileSet()
+		f, err := parser.ParseFile(fset, "", code, 0)
+		if err != nil {
+			return []string{axDir + ": " + err.Error()}
+		}
+		for _, d := range f.Decls {
+			if fn, ok := d.(*ast.FuncDecl); ok && fn.Body != nil {
+				body := code[fset.Position(fn.Body.Pos()).Offset:fset.Position(fn.Body.End()).Offset]
+				bodies[fn.Name.Name] = append(bodies[fn.Name.Name], body)
+			}
+		}
+	}
+	return pinViolations(surroundingsGoPins, bodies)
+}
+
+// axGoFiles returns the Go files of pkg/draft/ax among all, with their comments blanked.
+func axGoFiles(all map[string]string) []string {
+	var out []string
+	for rel, text := range all {
+		if inAx(rel) && strings.HasSuffix(rel, ".go") {
+			out = append(out, stripComments(text))
+		}
+	}
+	return out
+}
+
+// pinViolations reports each function in pins that does not have exactly one body, the one whose hash
+// is recorded.
+func pinViolations(pins map[string]string, bodies map[string][]string) []string {
+	var out []string
+	for name, want := range pins {
+		if n := len(bodies[name]); n != 1 {
+			out = append(out, fmt.Sprintf("%s: want one %s, found %d", axDir, name, n))
+			continue
+		}
+		if got := bodyHash(bodies[name][0]); got != want {
+			out = append(out, fmt.Sprintf("%s: %s has changed (hash %s, recorded %s); what it handles is logged, so check that "+
+				"no label, title or value can get through, then record the new hash", axDir, name, got, want))
+		}
+	}
+	return out
+}
+
 // archivedBackViolations checks archived_back_in_bar in ax_darwin.c (code with comments blanked):
 // it must exist once, use exactly the literals in archivedBackLiterals, and make each read in
 // archivedBackReads exactly once.
@@ -958,6 +1053,8 @@ func TestNoForbiddenAPIs(t *testing.T) {
 	bad = append(bad, goListViolations(goList(t, root), scanned)...)
 	bad = append(bad, archivedBackViolations(stripComments(all[axCFile]))...)
 	bad = append(bad, sendButtonViolations(stripComments(all[axCFile]))...)
+	bad = append(bad, surroundingsViolations(stripComments(all[axCFile]))...)
+	bad = append(bad, surroundingsGoViolations(axGoFiles(all)...)...)
 	require.Empty(t, bad)
 	require.Empty(t, required(all))
 }

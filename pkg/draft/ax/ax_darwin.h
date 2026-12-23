@@ -50,4 +50,30 @@ typedef struct {
 
 long wa_pick_archived_back(const wa_bar_item *items, long n);
 
+// What an attribute that is true or false read as. WA_FLAG_UNKNOWN: the
+// element lacks it, or its value is not a boolean.
+enum { WA_FLAG_UNKNOWN = -1, WA_FLAG_NO = 0, WA_FLAG_YES = 1 };
+
+// The state of WhatsApp's first window, for a log line.
+typedef struct {
+	long windows;    // how many windows the app reports
+	int hidden;      // the app is hidden
+	int minimized;   // the window is in the Dock
+	int full_screen; // the window fills a Space of its own
+	int main;        // the window is the app's main window
+	int focused;     // the window has the keyboard focus within the app
+} wa_window_info;
+
+int wa_window_state(AXUIElementRef app, AXUIElementRef window, wa_window_info *out);
+
+// One element near the message box. Either string may be NULL.
+typedef struct {
+	int up; // how many parents up from the message box the search was
+	char *role;
+	char *identifier;
+} wa_near_item;
+
+int wa_near_composer(AXUIElementRef window, wa_near_item **out, long *count, bool *cut);
+void wa_free_near(wa_near_item *items, long count);
+
 #endif

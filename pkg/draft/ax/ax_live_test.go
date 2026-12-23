@@ -58,4 +58,11 @@ func TestLiveReadsTitleAndComposer(t *testing.T) {
 	}
 	// The open chat may be scrolled out of the list, so a match is logged, not required.
 	t.Logf("VisibleChatRows: %v (%d rows, %d equal the title)", time.Since(start), len(rows), matches)
+
+	// Roles, identifiers and window flags only.
+	start = time.Now()
+	around := app.Surroundings()
+	require.NoError(t, around.Err)
+	require.NotEmpty(t, around.Near)
+	t.Logf("Surroundings: %v %+v", time.Since(start), around)
 }

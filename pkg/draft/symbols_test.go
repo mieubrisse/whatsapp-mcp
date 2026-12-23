@@ -27,6 +27,7 @@ var allowedSymbols = map[string][]string{
 	// Strings, arrays and the bundle lookup that finds WhatsApp's process.
 	"Core Foundation": {
 		"_CFArrayContainsValue", "_CFArrayGetCount", "_CFArrayGetTypeID", "_CFArrayGetValueAtIndex",
+		"_CFBooleanGetTypeID", "_CFBooleanGetValue",
 		"_CFBundleCreate", "_CFBundleGetIdentifier", "_CFEqual", "_CFGetTypeID", "_CFRelease", "_CFRetain",
 		"_CFStringCreateMutableCopy", "_CFStringCreateWithBytes", "_CFStringCreateWithCString",
 		"_CFStringCreateWithCharacters", "_CFStringFindAndReplace", "_CFStringGetCString", "_CFStringGetLength",

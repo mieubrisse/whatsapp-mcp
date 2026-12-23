@@ -208,7 +208,7 @@ A message moves `queued` → `sending` → `sent`, `unconfirmed` or `failed`. Wh
 
 Before each attempt, the worker records the chat's highest message id (`ZWAMESSAGE.Z_PK`) as the baseline. A message is `sent` when a message you sent in that chat (`ZISFROMME`), with an id above the baseline, has the same text, ignoring surrounding white space and line-ending style. Not seen within 60 seconds (`confirmTimeout`) of the press, it is `unconfirmed`. A retry also checks first for the text after the first attempt's baseline, and if it is there the message is `sent` without another try (see [docs/safety.md](safety.md#sending-at-most-once)). How long WhatsApp takes to write a sent message to its database has not been measured.
 
-Each queueing, press and outcome is logged with the message id, the chat id, the state and the durations from queueing to the press and to the outcome; never the text, the chat's name or the reason.
+Each queueing, press and outcome is logged with the message id, the chat id, the state and the durations from queueing to the press and to the outcome; never the text, the chat's name or the reason. A try that finds no send button also logs a `send button not found` line, with what stood around the message box instead ([the safety model](safety.md#the-send-button) lists what it holds).
 
 ### The check-back hint
 
