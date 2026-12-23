@@ -32,6 +32,9 @@ func TestNearLabel(t *testing.T) {
 		"chat_447700900001":           withheld,
 		"447700900001@s.whatsapp.net": withheld,
 		"see you at 8":                withheld,
+		"Dinner at McDonalds":         withheld,
+		"McDonalds.example":           withheld,
+		"McDonalds-example":           withheld,
 		"line_one\nline_two":          withheld,
 	} {
 		assert.Equal(t, "2 AXButton "+want, nearLabel(2, "AXButton", id), "%q", id)

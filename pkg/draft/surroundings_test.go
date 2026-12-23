@@ -56,6 +56,21 @@ func assertWindowLogged(t *testing.T, got map[string]any) {
 	assert.Less(t, up, time.Hour)
 }
 
+// privateText is the message these tests send, which no log line may hold.
+const privateText = "a private text"
+
+// assertNothingPrivateLogged checks that no line holds the chat's name or the message.
+func assertNothingPrivateLogged(t *testing.T, logs *observer.ObservedLogs) {
+	t.Helper()
+	lines := logs.All()
+	require.NotEmpty(t, lines)
+	for i := range lines {
+		line := lines[i].Message + fmt.Sprint(lines[i].ContextMap())
+		assert.NotContains(t, line, nameAlice)
+		assert.NotContains(t, line, privateText)
+	}
+}
+
 // TestMissingSendButtonLogsWhatWasThere: a try whose button never shows logs the counts, the
 // window's state and the elements near the message box, read while the text is still in the box, and
 // neither the chat's name nor the text.
@@ -63,8 +78,8 @@ func TestMissingSendButtonLogsWhatWasThere(t *testing.T) {
 	logs := observeLogs(t)
 	h := newHarness(t)
 	h.app.button, h.app.around = &ax.SendButton{}, aroundBox()
-	require.ErrorIs(t, h.send(idAlice, "a private text"), ErrNoSendButton)
-	assert.Equal(t, "a private text", h.app.aroundBox, "read before the text was taken out")
+	require.ErrorIs(t, h.send(idAlice, privateText), ErrNoSendButton)
+	assert.Equal(t, privateText, h.app.aroundBox, "read before the text was taken out")
 
 	lines := logs.FilterMessage(notFoundLine).All()
 	require.Len(t, lines, 1)
@@ -73,11 +88,7 @@ func TestMissingSendButtonLogsWhatWasThere(t *testing.T) {
 	assert.Equal(t, int64(0), got["matches"])
 	assert.Equal(t, false, got["truncated"])
 	assert.Contains(t, got, "reads")
-	for _, e := range logs.All() {
-		line := e.Message + fmt.Sprint(e.ContextMap())
-		assert.NotContains(t, line, nameAlice)
-		assert.NotContains(t, line, "a private text")
-	}
+	assertNothingPrivateLogged(t, logs)
 }
 
 // TestSendButtonGoneAtThePressLogsWhatWasThere: the same is logged when the button showed and was
@@ -87,7 +98,7 @@ func TestSendButtonGoneAtThePressLogsWhatWasThere(t *testing.T) {
 	h := newHarness(t)
 	h.app.around = aroundBox()
 	h.app.errs[opSend] = fmt.Errorf("%w: send button", ax.ErrNotFound)
-	require.ErrorIs(t, h.send(idAlice, "x"), ErrNoSendButton)
+	require.ErrorIs(t, h.send(idAlice, privateText), ErrNoSendButton)
 	lines := logs.FilterMessage(notFoundLine).All()
 	require.Len(t, lines, 1)
 	got := lines[0].ContextMap()
@@ -96,6 +107,7 @@ func TestSendButtonGoneAtThePressLogsWhatWasThere(t *testing.T) {
 	assert.Equal(t, "ax: element not found: send button", got["press_error"])
 	assert.Equal(t, 1, h.undone, "the press record is still taken back")
 	assert.Empty(t, h.app.composers[nameAlice], "the text is still taken out")
+	assertNothingPrivateLogged(t, logs)
 }
 
 // TestSendButtonFoundReadsNoSurroundings: a send that finds its button reads nothing more.
@@ -112,9 +124,9 @@ func TestRunningForOfNoProcess(t *testing.T) {
 	assert.False(t, ok)
 }
 
-// TestSurroundingsReadersArePinned: the functions that read what is logged are held to the bodies that
-// were reviewed. Reading a label, a title or a value is caught however it is written; a comment or
-// white space is not a change.
+// TestSurroundingsReadersArePinned: the C functions that read what is logged are held to the bodies
+// that were reviewed, so an edit to one of them is caught whatever it reads; a comment or white space
+// is not a change.
 func TestSurroundingsReadersArePinned(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join(repoRoot(t), axDir, "ax_darwin.c"))
 	require.NoError(t, err)
@@ -138,4 +150,29 @@ func TestSurroundingsReadersArePinned(t *testing.T) {
 	}
 	assert.NotEmpty(t, surroundingsViolations(strings.ReplaceAll(code, "list_near(", "list_others(")), "a function gone")
 	assert.Empty(t, surroundingsViolations(replaceOnce(t, code, near, "copy_utf8_attr(k,\n\t\t kAXRoleAttribute, &it->role)")), "white space")
+}
+
+// TestSurroundingsGoIsPinned: so are the Go functions that choose the reads and filter what they give.
+func TestSurroundingsGoIsPinned(t *testing.T) {
+	var files []string
+	for _, name := range []string{"surroundings.go", "near.go"} {
+		b, err := os.ReadFile(filepath.Join(repoRoot(t), axDir, name))
+		require.NoError(t, err)
+		files = append(files, stripComments(string(b)))
+	}
+	reads, filter := files[0], files[1]
+	require.Empty(t, surroundingsGoViolations(reads, filter))
+
+	const label = "nearLabel(int(it.up), C.GoString(it.role), C.GoString(it.identifier))"
+	const last = "s.Err = errors.Join(stateErr, nearErr)"
+	for name, c := range map[string]struct{ from, to string }{
+		"the filter skipped": {label, "C.GoString(it.identifier)"},
+		"the chat's title":   {last, last + "\n\ttitle, _ := a.ChatTitle()\n\ts.Near = append(s.Near, title)"},
+		"a new C reader":     {last, last + "\n\ts.Near = append(s.Near, C.GoString(C.wa_box_text(w)))"},
+	} {
+		assert.NotEmpty(t, surroundingsGoViolations(replaceOnce(t, reads, c.from, c.to), filter), name)
+	}
+	assert.NotEmpty(t, surroundingsGoViolations(reads, replaceOnce(t, filter, "case isControl(identifier):", "case true:")), "a looser filter")
+	assert.NotEmpty(t, surroundingsGoViolations(reads), "a function gone")
+	assert.Empty(t, surroundingsGoViolations(replaceOnce(t, reads, last, "\n\t"+last), filter), "white space")
 }

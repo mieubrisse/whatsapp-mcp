@@ -563,7 +563,16 @@ var surroundingsPins = map[string]string{
 	"prune":            "29b0652a9af3ccdf",
 }
 
-// bodyHash is a short SHA-256 of a C function's body with its comments blanked and each run of white
+// surroundingsGoPins does the same for the Go functions in pkg/draft/ax that those reads pass through
+// on the way to the log: they choose which reads are made, and withhold what does not look like an
+// identifier.
+var surroundingsGoPins = map[string]string{
+	"Surroundings": "e353fc74535a9b3e",
+	"nearLabel":    "422b05466cb770d1",
+	"isControl":    "9a5db363d9c09a25",
+}
+
+// bodyHash is a short SHA-256 of a function's body with its comments blanked and each run of white
 // space read as one space, so rewording a comment or reindenting changes nothing.
 func bodyHash(body string) string {
 	sum := sha256.Sum256([]byte(strings.Join(strings.Fields(body), " ")))
@@ -573,22 +582,56 @@ func bodyHash(body string) string {
 // surroundingsViolations checks surroundingsPins in ax_darwin.c (code with comments blanked): each
 // function must exist once, with the body whose hash is recorded.
 func surroundingsViolations(code string) []string {
-	var out []string
-	found := map[string]int{}
+	bodies := map[string][]string{}
 	for _, f := range cFuncs(code) {
-		want, ok := surroundingsPins[f.name]
-		if !ok {
-			continue
+		bodies[f.name] = append(bodies[f.name], code[f.start:f.end])
+	}
+	return pinViolations(surroundingsPins, bodies)
+}
+
+// surroundingsGoViolations checks surroundingsGoPins in the same way in the Go files of pkg/draft/ax,
+// given with their comments blanked.
+func surroundingsGoViolations(files ...string) []string {
+	bodies := map[string][]string{}
+	for _, code := range files {
+		fset := token.NewFileSet()
+		f, err := parser.ParseFile(fset, "", code, 0)
+		if err != nil {
+			return []string{axDir + ": " + err.Error()}
 		}
-		found[f.name]++
-		if got := bodyHash(code[f.start:f.end]); got != want {
-			out = append(out, fmt.Sprintf("%s: %s has changed (hash %s, recorded %s); what it reads is logged, so check that it "+
-				"reads no label, title or value, then record the new hash in surroundingsPins", axCFile, f.name, got, want))
+		for _, d := range f.Decls {
+			if fn, ok := d.(*ast.FuncDecl); ok && fn.Body != nil {
+				body := code[fset.Position(fn.Body.Pos()).Offset:fset.Position(fn.Body.End()).Offset]
+				bodies[fn.Name.Name] = append(bodies[fn.Name.Name], body)
+			}
 		}
 	}
-	for name := range surroundingsPins {
-		if found[name] != 1 {
-			out = append(out, fmt.Sprintf("%s: want one %s, found %d", axCFile, name, found[name]))
+	return pinViolations(surroundingsGoPins, bodies)
+}
+
+// axGoFiles returns the Go files of pkg/draft/ax among all, with their comments blanked.
+func axGoFiles(all map[string]string) []string {
+	var out []string
+	for rel, text := range all {
+		if inAx(rel) && strings.HasSuffix(rel, ".go") {
+			out = append(out, stripComments(text))
+		}
+	}
+	return out
+}
+
+// pinViolations reports each function in pins that does not have exactly one body, the one whose hash
+// is recorded.
+func pinViolations(pins map[string]string, bodies map[string][]string) []string {
+	var out []string
+	for name, want := range pins {
+		if n := len(bodies[name]); n != 1 {
+			out = append(out, fmt.Sprintf("%s: want one %s, found %d", axDir, name, n))
+			continue
+		}
+		if got := bodyHash(bodies[name][0]); got != want {
+			out = append(out, fmt.Sprintf("%s: %s has changed (hash %s, recorded %s); what it handles is logged, so check that "+
+				"no label, title or value can get through, then record the new hash", axDir, name, got, want))
 		}
 	}
 	return out
@@ -1011,6 +1054,7 @@ func TestNoForbiddenAPIs(t *testing.T) {
 	bad = append(bad, archivedBackViolations(stripComments(all[axCFile]))...)
 	bad = append(bad, sendButtonViolations(stripComments(all[axCFile]))...)
 	bad = append(bad, surroundingsViolations(stripComments(all[axCFile]))...)
+	bad = append(bad, surroundingsGoViolations(axGoFiles(all)...)...)
 	require.Empty(t, bad)
 	require.Empty(t, required(all))
 }
