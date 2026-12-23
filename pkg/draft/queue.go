@@ -74,6 +74,10 @@ const (
 	// changing mid-send) before it gives up. A try is repeated only when
 	// nothing was pressed and no text of this server's is left in a box.
 	maxSendAttempts = 3
+	// maxFrontStops is how many times the user may interrupt a message's send
+	// in front of them. After that it waits for WhatsApp to be in the
+	// background, so chats and text do not keep flickering while they work.
+	maxFrontStops = 3
 	// recentResolved is how long a finished message is listed by list_messages.
 	recentResolved = 24 * time.Hour
 	// keepResolved is how long a finished message is kept at all; the
@@ -183,6 +187,10 @@ type Queue struct {
 	// pending says whether any message is queued or sending, for watchFront.
 	pending atomic.Bool
 
+	// frontStops counts, by message id, the sends the user interrupted while
+	// WhatsApp was in front of them. Used only with the queue lock held.
+	frontStops map[int64]int
+
 	sampleMu   sync.Mutex
 	lastSample time.Time
 }
@@ -226,6 +234,8 @@ func OpenQueue(stateDir string, env *Env, sender func() (*Sender, error)) (*Queu
 		sender:   sender,
 		now:      time.Now,
 		wake:     make(chan struct{}, 1),
+
+		frontStops: map[int64]int{},
 	}, nil
 }
 

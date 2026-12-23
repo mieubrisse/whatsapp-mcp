@@ -16,7 +16,7 @@ const (
 
 /*
 #cgo CFLAGS: -Wall
-#cgo LDFLAGS: -framework ApplicationServices -framework CoreFoundation
+#cgo LDFLAGS: -framework ApplicationServices -framework CoreAudio -framework CoreFoundation
 #include <stdlib.h>
 #include "ax_darwin.h"
 */

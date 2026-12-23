@@ -24,6 +24,8 @@ var allowedSymbols = map[string][]string{
 		"_AXUIElementCreateApplication", "_AXUIElementCreateSystemWide", "_AXUIElementPerformAction",
 		"_AXUIElementSetAttributeValue", "_AXUIElementSetMessagingTimeout",
 	},
+	// Read whether any process is recording (wa_mic_in_use). Neither opens a device.
+	"CoreAudio": {"_AudioObjectGetPropertyData", "_AudioObjectGetPropertyDataSize"},
 	// Strings, arrays and the bundle lookup that finds WhatsApp's process.
 	"Core Foundation": {
 		"_CFArrayContainsValue", "_CFArrayGetCount", "_CFArrayGetTypeID", "_CFArrayGetValueAtIndex",

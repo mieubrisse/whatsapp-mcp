@@ -19,7 +19,7 @@ package ax
 
 /*
 #cgo CFLAGS: -Wall
-#cgo LDFLAGS: -framework ApplicationServices -framework CoreFoundation
+#cgo LDFLAGS: -framework ApplicationServices -framework CoreAudio -framework CoreFoundation
 #include <stdlib.h>
 #include "ax_darwin.h"
 */
@@ -30,6 +30,17 @@ import (
 	"fmt"
 	"unsafe"
 )
+
+// MicInUse reports whether any app is recording from a microphone now: the
+// user may be dictating, which is no keyboard or mouse input. It fails before
+// macOS 14.2, which does not say.
+func MicInUse() (bool, error) {
+	var inUse C.bool
+	if rc := C.wa_mic_in_use(&inUse); rc != C.WA_OK {
+		return false, fmt.Errorf("ax: read whether a microphone is in use: CoreAudio error %d", int(rc))
+	}
+	return bool(inUse), nil
+}
 
 // BundleID is the WhatsApp desktop app's bundle identifier.
 const BundleID = "net.whatsapp.WhatsApp"

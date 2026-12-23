@@ -129,6 +129,8 @@ type fakeApp struct {
 	// setAfterSend is what the user types as soon as a send empties the box.
 	setAfterSend string
 	noBox        bool // the open chat shows no message box
+	// selectedTwice lists the open chat's row twice, as WhatsApp does.
+	selectedTwice bool
 	// The send button shows while the open chat's box holds text, after
 	// buttonLag reads of it; button, when set, is what every read finds.
 	buttonLag   int
@@ -267,11 +269,13 @@ func (u *fakeUI) list() (rows []string, off *int) {
 // rows returns the rows on screen: the only ones WhatsApp exposes.
 func (u *fakeUI) rows() []string {
 	all, off := u.list()
-	if u.app.shown == 0 {
-		return all
+	if u.app.shown != 0 {
+		all = all[*off:min(*off+u.app.shown, len(all))]
 	}
-	end := min(*off+u.app.shown, len(all))
-	return all[*off:end]
+	if i := slices.Index(all, u.app.title); u.app.selectedTwice && i >= 0 {
+		return slices.Insert(slices.Clone(all), i, u.app.title)
+	}
+	return all
 }
 
 // ScrollRowIntoView models WhatsApp scrolling a partly hidden edge row fully
@@ -531,6 +535,7 @@ type harness struct {
 	env   *Env
 	front string
 	idle  float64
+	mic   bool // an app is recording from a microphone
 	// recorded and undone count calls of the press record's Record and Undo;
 	// recordErr makes Record fail.
 	recorded  int
@@ -555,6 +560,7 @@ func newHarness(t *testing.T) *harness {
 	}
 	h.chats = &fakeChats{
 		chats: map[int64]store.Chat{
+			idSomebody:  {ID: idSomebody, Name: nameSomebody, Type: store.TypeDirect},
 			idAlice:     {ID: idAlice, Name: nameAlice, Type: store.TypeDirect},
 			idTeam:      {ID: idTeam, Name: nameTeam, Type: store.TypeGroup},
 			idOldGroup:  {ID: idOldGroup, Name: nameOldGroup, Type: store.TypeGroup, Archived: true},
@@ -578,6 +584,7 @@ func newHarness(t *testing.T) *harness {
 		},
 		Frontmost:   func() string { return h.front },
 		IdleSeconds: func() (float64, error) { return h.idle, nil },
+		MicInUse:    func() (bool, error) { return h.mic, nil },
 		OpenLink: func(digits string) error {
 			h.app.mu.Lock()
 			defer h.app.mu.Unlock()

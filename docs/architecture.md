@@ -37,7 +37,7 @@ flowchart LR
         lock["draft.lock<br/>send-queue.lock"]
     end
 
-    macos["macOS: lsappinfo, ioreg, open -g"]
+    macos["macOS: lsappinfo, ioreg, CoreAudio, open -g"]
 
     client -- "stdio (MCP)" --> tools
     tools --> store
@@ -159,7 +159,7 @@ With WhatsApp in front of you, an attempt differs from the diagram (`pkg/draft/i
 A few things the diagram compresses:
 
 - **The locks are file locks** (`flock`) in the state directory, so they hold across every `serve` process on your Mac, not only within one. Each MCP client session usually starts its own server process. `send-queue.lock` lets one process at a time work the queue; `draft.lock` serialises every use of the WhatsApp window. It keeps its name from the drafting builds, so an older server still running cannot race a newer one for the window.
-- **The frontmost app is read from LaunchServices** (`/usr/bin/lsappinfo`) in a fresh process each time. If it cannot be determined, the code treats it as possibly WhatsApp. Each read that finds WhatsApp (or cannot tell) is recorded, in memory shared by the server's tool calls and its queue worker, as the last time WhatsApp was seen in front; `mayNavigate` (`pkg/draft/foreground.go`) lets nothing be opened or sent in the background within 10 seconds of it. A server counts WhatsApp as seen in front when it starts. Idle time (`HIDIdleTime` from `/usr/sbin/ioreg`) is read for the check-back hint, and, while WhatsApp is in front, by `mayNavigate`, to send only at a pause in your input.
+- **The frontmost app is read from LaunchServices** (`/usr/bin/lsappinfo`) in a fresh process each time. If it cannot be determined, the code treats it as possibly WhatsApp. Each read that finds WhatsApp (or cannot tell) is recorded, in memory shared by the server's tool calls and its queue worker, as the last time WhatsApp was seen in front; `mayNavigate` (`pkg/draft/foreground.go`) lets nothing be opened or sent in the background within 10 seconds of it. A server counts WhatsApp as seen in front when it starts. Idle time (`HIDIdleTime` from `/usr/sbin/ioreg`) is read for the check-back hint, and, while WhatsApp is in front, by `mayNavigate`, to send only at a pause in your input. Whether any app is recording from a microphone comes from CoreAudio (`wa_mic_in_use` in `pkg/draft/ax`), and is read only before another chat is opened in front of you.
 - **Names are compared exactly**, after stripping the invisible left-to-right and right-to-left marks WhatsApp puts in some labels and the surrounding spaces.
 - **The link is `open -g`**, which opens the chat without bringing WhatsApp forward. It only works for one-to-one chats with a known phone number. Everything else is opened by pressing its row in the chat list, which only exposes the rows currently on screen, so the server scrolls the list to bring a row into view. See [the limitations page](limitations.md#chats-far-down-the-chat-list).
 - **The send button is found by its identifier**, `ChatBar_SendButton`, and must be the one such element, with the button role and `AXPress`. The server waits for it to show before recording the press, because it was not found on one of the first two live sends; see [the safety model](safety.md#the-send-button).
@@ -187,7 +187,7 @@ The result of an attempt:
 - **Text may be left in a box, or the message can never be sent**: `failed` at once.
 - **Anything else, with nothing pressed** (the send button not showing among them): back to `queued`, and tried again; the third failed try marks it `failed`. A wait does not count as a try.
 
-The worker stops with the server: on shutdown it finishes the attempt in hand and records its result (an attempt stopped before the press goes back to the queue), and the server waits up to 10 seconds for it before closing the queue.
+The worker stops with the server: on shutdown it finishes the attempt in hand and records its result (an attempt stopped before the press goes back to the queue), and the server waits up to 15 seconds for it before closing the queue.
 
 ### Order and the head-of-line rule
 

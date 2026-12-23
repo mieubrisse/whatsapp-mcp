@@ -12,6 +12,7 @@
 // every call. The active app is read in Go (front.go) through lsappinfo.
 
 #include <ApplicationServices/ApplicationServices.h>
+#include <CoreAudio/CoreAudio.h>
 #include <dispatch/dispatch.h>
 #include <libproc.h>
 #include <stdlib.h>
@@ -92,6 +93,41 @@ static AXError copy_children(AXUIElementRef el, CFArrayRef *out) {
 	}
 	*out = (CFArrayRef)v;
 	return kAXErrorSuccess;
+}
+
+// Sets *in_use to whether any process is recording from an input device now,
+// as CoreAudio lists them (macOS 14.2 and later). It reads two properties and
+// opens no device, so it needs no microphone permission. Returns WA_OK,
+// WA_NO_MEMORY, or CoreAudio's error.
+int wa_mic_in_use(bool *in_use) {
+	*in_use = false;
+	const AudioObjectPropertyAddress list = {kAudioHardwarePropertyProcessObjectList, kAudioObjectPropertyScopeGlobal,
+	                                         kAudioObjectPropertyElementMain};
+	UInt32 size = 0;
+	OSStatus err = AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &list, 0, NULL, &size);
+	if (err != kAudioHardwareNoError || size == 0) {
+		return err;
+	}
+	AudioObjectID *processes = malloc(size);
+	if (processes == NULL) {
+		return WA_NO_MEMORY;
+	}
+	err = AudioObjectGetPropertyData(kAudioObjectSystemObject, &list, 0, NULL, &size, processes);
+	const UInt32 n = size / sizeof(AudioObjectID);
+	for (UInt32 i = 0; err == kAudioHardwareNoError && !*in_use && i < n; i++) {
+		const AudioObjectPropertyAddress recording = {kAudioProcessPropertyIsRunningInput, kAudioObjectPropertyScopeGlobal,
+		                                              kAudioObjectPropertyElementMain};
+		UInt32 running = 0;
+		UInt32 running_size = sizeof(running);
+		err = AudioObjectGetPropertyData(processes[i], &recording, 0, NULL, &running_size, &running);
+		if (err == kAudioHardwareBadObjectError) {
+			err = kAudioHardwareNoError; // the process has ended since the list was read
+		} else {
+			*in_use = running != 0;
+		}
+	}
+	free(processes);
+	return err;
 }
 
 int wa_trusted(void) {

@@ -1,6 +1,7 @@
 package draft
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -18,6 +19,7 @@ func newFrontHarness(t *testing.T, open string) *harness {
 	h := newHarness(t)
 	h.front, h.idle = ax.BundleID, 600
 	h.app.title = open
+	h.app.selectedTwice = true
 	return h
 }
 
@@ -135,7 +137,10 @@ func TestInFrontNothingOpenedOffScreen(t *testing.T) {
 	check(newFrontHarness(t, nameSomebody), idHidden)
 	check(newFrontHarness(t, nameSomebody), idOldGroup)
 	check(newFrontHarness(t, nameHidden), idAlice)
-	check(newFrontHarness(t, nameTwin), idAlice) // two rows with the user's chat's name
+	// Two chats have the name of the user's, and one is on screen: it may not be theirs.
+	h := newFrontHarness(t, nameTwin)
+	h.app.mainRows = []string{nameAlice, nameTwin}
+	check(h, idAlice)
 }
 
 // TestInFrontTargetDraftWaits: a saved draft in the message's chat makes it wait, the message's own
@@ -323,8 +328,10 @@ func TestWithoutOurs(t *testing.T) {
 		{"hi", "hi", "", true},
 		{"hi there", "hi", " there", true},
 		{"oh hi", "hi", "oh ", true},
-		{"aaa", "aa", "a", true},    // either way the same is left
-		{"abxab", "ab", "", false},  // "xab" or "abx": not told apart
+		{"aaa", "aa", "a", true},   // either way the same is left
+		{"abxab", "ab", "", false}, // "xab" or "abx": not told apart
+		{"oh hi you", "hi", "oh  you", true},
+		{"ababa", "aba", "", false}, // "ba" or "ab"
 		{"h!i", "hi", "", false},    // typed inside
 		{"hello", "bye", "", false}, // not there
 	} {
@@ -351,4 +358,227 @@ func TestQueueSendsInFront(t *testing.T) {
 	qh.next()
 	assert.Equal(t, StateSent, qh.status(t, team.ID).State)
 	assert.Equal(t, StateQueued, qh.status(t, hidden.ID).State)
+}
+
+// TestInFrontNothingOpenedWhileTheMicrophoneIsInUse: the user may be dictating, which is no input
+// until the words land. The chat already open needs no switch, so it can go ahead.
+func TestInFrontNothingOpenedWhileTheMicrophoneIsInUse(t *testing.T) {
+	h := newFrontHarness(t, nameSomebody)
+	h.mic = true
+	require.ErrorIs(t, h.send(idAlice, "x"), ErrInUse)
+	assert.False(t, h.navigated())
+
+	h = newFrontHarness(t, nameSomebody)
+	h.env.MicInUse = func() (bool, error) { return false, errors.New("no CoreAudio") }
+	require.ErrorIs(t, h.send(idAlice, "x"), ErrInUse)
+	assert.False(t, h.navigated())
+
+	h = newFrontHarness(t, nameAlice)
+	h.mic = true
+	require.NoError(t, h.send(idAlice, "x"))
+}
+
+// TestInFrontReturnBeforeTheReadBack: the user types beside the message's text and presses Return
+// before the server has read it back. The message has gone, with their words, so it is not sent again.
+func TestInFrontReturnBeforeTheReadBack(t *testing.T) {
+	for name, landed := range map[string]string{"read once with theirs": "hellook", "never read": ""} {
+		t.Run(name, func(t *testing.T) {
+			qh := newQueueHarness(t)
+			qh.front, qh.idle, qh.app.title = ax.BundleID, 600, nameAlice
+			sent := func() { qh.chats.receive(idAlice, true, "hellook") }
+			qh.app.setFilter = func(string) string {
+				qh.idle = 0
+				if landed == "" {
+					sent()
+				}
+				return landed
+			}
+			qh.app.afterRead = func(a *fakeApp) {
+				if a.composers[nameAlice] == "hellook" {
+					a.composers[nameAlice] = ""
+					sent()
+				}
+			}
+			st := qh.submit(t, idAlice, "hello")
+			qh.tick()
+			qh.idle, qh.app.setFilter = 600, nil
+			for range 4 {
+				qh.next()
+			}
+			assert.Equal(t, []string{"hellook"}, qh.sentTexts(idAlice))
+			assert.NotEqual(t, StateQueued, qh.status(t, st.ID).State)
+		})
+	}
+}
+
+// TestInFrontTextThatNeverLandsIsTriedAgain: an empty box with no input is WhatsApp ignoring the
+// set, not the user sending the text.
+func TestInFrontTextThatNeverLandsIsTriedAgain(t *testing.T) {
+	h := newFrontHarness(t, nameAlice)
+	h.app.setFilter = func(string) string { return "" }
+	err := h.send(idAlice, "hello")
+	require.ErrorIs(t, err, errRemoved)
+	require.NotErrorIs(t, err, ErrMaybeSent)
+}
+
+// atText runs do once, the nth time the open chat's box is read holding box.
+func atText(box string, nth int, do func(a *fakeApp)) func(*fakeApp) {
+	seen := 0
+	return func(a *fakeApp) {
+		if a.composers[a.title] != box {
+			return
+		}
+		if seen++; seen == nth {
+			do(a)
+		}
+	}
+}
+
+// typesThen has the user type "!" after the message's text once it has read back, and runs do the
+// second time the server reads that.
+func (h *harness) typesThen(do func(a *fakeApp)) {
+	typed := atText("hello", 1, func(*fakeApp) { h.types("!") })
+	then := atText("hello!", 2, do)
+	h.app.afterRead = func(a *fakeApp) { then(a); typed(a) }
+}
+
+// TestInFrontTypingWithoutAPause: a user who never stops typing, or keeps moving the mouse, still
+// has the message's text taken out from beside theirs, so the message waits rather than failing.
+func TestInFrontTypingWithoutAPause(t *testing.T) {
+	h := newFrontHarness(t, nameAlice)
+	h.typesThen(func(*fakeApp) {})
+	err := h.send(idAlice, "hello") // the idle time stays 0
+	require.ErrorIs(t, err, ErrInUse)
+	require.NotErrorIs(t, err, ErrTextLeft)
+	assert.Equal(t, "!", h.app.composers[nameAlice])
+}
+
+// TestInFrontTakingTextOutWaitsForAPause: but a pause is waited for first.
+func TestInFrontTakingTextOutWaitsForAPause(t *testing.T) {
+	h := newFrontHarness(t, nameAlice)
+	h.env.Timeout = 2 * time.Second
+	h.typesThen(func(*fakeApp) {})
+	reads := 0
+	h.env.IdleSeconds = func() (float64, error) {
+		if h.idle > 0 {
+			return h.idle, nil
+		}
+		reads++
+		return float64(reads) / 10, nil
+	}
+	h.app.beforeSet = func(a *fakeApp) {
+		if a.composers[nameAlice] == "hello!" {
+			assert.GreaterOrEqual(t, float64(reads)/10, typingPause.Seconds())
+		}
+	}
+	require.ErrorIs(t, h.send(idAlice, "hello"), errRemoved)
+	assert.Equal(t, "!", h.app.composers[nameAlice])
+}
+
+// TestInFrontReturnWhileTakingTextOut: the user sends the message's text with theirs while the
+// server waits to take it out.
+func TestInFrontReturnWhileTakingTextOut(t *testing.T) {
+	h := newFrontHarness(t, nameAlice)
+	h.typesThen(func(a *fakeApp) { a.composers[nameAlice] = "" })
+	require.ErrorIs(t, h.send(idAlice, "hello"), ErrMaybeSent)
+}
+
+// TestInFrontSwitchWhileTakingTextOut: the user opens another chat meanwhile, whose box is not
+// touched whatever it holds.
+func TestInFrontSwitchWhileTakingTextOut(t *testing.T) {
+	h := newFrontHarness(t, nameAlice)
+	h.app.composers[nameTeam] = "hello!"
+	h.typesThen(func(a *fakeApp) { a.title = nameTeam })
+	require.ErrorIs(t, h.send(idAlice, "hello"), ErrTextLeft)
+	assert.Equal(t, "hello!", h.app.composers[nameTeam])
+}
+
+// TestInFrontTypingAsTheBoxIsEmptied: the mouse stops the send, and the user types just as the
+// message's text is taken back.
+func TestInFrontTypingAsTheBoxIsEmptied(t *testing.T) {
+	h := newFrontHarness(t, nameAlice)
+	h.app.afterRead = atText("hello", 1, func(*fakeApp) { h.idle = 0 })
+	h.app.beforeSet = func(a *fakeApp) {
+		if a.composers[nameAlice] == "hello" {
+			a.composers[nameAlice] = "hello, no"
+		}
+	}
+	err := h.send(idAlice, "hello")
+	require.ErrorIs(t, err, errRemoved)
+	assert.Equal(t, ", no", h.app.composers[nameAlice])
+}
+
+// TestInFrontAStoppingServerGoesBack: the server is told to stop as the message goes out.
+func TestInFrontAStoppingServerGoesBack(t *testing.T) {
+	h := newFrontHarness(t, nameSomebody)
+	ctx, cancel := context.WithCancel(context.Background())
+	h.app.onSend = func(string, string) { cancel() }
+	h.app.lag = 3 // going back takes a few reads to show
+	h.d.env = *h.env
+	ok := func() error { return nil }
+	require.NoError(t, h.d.Send(ctx, idAlice, "x", PressRecord{Record: ok, Undo: ok}))
+	assert.Equal(t, nameSomebody, h.app.title)
+}
+
+// TestInFrontUserOpensAnotherChatMidSwitch: the message waits, at once and without failing.
+func TestInFrontUserOpensAnotherChatMidSwitch(t *testing.T) {
+	h := newFrontHarness(t, nameSomebody)
+	h.env.Timeout = 3 * time.Second
+	h.app.onPress = func(a *fakeApp) { h.idle, a.rowTitle[nameAlice] = 0, nameTeam }
+	start := time.Now()
+	require.ErrorIs(t, h.send(idAlice, "x"), ErrInUse)
+	assert.Less(t, time.Since(start), 2*time.Second)
+	assert.False(t, h.app.called(opSet))
+	assert.Equal(t, nameTeam, h.app.title, "the user is left where they went")
+}
+
+// TestInFrontInterruptionsDoNotFailTheMessage: a user busy in WhatsApp does not use up the tries.
+// After maxFrontStops the message waits for the background, and goes out there.
+func TestInFrontInterruptionsDoNotFailTheMessage(t *testing.T) {
+	qh := newQueueHarness(t)
+	qh.front, qh.app.title = ax.BundleID, nameAlice
+	sets := 0
+	qh.app.beforeSet = func(a *fakeApp) {
+		if a.composers[nameAlice] == "" {
+			sets++
+		}
+	}
+	qh.app.afterRead = func(a *fakeApp) {
+		if a.composers[nameAlice] != "" && qh.front == ax.BundleID {
+			qh.idle = 0 // the mouse moves
+		}
+	}
+	st := qh.submit(t, idAlice, "hello")
+	for range maxFrontStops + maxSendAttempts + 1 {
+		qh.idle = 600
+		qh.next()
+		got := qh.status(t, st.ID)
+		require.Equal(t, StateQueued, got.State, got.Reason)
+		assert.Empty(t, qh.app.composers[nameAlice])
+	}
+	assert.Equal(t, maxFrontStops, sets)
+	qh.front = otherApp
+	qh.clock.advance(saveSettle + time.Second)
+	qh.next()
+	assert.Equal(t, []string{"hello"}, qh.sentTexts(idAlice))
+}
+
+// TestBackgroundReturnBeforeTheReadBack: the text was only ever read with the user's beside it.
+func TestBackgroundReturnBeforeTheReadBack(t *testing.T) {
+	h := newHarness(t)
+	h.app.setFilter = func(s string) string { return s + "ok" }
+	h.app.afterRead = atText("hellook", 1, func(a *fakeApp) { a.composers[nameAlice] = "" })
+	require.ErrorIs(t, h.send(idAlice, "hello"), ErrMaybeSent)
+}
+
+// TestBackgroundReturnAsTheBoxIsEmptied: the user sends the text just as the server takes it back.
+func TestBackgroundReturnAsTheBoxIsEmptied(t *testing.T) {
+	h := newHarness(t)
+	h.app.beforeSend = func(*fakeApp) { h.app.buttonReads = 0 } // the button has gone: nothing is pressed
+	h.app.beforeSet = func(a *fakeApp) {
+		if a.composers[nameAlice] == "hello" {
+			a.composers[nameAlice] = ""
+		}
+	}
+	require.ErrorIs(t, h.send(idAlice, "hello"), ErrMaybeSent)
 }

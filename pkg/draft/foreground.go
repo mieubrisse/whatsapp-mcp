@@ -164,7 +164,8 @@ func (e *Env) savedRecheck() time.Duration {
 func (e *Env) mayNavigate() error {
 	front := e.lookAtFront()
 	if e.try != nil && !e.try.decided {
-		*e.try = sendTry{decided: true, inFront: front == ax.BundleID, start: time.Now()}
+		e.try.decided, e.try.start = true, time.Now()
+		e.try.inFront = front == ax.BundleID && !e.try.backgroundOnly
 	}
 	switch {
 	case front == "":
@@ -172,7 +173,7 @@ func (e *Env) mayNavigate() error {
 	case front == ax.BundleID && e.startedInFront():
 		return e.noInputFor(e.frontQuiet())
 	case front == ax.BundleID:
-		return mark(ErrInUse, errors.New("WhatsApp is the frontmost app, and this send began in the background, so it stopped"))
+		return mark(ErrInUse, errors.New("WhatsApp is the frontmost app, and this send may go only while it is in the background"))
 	case e.startedInFront():
 		return mark(ErrInUse, errors.New("the user left WhatsApp while a message was being sent in front of them, so the send stopped"))
 	}

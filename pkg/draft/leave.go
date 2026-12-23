@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -45,6 +46,16 @@ func newLeaveSwitch() *leaveSwitch { return &leaveSwitch{} }
 // allowed reports whether a send may switch away from saved text.
 func (l *leaveSwitch) allowed() bool { return l != nil && !l.off.Load() }
 
+// chatsNamed returns the chats whose name is title, as normalize compares them.
+func (s *Sender) chatsNamed(ctx context.Context, title string) ([]store.Chat, error) {
+	name := normalize(title)
+	found, err := s.chats.FindChats(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(slices.Clone(found), func(c store.Chat) bool { return normalize(c.Name) != name }), nil
+}
+
 // savedAsDraft returns what is left behind when the open chat, titled title,
 // has text in its box that WhatsApp has already saved, exactly, as that
 // chat's draft on two reads that agree. Otherwise it returns nil and why, in
@@ -54,16 +65,9 @@ func (s *Sender) savedAsDraft(ctx context.Context, title, box string) (*leftDraf
 		return nil, "switching away from text in a message box is off, because an earlier switch changed a chat's saved " +
 			"draft; restart the server to turn it back on", nil
 	}
-	name := normalize(title)
-	found, err := s.chats.FindChats(ctx, name)
+	open, err := s.chatsNamed(ctx, title)
 	if err != nil {
 		return nil, "", fmt.Errorf("look up the open chat: %w", err)
-	}
-	var open []store.Chat
-	for _, c := range found {
-		if normalize(c.Name) == name {
-			open = append(open, c)
-		}
 	}
 	if len(open) != 1 {
 		return nil, "the open chat could not be told apart by its title", nil

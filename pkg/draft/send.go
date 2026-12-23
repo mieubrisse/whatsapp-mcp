@@ -97,10 +97,12 @@ type Env struct {
 	OpenUI      func() (UI, error)
 	Frontmost   func() string           // bundle id of the frontmost app, "" if unknown
 	IdleSeconds func() (float64, error) // seconds since the last keyboard or mouse input
-	OpenLink    func(phoneDigits string) error
-	LockPath    string        // <state dir>/draft.lock
-	PollEvery   time.Duration // title and read-back polling interval
-	Timeout     time.Duration // how long to wait for the title or the read-back
+	// MicInUse reports whether an app is recording from a microphone.
+	MicInUse  func() (bool, error)
+	OpenLink  func(phoneDigits string) error
+	LockPath  string        // <state dir>/draft.lock
+	PollEvery time.Duration // title and read-back polling interval
+	Timeout   time.Duration // how long to wait for the title or the read-back
 	// IdleThreshold is how recently the Mac must have been used, while
 	// WhatsApp is frontmost, to count WhatsApp as in use for the check-back
 	// hint (whatsapp_active_for_s). Sending never relies on it.
@@ -183,6 +185,7 @@ func DefaultEnv() Env {
 		},
 		Frontmost:   ax.FrontmostBundleID,
 		IdleSeconds: IdleSeconds,
+		MicInUse:    ax.MicInUse,
 		OpenLink:    openLink,
 		// The lock keeps its name from the drafting builds, so a server
 		// still running one cannot race a sending one for the window.
@@ -242,8 +245,13 @@ func runCommand(name string, args ...string) ([]byte, error) {
 //     left in a box (it was never set, or it was removed: errors.Is(err,
 //     errRemoved)).
 func (s *Sender) Send(ctx context.Context, chatID int64, text string, press PressRecord) error {
-	own := *s // this call's own, for what it remembers in env.try
-	own.env.try = &sendTry{}
+	return s.sendAs(ctx, &sendTry{}, chatID, text, press)
+}
+
+// sendAs is Send, with how the send goes remembered in try.
+func (s *Sender) sendAs(ctx context.Context, try *sendTry, chatID int64, text string, press PressRecord) error {
+	own := *s // this call's own, for env.try
+	own.env.try = try
 	return own.send(ctx, chatID, text, press)
 }
 
@@ -277,15 +285,15 @@ func (s *Sender) send(ctx context.Context, chatID int64, text string, press Pres
 		if err := checkFrontBox(ui); err != nil {
 			return err
 		}
-		back, err := s.openInFront(ui, &chat)
+		back, err := s.openInFront(ctx, ui, &chat)
 		if back != "" {
 			// Under the lock, so no other send starts before it is done.
 			defer s.goBack(ctx, ui, &chat, back)
 		}
 		if err != nil {
-			return err
+			return s.env.interrupted(err)
 		}
-		return s.fillAndPress(ctx, ui, &chat, text, press)
+		return s.env.interrupted(s.fillAndPress(ctx, ui, &chat, text, press))
 	}
 	left, err := s.checkOpenBox(ctx, ui, &chat, text)
 	if err != nil {
@@ -756,6 +764,13 @@ func (s *Sender) waitForTitle(ctx context.Context, ui UI, name string) error {
 		default:
 			return uiError("read the open chat's title", err)
 		}
+		if s.env.startedInFront() {
+			// The user may be opening another chat: do not wait for one that
+			// cannot come.
+			if err := s.env.mayNavigate(); err != nil {
+				return err
+			}
+		}
 		if !time.Now().Before(deadline) {
 			seen := fmt.Sprintf("the open chat is %q", normalize(last))
 			switch {
@@ -845,6 +860,9 @@ func (s *Sender) putText(ctx context.Context, ui UI, name, text string) (*tryTex
 		return take, nil
 	case box != "":
 		return nil, boxHasText(name)
+	}
+	if s.env.try != nil {
+		s.env.try.acted = true
 	}
 	switch err := ui.SetComposerValue("", text); {
 	case errors.Is(err, ax.ErrBoxChanged):
@@ -953,30 +971,35 @@ func (s *Sender) unpress(ctx context.Context, ui UI, take *tryText, press PressR
 
 // readBack waits for the message box to hold exactly text, then confirms the
 // chat did not change under it. seen reports whether the box was read holding
-// exactly text.
-func (s *Sender) readBack(ctx context.Context, ui UI, name, text string) (bool, error) {
-	deadline := time.Now().Add(s.env.Timeout)
+// text, on its own or with something typed beside it: it landed, so a box
+// found empty later may mean the user sent it.
+func (s *Sender) readBack(ctx context.Context, ui UI, name, text string) (seen bool, err error) {
+	start := time.Now()
+	deadline := start.Add(s.env.Timeout)
 	for {
 		got, err := ui.ComposerValue()
 		if err != nil {
-			return false, uiError("read back the message box", err)
+			return seen, uiError("read back the message box", err)
 		}
+		seen = seen || strings.Contains(got, text)
 		if got == text {
 			// The box read is not tied to a chat: confirm the chat did not
 			// change under it.
 			return true, stillOpen(ui, name)
 		}
-		if s.env.startedInFront() {
+		if s.env.startedInFront() && (got != "" || time.Since(start) >= s.env.Settle) {
 			// The user may be typing in it: do not wait for what cannot come.
+			// An empty box gets a moment first, so text that shows late is not
+			// taken for text that never landed.
 			if err := s.env.mayNavigate(); err != nil {
-				return false, err
+				return seen, err
 			}
 		}
 		if !time.Now().Before(deadline) {
-			return false, fmt.Errorf("the message box in chat %q did not read back exactly the text to send", name)
+			return seen, fmt.Errorf("the message box in chat %q did not read back exactly the text to send", name)
 		}
 		if err := sleep(ctx, s.env.PollEvery); err != nil {
-			return false, err
+			return seen, err
 		}
 	}
 }
@@ -990,7 +1013,9 @@ func (s *Sender) readBack(ctx context.Context, ui UI, name, text string) (bool, 
 // never landed, or the try set none), with ErrTextLeft when it may be.
 // If seen (the text was read back in the box) and the box is already empty,
 // the user may have sent the text by hand, so the result is ErrMaybeSent and
-// the message is never sent again: sending it would send it twice.
+// the message is never sent again: sending it would send it twice. In front,
+// where they may do so before any read finds the text, an empty box after any
+// input since the send began counts the same.
 // It runs even when ctx has ended, so a stopping server still cleans up.
 func (s *Sender) removeOurs(ctx context.Context, ui UI, take *tryText, seen bool, cause error) error {
 	ctx = context.WithoutCancel(ctx)
@@ -1017,13 +1042,15 @@ func (s *Sender) removeOurs(ctx context.Context, ui UI, take *tryText, seen bool
 		return leaveFound(ui, name, cause)
 	}
 	if err := stillOpen(ui, name); err != nil {
-		return left("the chat could not be confirmed to remove it (" + err.Error() + ")")
+		return mark(ErrTextLeft, fmt.Errorf("%w. The text was set, but chat %q could not be confirmed open to remove it (%v), "+
+			"so it may still be in the message box of that chat, or of the chat the user switched to: ask the user to check "+
+			"both. It is never sent again", cause, name, err))
 	}
 	box, err := ui.ComposerValue()
 	switch {
 	case err != nil:
 		return left("the box could not be read to remove it")
-	case box == "" && seen:
+	case box == "" && (seen || s.env.startedInFront() && s.env.inputSinceStart()):
 		return goneFromBox(name, cause)
 	case box == "":
 		return removed(fmt.Sprintf("The text never reached chat %q's message box, so none of it is there", name))
@@ -1036,6 +1063,9 @@ func (s *Sender) removeOurs(ctx context.Context, ui UI, take *tryText, seen bool
 	case errors.Is(err, ax.ErrBoxChanged) && s.env.startedInFront():
 		return besideTheirs()
 	case errors.Is(err, ax.ErrBoxChanged):
+		if box, err := ui.ComposerValue(); err == nil && box == "" && stillOpen(ui, name) == nil {
+			return goneFromBox(name, cause)
+		}
 		return left("the box changed as it was being emptied, so it was left alone")
 	case err != nil:
 		return left("emptying the box failed")

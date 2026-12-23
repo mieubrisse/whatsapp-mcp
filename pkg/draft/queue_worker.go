@@ -308,10 +308,15 @@ func (q *Queue) attempt(ctx context.Context, s *Sender, e *entry) error {
 			return nil
 		},
 	}
-	sendErr := s.Send(ctx, cur.chatID, cur.text, press)
+	try := &sendTry{backgroundOnly: q.frontStops[cur.id] >= maxFrontStops}
+	sendErr := s.sendAs(ctx, try, cur.chatID, cur.text, press)
+	stoppedByUser := try.stoppedByUser(sendErr)
+	if stoppedByUser {
+		q.frontStops[cur.id]++
+	}
 	// Record the result even if ctx has ended, so the row is never left
 	// mid-send by a server that is stopping.
-	if err := q.record(context.WithoutCancel(ctx), cur, sendErr, pressed, ctx.Err() != nil); err != nil {
+	if err := q.record(context.WithoutCancel(ctx), cur, sendErr, pressed, ctx.Err() != nil, stoppedByUser); err != nil {
 		return errors.Join(sendErr, fmt.Errorf("record message %d's send: %w", cur.id, err))
 	}
 	return sendErr
@@ -343,8 +348,10 @@ func (q *Queue) sentEarlier(ctx context.Context, s *Sender, cur *entry) (bool, e
 
 // record stores the result of sending e. pressed is whether a press record
 // stands (Send takes it back only when nothing was pressed): while it does,
-// the message is never tried again, whatever the error.
-func (q *Queue) record(ctx context.Context, e *entry, sendErr error, pressed, stopped bool) error {
+// the message is never tried again, whatever the error. stopped is whether the
+// server is stopping, and stoppedByUser whether the user interrupted the send
+// in front of them (maxFrontStops bounds those).
+func (q *Queue) record(ctx context.Context, e *entry, sendErr error, pressed, stopped, stoppedByUser bool) error {
 	switch {
 	case sendErr == nil:
 		_, err := q.db.ExecContext(ctx, `UPDATE messages SET reason = ? WHERE id = ?`, reasonConfirming, e.id)
@@ -374,8 +381,9 @@ func (q *Queue) record(ctx context.Context, e *entry, sendErr error, pressed, st
 	// them, since it showed on other tries. A try counts towards
 	// maxSendAttempts when it failed for a reason other than waiting, or when
 	// it set the text and removed it, so the box is not written over and over.
+	// One the user interrupted in front does not count: they were only there.
 	attempts := e.attempts
-	if errors.Is(sendErr, errRemoved) || (!waits(sendErr) && !stopped) {
+	if !stoppedByUser && (errors.Is(sendErr, errRemoved) || (!waits(sendErr) && !stopped)) {
 		attempts++
 	}
 	switch {

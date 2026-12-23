@@ -356,7 +356,7 @@ func isAppMethod(fd *ast.FuncDecl) bool {
 // link a prebuilt library (-L, -l) or force in a header (-include) the scan never reads.
 var (
 	allowedCFlags   = []string{"-Wall"}
-	allowedLDFlags  = []string{"-framework", "ApplicationServices", "-framework", "CoreFoundation"}
+	allowedLDFlags  = []string{"-framework", "ApplicationServices", "-framework", "CoreAudio", "-framework", "CoreFoundation"}
 	allowedCgoLines = []string{
 		"#cgo CFLAGS: " + strings.Join(allowedCFlags, " "),
 		"#cgo LDFLAGS: " + strings.Join(allowedLDFlags, " "),

@@ -21,6 +21,7 @@ enum {
 };
 
 int wa_trusted(void);
+int wa_mic_in_use(bool *in_use);
 pid_t wa_pid_for_bundle(const char *bundle_id);
 
 AXUIElementRef wa_create_app(pid_t pid, float timeout_seconds);
