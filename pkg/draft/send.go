@@ -278,7 +278,7 @@ func (s *Sender) send(ctx context.Context, chatID int64, text string, press Pres
 	if err := s.guard(ui); err != nil {
 		return err
 	}
-	keepDraft, err := s.refuseSavedDraft(ctx, &chat, text)
+	keepDraft, err := s.refuseText(ctx, ui, &chat, text)
 	if err != nil {
 		return err
 	}
@@ -426,6 +426,19 @@ func (e *Env) notInUse() error {
 		return mark(ErrInUse, fmt.Errorf("%s and the Mac was used %.0f s ago", which, idle))
 	}
 	return nil
+}
+
+// refuseText refuses when the message's chat has a saved draft in the way
+// (refuseSavedDraft) or, in front, when the open chat's box is not empty. The
+// box comes first: reading the saved draft twice takes a while, and a message
+// that only waits for the box to clear is not shown as being sent meanwhile.
+func (s *Sender) refuseText(ctx context.Context, ui UI, chat *store.Chat, text string) (keepDraft bool, err error) {
+	if s.env.startedInFront() {
+		if err := checkFrontBox(ui); err != nil {
+			return false, err
+		}
+	}
+	return s.refuseSavedDraft(ctx, chat, text)
 }
 
 // refuseSavedDraft refuses when the chat has a saved draft other than the
@@ -1091,6 +1104,9 @@ func (u *undo) empty(ctx context.Context) error {
 	case err != nil:
 		return u.left("emptying the box failed")
 	}
+	if u.s.env.startedInFront() {
+		return u.emptiedInFront(ctx)
+	}
 	deadline := time.Now().Add(u.s.env.Timeout)
 	for {
 		got, err := u.ui.ComposerValue()
@@ -1108,6 +1124,15 @@ func (u *undo) empty(ctx context.Context) error {
 			return u.left("removing it was interrupted")
 		}
 	}
+}
+
+// emptiedInFront checks that the box, just emptied, no longer holds the text.
+// The user may already be typing in it, or have opened another chat.
+func (u *undo) emptiedInFront(ctx context.Context) error {
+	if !u.s.tookOut(ctx, u.ui, u.take.name, u.take.text) {
+		return u.left("the box still read back with it after it was emptied")
+	}
+	return u.removed(fmt.Sprintf("The text was taken back out of chat %q's message box", u.take.name))
 }
 
 // leaveFound is removeOurs for text the try found in the box rather than set:

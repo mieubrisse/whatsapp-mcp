@@ -76,7 +76,9 @@ const (
 	maxSendAttempts = 3
 	// maxFrontStops is how many times the user may interrupt a message's send
 	// in front of them. After that it waits for WhatsApp to be in the
-	// background, so chats and text do not keep flickering while they work.
+	// background, so chats and text do not keep flickering while they work. It
+	// does so at once when the send button did not show in front, where the wait
+	// for it is short (frontButtonWait).
 	maxFrontStops = 3
 	// recentResolved is how long a finished message is listed by list_messages.
 	recentResolved = 24 * time.Hour
@@ -94,12 +96,12 @@ const (
 	reasonInUse  = "waiting because the user is, or just was, using WhatsApp; it is sent at a pause in their keyboard and " +
 		"mouse use if no message box holds text, or once WhatsApp has been in the background for 10 seconds"
 	reasonOffScreen = "waiting because WhatsApp is in front and this message's chat, or the one the user is reading, is not on " +
-		"screen in the chat list; it is sent once it is, or once WhatsApp is in the background. Messages to other chats may go ahead"
+		"screen in the chat list, or shares its name with another chat; it is sent once that changes, or once WhatsApp is in the " +
+		"background. Messages to other chats may go ahead"
 	reasonMic = "waiting because WhatsApp is in front and an app is using the microphone, or macOS does not say whether one is: " +
-		"the user may be dictating, so no other chat is opened. It is sent once that stops, or once WhatsApp is in the " +
-		"background. Messages to the open chat may go ahead"
-	reasonBackground = "waiting for WhatsApp to be in the background, because the user was at the Mac during three earlier tries " +
-		"with WhatsApp in front. Messages to other chats may go ahead"
+		"the user may be dictating or recording a voice note. It is sent once that stops, or once WhatsApp is in the background"
+	reasonBackground = "waiting for WhatsApp to be in the background, because earlier tries with WhatsApp in front were interrupted " +
+		"three times, or did not find the send button. Messages to other chats may go ahead"
 	reasonOwnText = "waiting because this chat's message box or saved draft holds text that may be the user's; it is sent once " +
 		"the user sends or clears it. Messages to other chats may go ahead"
 	reasonBusy       = "waiting for another send to finish"
@@ -192,7 +194,7 @@ type Queue struct {
 	// pending says whether any message is queued or sending, for watchFront.
 	pending atomic.Bool
 
-	// frontStops counts, by message id, the sends the user interrupted while
+	// frontStops counts, by message id, the sends that were stopped while
 	// WhatsApp was in front of them. Used only with the queue lock held.
 	frontStops map[int64]int
 
@@ -258,8 +260,7 @@ func waits(err error) bool {
 // onlyItsChatWaits says which of those refusals hold up only the messages to
 // the refused message's own chat. Each comes before the try changes anything.
 func onlyItsChatWaits(err error) bool {
-	return errors.Is(err, ErrChatHasText) || errors.Is(err, ErrRowOffScreen) || errors.Is(err, ErrMicInUse) ||
-		errors.Is(err, ErrBackgroundOnly)
+	return errors.Is(err, ErrChatHasText) || errors.Is(err, ErrRowOffScreen) || errors.Is(err, ErrBackgroundOnly)
 }
 
 // waitReason is the reason shown for a message that waits after err.
@@ -267,12 +268,12 @@ func waitReason(err error) string {
 	switch {
 	case errors.Is(err, ErrChatHasText):
 		return reasonOwnText
+	case errors.Is(err, ErrMicInUse):
+		return reasonMic
 	case errors.Is(err, ErrInUse):
 		return reasonInUse
 	case errors.Is(err, ErrRowOffScreen):
 		return reasonOffScreen
-	case errors.Is(err, ErrMicInUse):
-		return reasonMic
 	case errors.Is(err, ErrBackgroundOnly):
 		return reasonBackground
 	case errors.Is(err, ErrBoxHasText):

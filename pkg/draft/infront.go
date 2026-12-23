@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -27,10 +26,11 @@ import (
 //   - There must have been no keyboard or mouse input for frontQuiet before the
 //     send began (saveSettle, to open another chat), and none since it began.
 //   - Another chat is opened only by a row already on screen, never by link,
-//     which erases a saved draft, never by scrolling the list or opening the
-//     Archived chats under the user, and never while an app is recording from a
-//     microphone, as the user may be dictating. Afterwards the chat the user was
-//     reading is opened again, unless the box holds text by then.
+//     which erases a saved draft, and never by scrolling the list or opening
+//     the Archived chats under the user. Afterwards the chat the user was reading
+//     is opened again, unless the box holds text by then.
+//   - Nothing is done while an app is recording from a microphone, as the user
+//     may be dictating, or recording a voice note.
 //   - A key typed once the text is in the box is kept: the message's text is
 //     taken out from around it, and nothing is sent (takeOutOurs).
 //
@@ -54,10 +54,6 @@ const (
 	// box holds what was just read; and an empty box is enough to go back, as
 	// input that leaves no text is the mouse.
 	typingPausePatience = 2 * time.Second
-	// switchGrace is how long the title of the user's chat may still show after
-	// the row of the message's chat was pressed. Until then, reading it does
-	// not mean that their chat is, or stays, the open one.
-	switchGrace = time.Second
 )
 
 // sendTry is what one call of Send remembers about how it began. The first
@@ -74,6 +70,15 @@ type sendTry struct {
 
 // startedInFront reports whether this send began with WhatsApp in front.
 func (e *Env) startedInFront() bool { return e.try != nil && e.try.inFront }
+
+// userPaused refuses unless the user, with WhatsApp in front of them, is
+// neither typing nor clicking, nor may be speaking.
+func (e *Env) userPaused() error {
+	if err := e.noInputFor(e.frontQuiet()); err != nil {
+		return err
+	}
+	return e.notSpeaking()
+}
 
 // noInputFor refuses unless the Mac had no keyboard or mouse input for the
 // time quiet before this send began, and has had none since.
@@ -119,20 +124,23 @@ func (t *sendTry) stoppedByUser(err error) bool {
 	return t.inFront && t.acted && errors.Is(err, ErrInUse)
 }
 
-// notDictating refuses while an app records from a microphone. Dictated words
+// notSpeaking refuses while an app records from a microphone. Dictated words
 // land in whichever chat is open when the user stops speaking, with no key
-// pressed until then, so no other chat is opened under them.
-func (e *Env) notDictating() error {
+// pressed until then. And while a voice note is recorded, the open chat's box
+// may still read empty, and its send button may be the one that sends the note.
+func (e *Env) notSpeaking() error {
 	inUse, err := e.MicInUse()
 	switch {
 	case err != nil:
-		return mark(ErrMicInUse, fmt.Errorf("WhatsApp is the frontmost app and whether the user is dictating cannot be read (%w)", err))
+		return speaking(fmt.Errorf("WhatsApp is the frontmost app and whether an app is using the microphone cannot be read (%w)", err))
 	case inUse:
-		return mark(ErrMicInUse, errors.New("WhatsApp is the frontmost app and an app is using the microphone, so the user may be "+
-			"dictating; no other chat is opened until it stops"))
+		return speaking(errors.New("WhatsApp is the frontmost app and an app is using the microphone, so the user may be " +
+			"dictating or recording a voice note; nothing is sent until it stops"))
 	}
 	return nil
 }
+
+func speaking(err error) error { return mark(ErrInUse, mark(ErrMicInUse, err)) }
 
 // inputPaused reports whether there has been no input for typingPause.
 func (e *Env) inputPaused() bool {
@@ -175,7 +183,13 @@ func (s *Sender) openInFront(ctx context.Context, ui UI, chat *store.Chat) (back
 	switch {
 	case err == nil && normalize(title) == normalize(chat.Name):
 		return "", nil
-	case errors.Is(err, ax.ErrNotFound): // no chat is open
+	case errors.Is(err, ax.ErrNotFound):
+		// No chat is open, if there is no message box either. With one, the
+		// title was missed as the window was redrawn, and going on would leave
+		// the user in the message's chat with no way back.
+		if _, err := ui.ComposerValue(); !errors.Is(err, ax.ErrNotFound) {
+			return "", mark(ErrUnavailable, errors.New("WhatsApp is the frontmost app and the open chat's title cannot be read"))
+		}
 	case err != nil:
 		return "", uiError("read the open chat's title", err)
 	default:
@@ -198,9 +212,6 @@ func (s *Sender) openInFront(ctx context.Context, ui UI, chat *store.Chat) (back
 		return "", err
 	}
 	if err := s.env.noInputFor(s.env.saveSettle()); err != nil {
-		return "", err
-	}
-	if err := s.env.notDictating(); err != nil {
 		return "", err
 	}
 	if err := checkFrontBox(ui); err != nil {
@@ -271,10 +282,12 @@ func (s *Sender) goBack(ctx context.Context, ui UI, chat *store.Chat, back strin
 			continue // the window is being redrawn
 		}
 		if normalize(title) == normalize(back) {
-			if !pressed && !switched && time.Since(start) < min(switchGrace, s.env.Timeout/2) {
+			// Their title may still show for a moment after the row of the
+			// message's chat was pressed: that is not being back.
+			if !pressed && !switched && time.Since(start) < s.env.Timeout/2 {
 				continue
 			}
-			zap.L().Info("the chat the user was reading is open again", zap.Int64("chat_id", chat.ID),
+			zap.L().Info("the chat the user was reading is open", zap.Int64("chat_id", chat.ID),
 				zap.Bool("pressed", pressed), zap.Duration("after", time.Since(start)))
 			return
 		}
@@ -310,7 +323,7 @@ func (s *Sender) goBack(ctx context.Context, ui UI, chat *store.Chat, back strin
 // and no voice note can be under way in its place.
 func (s *Sender) nothingToLeave(ui UI) bool {
 	box, err := ui.ComposerValue()
-	return err == nil && box == "" || errors.Is(err, ax.ErrNotFound) && s.env.notDictating() == nil
+	return err == nil && box == "" || errors.Is(err, ax.ErrNotFound) && s.env.notSpeaking() == nil
 }
 
 // withoutOurs returns box with ours taken out of it, where it stands in it
@@ -319,10 +332,7 @@ func (s *Sender) nothingToLeave(ui UI) bool {
 // ("ok" in "look here"): that is a word of the user's, not the message.
 func withoutOurs(box, ours string) (string, bool) {
 	theirs, found := "", false
-	for i := 0; i+len(ours) <= len(box); i++ {
-		if box[i:i+len(ours)] != ours || insideWord(box, i, i+len(ours)) {
-			continue
-		}
+	for _, i := range placesOf(ours, box) {
 		rest := box[:i] + box[i+len(ours):]
 		if found && rest != theirs {
 			return "", false
@@ -330,6 +340,16 @@ func withoutOurs(box, ours string) (string, bool) {
 		theirs, found = rest, true
 	}
 	return theirs, found
+}
+
+// placesOf returns where in box ours stands as withoutOurs means it.
+func placesOf(ours, box string) (at []int) {
+	for i := 0; i+len(ours) <= len(box); i++ {
+		if box[i:i+len(ours)] == ours && !insideWord(box, i, i+len(ours)) {
+			at = append(at, i)
+		}
+	}
+	return at
 }
 
 // insideWord reports whether box[from:to] has text on both sides of it and is
@@ -380,17 +400,23 @@ func (s *Sender) takeOutOurs(ctx context.Context, ui UI, name, ours string) (don
 		case err != nil:
 			return false, false
 		}
-		return s.tookOut(ctx, ui, name, ours, theirs), false
+		return s.tookOut(ctx, ui, name, ours), false
 	}
 	return false, false
 }
 
-// tookOut waits for the box to read back as the user's text alone, or, as
-// they may type on meanwhile, as text the message's is no longer part of.
-func (s *Sender) tookOut(ctx context.Context, ui UI, name, ours, theirs string) bool {
+// tookOut waits, after a set in front that took the message's text out of the
+// box, for the box to read back without it, whatever the user has typed in it
+// by then. Once they have opened another chat there is nothing more to read:
+// the set found the box as it was last read and went through. Should the text be
+// there all the same, the next try finds it as that chat's draft, and waits.
+func (s *Sender) tookOut(ctx context.Context, ui UI, name, ours string) bool {
 	for deadline := time.Now().Add(s.env.Timeout); time.Now().Before(deadline); _ = sleep(ctx, s.env.PollEvery) {
-		if box, err := ui.ComposerValue(); err == nil && (box == theirs || !strings.Contains(box, ours)) {
-			return stillOpen(ui, name) == nil
+		if title, err := ui.ChatTitle(); err == nil && normalize(title) != normalize(name) {
+			return true
+		}
+		if box, err := ui.ComposerValue(); err == nil && len(placesOf(ours, box)) == 0 {
+			return true
 		}
 	}
 	return false

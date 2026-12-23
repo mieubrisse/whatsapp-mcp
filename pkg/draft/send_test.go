@@ -126,6 +126,7 @@ type fakeApp struct {
 	// arriving just before the press.
 	beforeSend func(a *fakeApp)
 	beforeSet  func(a *fakeApp)
+	pressErr   error // returned by a row press that opens the chat all the same
 	// setAfterSend is what the user types as soon as a send empties the box.
 	setAfterSend string
 	noBox        bool            // the open chat shows no message box
@@ -351,7 +352,7 @@ func (u *fakeUI) PressChatRow(name string) error {
 		title = t
 	}
 	u.app.navigate(title)
-	return nil
+	return u.app.pressErr
 }
 
 // PressArchivedBack models the Archived list's Back button: it returns to the

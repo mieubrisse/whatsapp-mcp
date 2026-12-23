@@ -12,11 +12,12 @@ import (
 	"github.com/swade1987/whatsapp-mcp/pkg/draft/ax"
 )
 
-// hello is the message sent in most of these tests, and helloAndMore the same
-// with "ok" typed after it.
+// hello is the message sent in most of these tests, and helloAndMore and
+// helloBang the same with something typed after it.
 const (
 	hello        = "hello"
 	helloAndMore = hello + "ok"
+	helloBang    = hello + "!"
 )
 
 // newFrontHarness is a harness with WhatsApp in front, the user reading chat
@@ -372,9 +373,9 @@ func TestQueueSendsInFront(t *testing.T) {
 	assert.Equal(t, StateQueued, qh.status(t, hidden.ID).State)
 }
 
-// TestInFrontNothingOpenedWhileTheMicrophoneIsInUse: the user may be dictating, which is no input
-// until the words land. The chat already open needs no switch, so it can go ahead.
-func TestInFrontNothingOpenedWhileTheMicrophoneIsInUse(t *testing.T) {
+// TestInFrontNothingSentWhileTheMicrophoneIsInUse: the user may be dictating, which is no input
+// until the words land, or recording a voice note in the open chat.
+func TestInFrontNothingSentWhileTheMicrophoneIsInUse(t *testing.T) {
 	h := newFrontHarness(t, nameSomebody)
 	h.mic = true
 	require.ErrorIs(t, h.send(idAlice, "x"), ErrMicInUse)
@@ -387,7 +388,8 @@ func TestInFrontNothingOpenedWhileTheMicrophoneIsInUse(t *testing.T) {
 
 	h = newFrontHarness(t, nameAlice)
 	h.mic = true
-	require.NoError(t, h.send(idAlice, "x"))
+	require.ErrorIs(t, h.send(idAlice, "x"), ErrMicInUse)
+	assert.False(t, h.app.called(opSet))
 }
 
 // TestInFrontReturnBeforeTheReadBack: the user types beside the message's text and presses Return
@@ -451,7 +453,7 @@ func atText(box string, nth int, do func(a *fakeApp)) func(*fakeApp) {
 // second time the server reads that.
 func (h *harness) typesThen(do func(a *fakeApp)) {
 	typed := atText(hello, 1, func(*fakeApp) { h.types("!") })
-	then := atText("hello!", 2, do)
+	then := atText(helloBang, 2, do)
 	h.app.afterRead = func(a *fakeApp) { then(a); typed(a) }
 }
 
@@ -480,7 +482,7 @@ func TestInFrontTakingTextOutWaitsForAPause(t *testing.T) {
 		return float64(reads) / 10, nil
 	}
 	h.app.beforeSet = func(a *fakeApp) {
-		if a.composers[nameAlice] == "hello!" {
+		if a.composers[nameAlice] == helloBang {
 			assert.GreaterOrEqual(t, float64(reads)/10, typingPause.Seconds())
 		}
 	}
@@ -500,10 +502,10 @@ func TestInFrontReturnWhileTakingTextOut(t *testing.T) {
 // touched whatever it holds.
 func TestInFrontSwitchWhileTakingTextOut(t *testing.T) {
 	h := newFrontHarness(t, nameAlice)
-	h.app.composers[nameTeam] = "hello!"
+	h.app.composers[nameTeam] = helloBang
 	h.typesThen(func(a *fakeApp) { a.title = nameTeam })
 	require.ErrorIs(t, h.send(idAlice, hello), ErrTextLeft)
-	assert.Equal(t, "hello!", h.app.composers[nameTeam])
+	assert.Equal(t, helloBang, h.app.composers[nameTeam])
 }
 
 // TestInFrontTypingAsTheBoxIsEmptied: the mouse stops the send, and the user types just as the
@@ -709,24 +711,23 @@ func TestInFrontOnlyTheInterruptedMessageWaits(t *testing.T) {
 	assert.NotEqual(t, StateQueued, qh.status(t, second.ID).State)
 }
 
-// TestInFrontTheMicrophoneHoldsUpOnlyOtherChats: a message to the open chat needs no switch.
-func TestInFrontTheMicrophoneHoldsUpOnlyOtherChats(t *testing.T) {
+// TestInFrontTheMicrophoneHoldsUpEveryMessage, with a reason that says so.
+func TestInFrontTheMicrophoneHoldsUpEveryMessage(t *testing.T) {
 	qh := newQueueHarness(t)
 	qh.front, qh.idle, qh.mic = ax.BundleID, 600, true
-	team := qh.submit(t, idTeam, "one")
-	open := qh.submit(t, idSomebody, "later")
+	team := qh.submit(t, idTeam, hello)
+	open := qh.submit(t, idSomebody, hello)
 	qh.tick()
 	assert.Equal(t, reasonMic, qh.status(t, team.ID).Reason)
-	assert.Equal(t, StateSending, qh.status(t, open.ID).State)
-	assert.Equal(t, []string{"later"}, qh.sentTexts(idSomebody))
+	assert.Equal(t, reasonMic, qh.status(t, open.ID).Reason)
+	assert.Empty(t, qh.setValues())
 }
 
 // TestInFrontFailedReadWhileTheUserIsAtTheMac: a read that fails as they click about, before anything
 // was opened, is their use of WhatsApp and not a failed try.
 func TestInFrontFailedReadWhileTheUserIsAtTheMac(t *testing.T) {
 	h := newFrontHarness(t, nameSomebody)
-	h.app.errs["ComposerValue"] = ax.ErrNotRunning
-	h.chats.afterSaved = func(*fakeChats, int64) { h.idle = 0 }
+	h.chats.afterSaved = func(*fakeChats, int64) { h.app.errs["ComposerValue"], h.idle = ax.ErrNotRunning, 0 }
 	require.ErrorIs(t, h.send(idAlice, "x"), ErrInUse)
 
 	// With nobody there it is a failed try.
@@ -751,7 +752,9 @@ func TestInFrontUnreadableIdleTimeCountsAsInput(t *testing.T) {
 func TestInFrontTypingStraightBeforeTheSwitch(t *testing.T) {
 	h := newFrontHarness(t, nameSomebody)
 	h.env.MicInUse = func() (bool, error) {
-		h.app.composers[nameSomebody] = usersWords
+		if countRead(h.app) >= 2 { // read at the start, and after the saved draft's reads
+			h.app.composers[nameSomebody] = usersWords
+		}
 		return false, nil
 	}
 	require.ErrorIs(t, h.send(idAlice, "x"), ErrBoxHasText)
@@ -770,4 +773,150 @@ func TestInFrontNoBoxToSetLeavesNoText(t *testing.T) {
 		require.Error(t, err)
 		require.NotErrorIs(t, err, ErrTextLeft)
 	}
+}
+
+// TestInFrontTypingStraightAfterTheTextIsTakenOut: the mouse stops the send, and the user types as
+// soon as the box has been emptied, or types on beside their words. The message waits; it has left
+// nothing behind to warn about.
+func TestInFrontTypingStraightAfterTheTextIsTakenOut(t *testing.T) {
+	for name, c := range map[string]struct{ text, beside, then, want string }{
+		"emptied":                 {hello, "", "n", "n"},
+		"beside theirs":           {hello, "!", "?", "!?"},
+		"theirs has it in a word": {"hi", " this", "!", " this!"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newFrontHarness(t, nameAlice)
+			h.app.afterRead = atText(c.text, 1, func(*fakeApp) { h.types(c.beside) })
+			h.app.setFilter = func(s string) string {
+				if s == c.text {
+					return s
+				}
+				return s + c.then
+			}
+			err := h.send(idAlice, c.text)
+			require.ErrorIs(t, err, ErrInUse)
+			require.ErrorIs(t, err, errRemoved)
+			require.NotErrorIs(t, err, ErrTextLeft)
+			assert.Equal(t, c.want, h.app.composers[nameAlice])
+		})
+	}
+}
+
+// TestInFrontSwitchStraightAfterTheTextIsTakenOut: the user opens another chat then. What that chat's
+// box holds says nothing about the message's.
+func TestInFrontSwitchStraightAfterTheTextIsTakenOut(t *testing.T) {
+	h := newFrontHarness(t, nameAlice)
+	h.app.composers[nameTeam] = hello
+	h.app.afterRead = atText(hello, 1, func(*fakeApp) { h.idle = 0 })
+	h.app.setFilter = func(s string) string {
+		if s == "" {
+			h.app.pending, h.app.lag = nameTeam, 1
+		}
+		return s
+	}
+	require.ErrorIs(t, h.send(idAlice, hello), errRemoved)
+	assert.Empty(t, h.app.composers[nameAlice])
+	assert.Equal(t, hello, h.app.composers[nameTeam])
+}
+
+// TestInFrontTextThatStaysIsReported: WhatsApp accepts the emptying and does not do it.
+func TestInFrontTextThatStaysIsReported(t *testing.T) {
+	h := newFrontHarness(t, nameAlice)
+	h.app.afterRead = atText(hello, 1, func(*fakeApp) { h.idle = 0 })
+	h.app.setFilter = func(string) string { return hello }
+	require.ErrorIs(t, h.send(idAlice, hello), ErrTextLeft)
+}
+
+// TestInFrontMissedTitleOpensNothing: one read misses the open chat's title. That is not "no chat is
+// open", which would leave the user in the message's chat.
+func TestInFrontMissedTitleOpensNothing(t *testing.T) {
+	h := newFrontHarness(t, nameSomebody)
+	h.app.errs["ChatTitle"] = ax.ErrNotFound
+	err := h.send(idAlice, "x")
+	require.ErrorIs(t, err, ErrUnavailable)
+	assert.False(t, h.navigated())
+}
+
+// TestInFrontTextInTheOpenBoxHoldsUpEveryMessage: a message to that same chat included, before
+// anything else is looked at.
+func TestInFrontTextInTheOpenBoxHoldsUpEveryMessage(t *testing.T) {
+	qh := newQueueHarness(t)
+	qh.front, qh.idle, qh.app.title = ax.BundleID, 600, nameAlice
+	qh.app.composers[nameAlice] = usersWords
+	reads := 0
+	qh.chats.afterSaved = func(*fakeChats, int64) { reads++ }
+	st := qh.submit(t, idAlice, hello)
+	later := qh.submit(t, idTeam, hello)
+	qh.tick()
+	assert.Contains(t, qh.status(t, st.ID).Reason, "every message waits")
+	assert.Equal(t, qh.status(t, st.ID).Reason, qh.status(t, later.ID).Reason)
+	assert.Zero(t, reads, "nor is it shown as being sent while the saved draft is read")
+}
+
+// TestInFrontInterruptedSwitchesAreBounded: the user moves the mouse each time their chat is switched
+// away. After maxFrontStops it is left alone.
+func TestInFrontInterruptedSwitchesAreBounded(t *testing.T) {
+	qh := newQueueHarness(t)
+	qh.front = ax.BundleID
+	qh.app.onPress = func(a *fakeApp) { qh.idle = 0 }
+	st := qh.submit(t, idAlice, hello)
+	for range maxFrontStops + 2 {
+		qh.idle = 600
+		qh.next()
+		assert.Equal(t, nameSomebody, qh.app.title)
+	}
+	assert.Len(t, qh.opens(), 2*maxFrontStops, "there and back each time")
+	assert.Equal(t, reasonBackground, qh.status(t, st.ID).Reason)
+}
+
+// TestInFrontGoesBackAfterAPressThatErrs: the press of the row returned an error, and opened the chat
+// all the same.
+func TestInFrontGoesBackAfterAPressThatErrs(t *testing.T) {
+	h := newFrontHarness(t, nameSomebody)
+	h.app.pressErr = ax.AXError(-25204)
+	require.Error(t, h.send(idAlice, "x"))
+	assert.Equal(t, []string{nameAlice, nameSomebody}, h.opens())
+	assert.Equal(t, nameSomebody, h.app.title)
+}
+
+// TestInFrontKeyAsTheTextIsTakenOut: a key lands between the read of the box and the set that takes
+// the message's text out from beside the user's. It is tried again with the key kept.
+func TestInFrontKeyAsTheTextIsTakenOut(t *testing.T) {
+	h := newFrontHarness(t, nameAlice)
+	h.app.afterRead = atText(hello, 1, func(*fakeApp) { h.types("!") })
+	h.app.beforeSet = func(a *fakeApp) {
+		if a.composers[nameAlice] == helloBang {
+			h.types("?")
+		}
+	}
+	require.ErrorIs(t, h.send(idAlice, hello), errRemoved)
+	assert.Equal(t, "!?", h.app.composers[nameAlice])
+}
+
+// TestInFrontInterruptionKeepsWhatIsWorse: text that may be sent, or left in a box, is not turned into
+// a wait by the user being there.
+func TestInFrontInterruptionKeepsWhatIsWorse(t *testing.T) {
+	e := Env{try: &sendTry{decided: true, inFront: true, start: time.Now()}}
+	e.IdleSeconds = func() (float64, error) { return 0, nil }
+	for _, class := range []error{ErrMaybeSent, ErrTextLeft} {
+		require.NotErrorIs(t, e.interrupted(mark(class, errors.New("x"))), ErrInUse)
+	}
+}
+
+// TestInFrontNoSendButtonWaitsForTheBackground: the wait for the button is short in front, so a slow
+// one does not use up the tries there.
+func TestInFrontNoSendButtonWaitsForTheBackground(t *testing.T) {
+	qh := newQueueHarness(t)
+	qh.front, qh.idle, qh.app.title = ax.BundleID, 600, nameAlice
+	qh.app.button = &ax.SendButton{}
+	st := qh.submit(t, idAlice, hello)
+	for range maxSendAttempts + 1 {
+		qh.next()
+	}
+	assert.Equal(t, reasonBackground, qh.status(t, st.ID).Reason)
+	qh.app.button = nil
+	qh.front = otherApp
+	qh.clock.advance(saveSettle + time.Second)
+	qh.next()
+	assert.Equal(t, []string{hello}, qh.sentTexts(idAlice))
 }

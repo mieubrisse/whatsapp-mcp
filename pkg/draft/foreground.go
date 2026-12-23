@@ -152,7 +152,8 @@ func (e *Env) savedRecheck() time.Duration {
 //
 // The first call of a send decides which rules hold for all of it. When
 // WhatsApp is the frontmost app then, the rules in infront.go do: here, that
-// the Mac has had no input for frontQuiet before the send, and none since.
+// the Mac has had no input for frontQuiet before the send, and none since, and
+// that no app is recording from a microphone.
 //
 // Otherwise it refuses once WhatsApp is the frontmost app: the user has just
 // come to it, to read or to type. It also refuses until WhatsApp has been out
@@ -165,8 +166,8 @@ func (e *Env) mayNavigate() error {
 	front := e.lookAtFront()
 	if e.try != nil && !e.try.decided {
 		if front == ax.BundleID && e.try.backgroundOnly {
-			return mark(ErrBackgroundOnly, errors.New("WhatsApp is the frontmost app, and the user interrupted this message there "+
-				"too often, so it waits until WhatsApp is in the background"))
+			return mark(ErrBackgroundOnly, errors.New("WhatsApp is the frontmost app, and this message could not be sent there, so it "+
+				"waits until WhatsApp is in the background"))
 		}
 		e.try.decided, e.try.start, e.try.inFront = true, time.Now(), front == ax.BundleID
 	}
@@ -174,7 +175,7 @@ func (e *Env) mayNavigate() error {
 	case front == "":
 		return mark(ErrInUse, errors.New("the frontmost app cannot be determined (it may be WhatsApp), so nothing is sent"))
 	case front == ax.BundleID && e.startedInFront():
-		return e.noInputFor(e.frontQuiet())
+		return e.userPaused()
 	case front == ax.BundleID:
 		return mark(ErrInUse, errors.New("WhatsApp is the frontmost app, and this send may go only while it is in the background"))
 	case e.startedInFront():

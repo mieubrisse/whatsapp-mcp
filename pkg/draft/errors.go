@@ -14,11 +14,12 @@ var (
 	// ErrRowOffScreen: WhatsApp is in front, and the chat cannot be opened by
 	// a row already on screen. Only that chat's messages wait.
 	ErrRowOffScreen = errors.New("the chat's row is not on screen")
-	// ErrMicInUse: WhatsApp is in front, and the user may be dictating, so no
-	// other chat is opened under them. Only that chat's messages wait.
-	ErrMicInUse = errors.New("the user may be dictating")
-	// ErrBackgroundOnly: WhatsApp is in front, and the user has interrupted
-	// this message there too often. Only its chat's messages wait.
+	// ErrMicInUse: WhatsApp is in front, and the user may be dictating or
+	// recording a voice note. Always also ErrInUse: every message waits.
+	ErrMicInUse = errors.New("the user may be speaking")
+	// ErrBackgroundOnly: WhatsApp is in front, and this message has been
+	// stopped there too often, or found no send button there. Only its chat's
+	// messages wait.
 	ErrBackgroundOnly = errors.New("the message waits for WhatsApp to be in the background")
 	// ErrBoxHasText: a message box or saved draft holds text, which may be
 	// the user's. Alone, it is text in another chat's box, and every queued

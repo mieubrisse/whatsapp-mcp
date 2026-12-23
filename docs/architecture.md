@@ -154,7 +154,7 @@ sequenceDiagram
 
 If a check fails after the text is set and before the press, the box is emptied, but only while the chat is still open and its box holds exactly the text the server set. If it holds anything else, it is left alone, and the message fails with a warning to check the chat. Text the server found in the box rather than set is never emptied.
 
-With WhatsApp in front of you, an attempt differs from the diagram (`pkg/draft/infront.go`; the rules are in [the safety model](safety.md#while-whatsapp-is-in-front-of-you)). `mayNavigate` then asks for a pause in keyboard and mouse input instead of 10 seconds in the background. The open chat's message box must be empty. Another chat is opened only by pressing a row already on screen, and the chat you were reading is opened again before the lock is released. The wait for the send button is 1 second.
+With WhatsApp in front of you, an attempt differs from the diagram (`pkg/draft/infront.go`; the rules are in [the safety model](safety.md#while-whatsapp-is-in-front-of-you)). `mayNavigate` then asks for a pause in keyboard and mouse input, and that no app is using a microphone, instead of 10 seconds in the background. The open chat's message box must be empty. Another chat is opened only by pressing a row already on screen, and the chat you were reading is opened again before the lock is released. The wait for the send button is 1 second.
 
 A few things the diagram compresses:
 
