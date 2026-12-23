@@ -248,11 +248,12 @@ func (s *Sender) Send(ctx context.Context, chatID int64, text string, press Pres
 	return s.sendAs(ctx, &sendTry{}, chatID, text, press)
 }
 
-// sendAs is Send, with how the send goes remembered in try.
+// sendAs is Send, with how the send goes remembered in try. Whatever ends a
+// send in front while the user is at the Mac counts as their interruption.
 func (s *Sender) sendAs(ctx context.Context, try *sendTry, chatID int64, text string, press PressRecord) error {
 	own := *s // this call's own, for env.try
 	own.env.try = try
-	return own.send(ctx, chatID, text, press)
+	return own.env.interrupted(own.send(ctx, chatID, text, press))
 }
 
 func (s *Sender) send(ctx context.Context, chatID int64, text string, press PressRecord) error {
@@ -291,9 +292,9 @@ func (s *Sender) send(ctx context.Context, chatID int64, text string, press Pres
 			defer s.goBack(ctx, ui, &chat, back)
 		}
 		if err != nil {
-			return s.env.interrupted(err)
+			return err
 		}
-		return s.env.interrupted(s.fillAndPress(ctx, ui, &chat, text, press))
+		return s.fillAndPress(ctx, ui, &chat, text, press)
 	}
 	left, err := s.checkOpenBox(ctx, ui, &chat, text)
 	if err != nil {
@@ -867,6 +868,8 @@ func (s *Sender) putText(ctx context.Context, ui UI, name, text string) (*tryTex
 	switch err := ui.SetComposerValue("", text); {
 	case errors.Is(err, ax.ErrBoxChanged):
 		return nil, boxHasText(name) // typed since the read: nothing was set
+	case errors.Is(err, ax.ErrNotFound), errors.Is(err, ax.ErrNoWindow):
+		return nil, uiError("find the message box to set", err) // no box, so nothing was set
 	case err != nil:
 		// The set may have landed anyway.
 		return nil, s.removeOurs(ctx, ui, take, false, uiError("set the message box", err))
@@ -1019,72 +1022,90 @@ func (s *Sender) readBack(ctx context.Context, ui UI, name, text string) (seen b
 // It runs even when ctx has ended, so a stopping server still cleans up.
 func (s *Sender) removeOurs(ctx context.Context, ui UI, take *tryText, seen bool, cause error) error {
 	ctx = context.WithoutCancel(ctx)
-	name, text := take.name, take.text
-	left := func(why string) error {
-		return mark(ErrTextLeft, fmt.Errorf("%w. The text was set in chat %q's message box and %s, so it may still be "+
-			"there: ask the user to check the chat. It is never sent again", cause, name, why))
-	}
-	removed := func(how string) error {
-		return mark(errRemoved, fmt.Errorf("%w. %s", cause, how))
-	}
-	// besideTheirs takes the text out from around what the user has typed.
-	besideTheirs := func() error {
-		switch done, emptied := s.takeOutOurs(ctx, ui, name, text); {
-		case done:
-			return removed(fmt.Sprintf("The user typed in chat %q's message box meanwhile: the message's text was taken back "+
-				"out, and theirs was left there", name))
-		case emptied:
-			return goneFromBox(name, cause)
-		}
-		return left("the box now holds other text too, which may be the user's, so it was left alone")
-	}
 	if !take.set {
-		return leaveFound(ui, name, cause)
+		return leaveFound(ui, take.name, cause)
 	}
-	if err := stillOpen(ui, name); err != nil {
+	u := &undo{s: s, ui: ui, take: take, cause: cause}
+	if err := stillOpen(ui, take.name); err != nil {
 		return mark(ErrTextLeft, fmt.Errorf("%w. The text was set, but chat %q could not be confirmed open to remove it (%v), "+
 			"so it may still be in the message box of that chat, or of the chat the user switched to: ask the user to check "+
-			"both. It is never sent again", cause, name, err))
+			"both. It is never sent again", cause, take.name, err))
 	}
 	box, err := ui.ComposerValue()
 	switch {
 	case err != nil:
-		return left("the box could not be read to remove it")
-	case box == "" && (seen || s.env.startedInFront() && s.env.inputSinceStart()):
-		return goneFromBox(name, cause)
-	case box == "":
-		return removed(fmt.Sprintf("The text never reached chat %q's message box, so none of it is there", name))
-	case box != text && s.env.startedInFront():
-		return besideTheirs()
-	case box != text:
-		return left("the box now holds other text, which may be the user's, so it was left alone")
+		return u.left("the box could not be read to remove it")
+	case box == take.text:
+		return u.empty(ctx)
+	case box != "" && s.env.startedInFront():
+		return u.besideTheirs(ctx)
+	case box != "":
+		return u.left("the box now holds other text, which may be the user's, so it was left alone")
+	case seen || s.env.startedInFront() && s.env.inputSinceStart():
+		return goneFromBox(take.name, cause)
 	}
-	switch err := ui.SetComposerValue(text, ""); {
-	case errors.Is(err, ax.ErrBoxChanged) && s.env.startedInFront():
-		return besideTheirs()
+	return u.removed(fmt.Sprintf("The text never reached chat %q's message box, so none of it is there", take.name))
+}
+
+// undo is one removeOurs: what it takes back, and why.
+type undo struct {
+	s     *Sender
+	ui    UI
+	take  *tryText
+	cause error
+}
+
+func (u *undo) left(why string) error {
+	return mark(ErrTextLeft, fmt.Errorf("%w. The text was set in chat %q's message box and %s, so it may still be "+
+		"there: ask the user to check the chat. It is never sent again", u.cause, u.take.name, why))
+}
+
+func (u *undo) removed(how string) error {
+	return mark(errRemoved, fmt.Errorf("%w. %s", u.cause, how))
+}
+
+// besideTheirs takes the text out from around what the user has typed.
+func (u *undo) besideTheirs(ctx context.Context) error {
+	switch done, emptied := u.s.takeOutOurs(ctx, u.ui, u.take.name, u.take.text); {
+	case done:
+		return u.removed(fmt.Sprintf("The user typed in chat %q's message box meanwhile: the message's text was taken back "+
+			"out, and theirs was left there", u.take.name))
+	case emptied:
+		return goneFromBox(u.take.name, u.cause)
+	}
+	return u.left("the box now holds other text too, which may be the user's, so it was left alone")
+}
+
+// empty empties the box, which was just read holding exactly the text, and
+// checks it reads back empty.
+func (u *undo) empty(ctx context.Context) error {
+	name := u.take.name
+	switch err := u.ui.SetComposerValue(u.take.text, ""); {
+	case errors.Is(err, ax.ErrBoxChanged) && u.s.env.startedInFront():
+		return u.besideTheirs(ctx)
 	case errors.Is(err, ax.ErrBoxChanged):
-		if box, err := ui.ComposerValue(); err == nil && box == "" && stillOpen(ui, name) == nil {
-			return goneFromBox(name, cause)
+		if box, err := u.ui.ComposerValue(); err == nil && box == "" && stillOpen(u.ui, name) == nil {
+			return goneFromBox(name, u.cause)
 		}
-		return left("the box changed as it was being emptied, so it was left alone")
+		return u.left("the box changed as it was being emptied, so it was left alone")
 	case err != nil:
-		return left("emptying the box failed")
+		return u.left("emptying the box failed")
 	}
-	deadline := time.Now().Add(s.env.Timeout)
+	deadline := time.Now().Add(u.s.env.Timeout)
 	for {
-		got, err := ui.ComposerValue()
+		got, err := u.ui.ComposerValue()
 		if err == nil && got == "" {
-			if stillOpen(ui, name) != nil {
-				return left("the chat changed while it was removed")
+			if stillOpen(u.ui, name) != nil {
+				return u.left("the chat changed while it was removed")
 			}
-			return removed(fmt.Sprintf("The text was taken back out of chat %q's message box, so none of it is left "+
+			return u.removed(fmt.Sprintf("The text was taken back out of chat %q's message box, so none of it is left "+
 				"there", name))
 		}
 		if !time.Now().Before(deadline) {
-			return left("the box did not read back empty after it was emptied")
+			return u.left("the box did not read back empty after it was emptied")
 		}
-		if err := sleep(ctx, s.env.PollEvery); err != nil {
-			return left("removing it was interrupted")
+		if err := sleep(ctx, u.s.env.PollEvery); err != nil {
+			return u.left("removing it was interrupted")
 		}
 	}
 }

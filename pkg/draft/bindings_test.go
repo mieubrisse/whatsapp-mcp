@@ -493,10 +493,11 @@ func TestSendBinding(t *testing.T) {
 			"_ = C.wa_press_send(w, box, cs, n, &pressed); return toError(C.wa_press_send(w, box, cs, n, &pressed))"),
 		"the set calling PressSend": goEdit("{ return toError(C.wa_set_value(el, cw, m, cs, n)) }",
 			"{ _ = C.wa_set_value(el, cw, m, cs, n); return a.PressSend(\"x\") }"),
-		"C calling the send press":       cEdit(axC, inFunc("helper", "return wa_press_send(window, &p);")),
-		"a press outside its function":   cEdit(axC, inFunc("count_send", "AXUIElementPerformAction(k, kAXPressAction);")),
-		"two presses in its function":    cEdit(axC, inFunc("wa_press_send", "AXUIElementPerformAction(button, kAXPressAction);")),
-		"a second prototype of the send": cEdit(axH, "int wa_press_send(AXUIElementRef window, AXUIElementRef box, const char *utf8, long len, int *pressed);\n"),
+		"C calling the send press":     cEdit(axC, inFunc("helper", "return wa_press_send(window, &p);")),
+		"a press outside its function": cEdit(axC, inFunc("count_send", "AXUIElementPerformAction(k, kAXPressAction);")),
+		"two presses in its function":  cEdit(axC, inFunc("wa_press_send", "AXUIElementPerformAction(button, kAXPressAction);")),
+		"a second prototype of the send": cEdit(axH, "int wa_press_send(AXUIElementRef window, AXUIElementRef box, "+
+			"const char *utf8, long len, int *pressed);\n"),
 	}
 	f := planted()
 	f["pkg/draft/draft.go"] = "package draft\n\ntype redirect struct{ UI }\n\n" +
@@ -549,9 +550,9 @@ int wa_press_send(AXUIElementRef window, AXUIElementRef box, const char *utf8, l
 		"a label instead":        {`CFEqual(id, CFSTR("ChatBar_SendButton"))`, `CFEqual(label, CFSTR("ChatBar_SendButton"))`},
 		"an extra literal":       {"return 0;\n}", "return attr_equals(k, kAXTitleAttribute, CFSTR(\"x\"), &yes);\n}"},
 		"no role check":          {"(rc = attr_equals(button, kAXRoleAttribute, kAXButtonRole, &is_button)) == kAXErrorSuccess &&", ""},
-		"no press check":         {"(rc = has_press(button, &pressable)) == kAXErrorSuccess", "true"},
+		"no press check":         {"(rc = has_press(button, &pressable)) == kAXErrorSuccess", "1"},
 		"the checks ignored":     {"if (!is_button || !pressable) {", "if (false) {"},
-		"no read of the box":     {"(rc = box_holds(box, text, &same)) == WA_OK", "true"},
+		"no read of the box":     {"(rc = box_holds(box, text, &same)) == WA_OK", "1"},
 		"the box read ignored":   {"if (!same) {", "if (false) {"},
 		"no record of the press": {"*pressed = 1;", ""},
 		"no count_send":          {"count_send(", "count_sends("},
@@ -574,7 +575,7 @@ const setValueOK = `int wa_set_value(AXUIElementRef el, const char *was, long wa
 func TestSetReadsTheBoxFirst(t *testing.T) {
 	assert.Empty(t, setValueViolations(setValueOK))
 	for name, c := range map[string]struct{ from, to string }{
-		"no read":           {"(rc = box_holds(el, old, &same)) == WA_OK", "true"},
+		"no read":           {"(rc = box_holds(el, old, &same)) == WA_OK", "1"},
 		"the read ignored":  {"rc = same ? ", "rc = true ? "},
 		"read of the wrong": {"box_holds(el, old, &same)", "box_holds(el, s, &same)"},
 	} {

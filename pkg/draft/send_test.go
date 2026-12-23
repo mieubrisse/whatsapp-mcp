@@ -128,7 +128,8 @@ type fakeApp struct {
 	beforeSet  func(a *fakeApp)
 	// setAfterSend is what the user types as soon as a send empties the box.
 	setAfterSend string
-	noBox        bool // the open chat shows no message box
+	noBox        bool            // the open chat shows no message box
+	boxless      map[string]bool // chats that have none, by title
 	// selectedTwice lists the open chat's row twice, as WhatsApp does.
 	selectedTwice bool
 	// The send button shows while the open chat's box holds text, after
@@ -219,7 +220,7 @@ func (u *fakeUI) ComposerValue() (string, error) {
 	if err := u.app.record(u.id, "ComposerValue", ""); err != nil {
 		return "", err
 	}
-	if u.app.title == "" || u.app.noBox {
+	if u.app.title == "" || u.app.noBox || u.app.boxless[u.app.title] {
 		return "", fmt.Errorf("%w: no message box, no chat is open", ax.ErrNotFound)
 	}
 	if r, ok := u.app.restore[u.app.title]; ok {

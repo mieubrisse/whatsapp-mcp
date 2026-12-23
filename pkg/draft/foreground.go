@@ -164,8 +164,11 @@ func (e *Env) savedRecheck() time.Duration {
 func (e *Env) mayNavigate() error {
 	front := e.lookAtFront()
 	if e.try != nil && !e.try.decided {
-		e.try.decided, e.try.start = true, time.Now()
-		e.try.inFront = front == ax.BundleID && !e.try.backgroundOnly
+		if front == ax.BundleID && e.try.backgroundOnly {
+			return mark(ErrBackgroundOnly, errors.New("WhatsApp is the frontmost app, and the user interrupted this message there "+
+				"too often, so it waits until WhatsApp is in the background"))
+		}
+		e.try.decided, e.try.start, e.try.inFront = true, time.Now(), front == ax.BundleID
 	}
 	switch {
 	case front == "":

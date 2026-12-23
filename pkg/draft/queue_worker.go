@@ -195,10 +195,9 @@ func (q *Queue) pacing(ctx context.Context) (string, error) {
 
 // sendNext makes at most one send attempt: on the oldest queued message of
 // the first chat whose head may go. Messages to one chat go strictly in the
-// order queued. A head held up only by text in its own chat's box or saved
-// draft (ErrChatHasText), or by its chat not being on screen (ErrRowOffScreen),
-// lets later messages to other chats go ahead; any
-// other wait holds up the whole queue.
+// order queued. A head held up for a reason of its own chat's alone
+// (onlyItsChatWaits: text in that chat's box, say) lets later messages to other
+// chats go ahead; any other wait holds up the whole queue.
 func (q *Queue) sendNext(ctx context.Context, s *Sender) error {
 	queued, err := q.list(ctx, `state = ?`, StateQueued)
 	if err != nil || len(queued) == 0 {
@@ -223,8 +222,8 @@ func (q *Queue) sendNext(ctx context.Context, s *Sender) error {
 			return nil
 		case errors.Is(err, errGone):
 			continue // canceled meanwhile
-		case errors.Is(err, ErrChatHasText), errors.Is(err, ErrRowOffScreen):
-			continue // only this chat waits
+		case onlyItsChatWaits(err):
+			continue
 		case err != nil && waits(err):
 			return q.setReasons(ctx, queued[i+1:], held, waitReason(err))
 		}
@@ -281,35 +280,8 @@ func (q *Queue) attempt(ctx context.Context, s *Sender, e *entry) error {
 		return err
 	}
 	pressed := false
-	press := PressRecord{
-		Record: func() error {
-			res, err := q.db.ExecContext(context.WithoutCancel(ctx), `UPDATE messages SET pressed_at = ?
-				WHERE id = ? AND state = ? AND pressed_at = 0`, millis(q.now()), cur.id, StateSending)
-			if err != nil {
-				return err
-			}
-			if n, err := res.RowsAffected(); err != nil || n != 1 {
-				return errors.Join(err, fmt.Errorf("message %d was not found sending, so the press was not recorded", cur.id))
-			}
-			pressed = true
-			return nil
-		},
-		// Nothing was pressed after all: the message may be tried again.
-		Undo: func() error {
-			res, err := q.db.ExecContext(context.WithoutCancel(ctx), `UPDATE messages SET pressed_at = 0
-				WHERE id = ? AND state = ?`, cur.id, StateSending)
-			if err != nil {
-				return err
-			}
-			if n, err := res.RowsAffected(); err != nil || n != 1 {
-				return errors.Join(err, fmt.Errorf("message %d was not found sending", cur.id))
-			}
-			pressed = false
-			return nil
-		},
-	}
 	try := &sendTry{backgroundOnly: q.frontStops[cur.id] >= maxFrontStops}
-	sendErr := s.sendAs(ctx, try, cur.chatID, cur.text, press)
+	sendErr := s.sendAs(ctx, try, cur.chatID, cur.text, q.pressRecord(ctx, cur.id, &pressed))
 	stoppedByUser := try.stoppedByUser(sendErr)
 	if stoppedByUser {
 		q.frontStops[cur.id]++
@@ -320,6 +292,40 @@ func (q *Queue) attempt(ctx context.Context, s *Sender, e *entry) error {
 		return errors.Join(sendErr, fmt.Errorf("record message %d's send: %w", cur.id, err))
 	}
 	return sendErr
+}
+
+// pressRecord records the press of message id, which must be sending, in the
+// queue, and keeps pressed at whether that record stands. It works even if ctx
+// has ended.
+func (q *Queue) pressRecord(ctx context.Context, id int64, pressed *bool) PressRecord {
+	ctx = context.WithoutCancel(ctx)
+	return PressRecord{
+		Record: func() error {
+			res, err := q.db.ExecContext(ctx, `UPDATE messages SET pressed_at = ?
+				WHERE id = ? AND state = ? AND pressed_at = 0`, millis(q.now()), id, StateSending)
+			if err != nil {
+				return err
+			}
+			if n, err := res.RowsAffected(); err != nil || n != 1 {
+				return errors.Join(err, fmt.Errorf("message %d was not found sending, so the press was not recorded", id))
+			}
+			*pressed = true
+			return nil
+		},
+		// Nothing was pressed after all: the message may be tried again.
+		Undo: func() error {
+			res, err := q.db.ExecContext(ctx, `UPDATE messages SET pressed_at = 0
+				WHERE id = ? AND state = ?`, id, StateSending)
+			if err != nil {
+				return err
+			}
+			if n, err := res.RowsAffected(); err != nil || n != 1 {
+				return errors.Join(err, fmt.Errorf("message %d was not found sending", id))
+			}
+			*pressed = false
+			return nil
+		},
+	}
 }
 
 // sentEarlier is the backstop against sending twice across tries. A message

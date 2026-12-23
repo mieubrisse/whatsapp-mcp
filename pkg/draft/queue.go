@@ -95,6 +95,11 @@ const (
 		"mouse use if no message box holds text, or once WhatsApp has been in the background for 10 seconds"
 	reasonOffScreen = "waiting because WhatsApp is in front and this message's chat, or the one the user is reading, is not on " +
 		"screen in the chat list; it is sent once it is, or once WhatsApp is in the background. Messages to other chats may go ahead"
+	reasonMic = "waiting because WhatsApp is in front and an app is using the microphone, or macOS does not say whether one is: " +
+		"the user may be dictating, so no other chat is opened. It is sent once that stops, or once WhatsApp is in the " +
+		"background. Messages to the open chat may go ahead"
+	reasonBackground = "waiting for WhatsApp to be in the background, because the user was at the Mac during three earlier tries " +
+		"with WhatsApp in front. Messages to other chats may go ahead"
 	reasonOwnText = "waiting because this chat's message box or saved draft holds text that may be the user's; it is sent once " +
 		"the user sends or clears it. Messages to other chats may go ahead"
 	reasonBusy       = "waiting for another send to finish"
@@ -246,8 +251,15 @@ func (q *Queue) Close() error { return q.db.Close() }
 // not on screen, text in a message box, another send in progress, and WhatsApp
 // out of reach (the user may simply have quit it for a while).
 func waits(err error) bool {
-	return errors.Is(err, ErrInUse) || errors.Is(err, ErrBoxHasText) || errors.Is(err, ErrBusy) ||
-		errors.Is(err, ErrUnavailable) || errors.Is(err, ErrRowOffScreen)
+	return onlyItsChatWaits(err) || errors.Is(err, ErrInUse) || errors.Is(err, ErrBoxHasText) || errors.Is(err, ErrBusy) ||
+		errors.Is(err, ErrUnavailable)
+}
+
+// onlyItsChatWaits says which of those refusals hold up only the messages to
+// the refused message's own chat. Each comes before the try changes anything.
+func onlyItsChatWaits(err error) bool {
+	return errors.Is(err, ErrChatHasText) || errors.Is(err, ErrRowOffScreen) || errors.Is(err, ErrMicInUse) ||
+		errors.Is(err, ErrBackgroundOnly)
 }
 
 // waitReason is the reason shown for a message that waits after err.
@@ -259,6 +271,10 @@ func waitReason(err error) string {
 		return reasonInUse
 	case errors.Is(err, ErrRowOffScreen):
 		return reasonOffScreen
+	case errors.Is(err, ErrMicInUse):
+		return reasonMic
+	case errors.Is(err, ErrBackgroundOnly):
+		return reasonBackground
 	case errors.Is(err, ErrBoxHasText):
 		return "waiting: " + err.Error()
 	case errors.Is(err, ErrBusy):

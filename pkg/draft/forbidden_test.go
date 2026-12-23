@@ -64,7 +64,7 @@ var restrictedCalls = []struct {
 		"WA_SCROLL_TO_VISIBLE_ACTION": {"wa_scroll_row": 1},
 	}},
 	{"AXUIElementSetAttributeValue", setCall, map[string]map[string]int{
-		"kAXValueAttribute": {"wa_set_value": 1},
+		"kAXValueAttribute": {setValueFn: 1},
 	}},
 }
 
@@ -78,7 +78,7 @@ var goBindings = map[string]string{
 	"wa_press_archived_back": "PressArchivedBack",
 	pressSendFn:              "PressSend",
 	"wa_scroll_row":          opScroll,
-	"wa_set_value":           opSet,
+	setValueFn:               opSet,
 }
 
 const (
@@ -356,7 +356,7 @@ func isAppMethod(fd *ast.FuncDecl) bool {
 // link a prebuilt library (-L, -l) or force in a header (-include) the scan never reads.
 var (
 	allowedCFlags   = []string{"-Wall"}
-	allowedLDFlags  = []string{"-framework", "ApplicationServices", "-framework", "CoreAudio", "-framework", "CoreFoundation"}
+	allowedLDFlags  = strings.Fields("-framework ApplicationServices -framework CoreAudio -framework CoreFoundation")
 	allowedCgoLines = []string{
 		"#cgo CFLAGS: " + strings.Join(allowedCFlags, " "),
 		"#cgo LDFLAGS: " + strings.Join(allowedLDFlags, " "),
@@ -547,6 +547,9 @@ func sendButtonViolations(code string) []string {
 	return out
 }
 
+// setValueFn is the one C function that sets a value.
+const setValueFn = "wa_set_value"
+
 // setValueReads is the read of the box wa_set_value must make straight before its one set.
 var setValueReads = regexp.MustCompile(`\(rc = box_holds\(el, old, &same\)\) == WA_OK\) \{\s*` +
 	`rc = same \? AXUIElementSetAttributeValue\(el, kAXValueAttribute, s\) : WA_BOX_CHANGED;`)
@@ -555,7 +558,7 @@ var setValueReads = regexp.MustCompile(`\(rc = box_holds\(el, old, &same\)\) == 
 func setValueViolations(code string) []string {
 	n := 0
 	for _, f := range cFuncs(code) {
-		if f.name == "wa_set_value" {
+		if f.name == setValueFn {
 			n += len(setValueReads.FindAllString(code[f.start:f.end], -1))
 		}
 	}

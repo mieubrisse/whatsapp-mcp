@@ -293,13 +293,11 @@ func (a *App) PressChatRow(name string) error {
 	defer C.wa_release(list)
 	cs := C.CString(name)
 	defer C.free(unsafe.Pointer(cs))
-	if err := toError(C.wa_press_row(list, cs)); err != nil {
-		if errors.Is(err, ErrNotFound) {
-			return fmt.Errorf("%w: chat row %q", ErrNotFound, name)
-		}
-		return err
+	err = toError(C.wa_press_row(list, cs))
+	if errors.Is(err, ErrNotFound) {
+		return fmt.Errorf("%w: chat row %q", ErrNotFound, name)
 	}
-	return nil
+	return err
 }
 
 // ScrollRowIntoView asks WhatsApp to scroll the visible chat row whose
