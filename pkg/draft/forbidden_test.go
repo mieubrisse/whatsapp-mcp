@@ -542,47 +542,69 @@ func sendButtonViolations(code string) []string {
 	return out
 }
 
-// surroundingsReads are the attributes each function behind (*App).Surroundings may read, which go
-// into the log. None may read a label, a title or a value, which hold names and message text.
-var surroundingsReads = map[string][]string{
-	"read_flag": nil, // the attribute is wa_window_state's
-	"wa_window_state": {"kAXWindowsAttribute", "kAXHiddenAttribute", "kAXMinimizedAttribute", "AXFullScreen",
+// surroundingsPins hold the C functions behind (*App).Surroundings, whose results are logged, to
+// what each reads and calls: the attributes it names and its string literals, in order, and the
+// functions it calls. None may read a label, a title or a value, which hold names and message text,
+// whether by naming the attribute or through another function.
+var surroundingsPins = map[string]struct {
+	names []string
+	calls string // sorted, separated by spaces
+}{
+	"read_flag": {nil, "AXUIElementCopyAttributeValue CFBooleanGetTypeID CFBooleanGetValue CFGetTypeID CFRelease is_fatal"},
+	"wa_window_state": {[]string{"kAXWindowsAttribute", "kAXHiddenAttribute", "kAXMinimizedAttribute", `"AXFullScreen"`,
 		"kAXMainAttribute", "kAXFocusedAttribute"},
-	"copy_utf8_attr":   nil, // the attribute is list_near's
-	"list_near":        {"kAXRoleAttribute", "AXIdentifier"},
-	"copy_parent":      {"kAXParentAttribute"},
-	"wa_near_composer": nil,
+		"AXUIElementCopyAttributeValue CFArrayGetCount CFArrayGetTypeID CFGetTypeID CFRelease CFSTR is_fatal read_flag"},
+	"copy_utf8_attr": {nil, "CFRelease copy_string_attr copy_utf8"},
+	"list_near": {[]string{"kAXRoleAttribute", `"AXIdentifier"`}, "CFArrayGetCount CFArrayGetValueAtIndex CFEqual CFRelease " +
+		"CFSTR copy_children copy_string_attr copy_utf8 copy_utf8_attr is_fatal list_near prune"},
+	"copy_parent":      {[]string{"kAXParentAttribute"}, "AXUIElementCopyAttributeValue CFGetTypeID CFRelease is_fatal"},
+	"wa_near_composer": {[]string{`"ChatBar_ComposerTextView"`}, "CFEqual CFRelease calloc copy_parent list_near wa_find"},
 }
 
-// attributeName matches an attribute named in C: an SDK constant or a string literal.
-var attributeName = regexp.MustCompile(`\bkAX[A-Za-z]+Attribute\b|CFSTR\("([^"]*)"\)`)
+var (
+	// attributeOrLiteral matches an SDK attribute constant or a string literal in C.
+	attributeOrLiteral = regexp.MustCompile(`\bkAX[A-Za-z]+Attribute\b|"[^"]*"`)
+	// cCall matches a name followed by a parenthesis in C: a call, or a keyword such as if.
+	cCall = regexp.MustCompile(`\b(` + ident + `)\s*\(`)
+	// cKeywords are the names before a parenthesis that are not calls.
+	cKeywords = []string{"if", "for", "while", "switch", "return", "sizeof"}
+)
 
-// surroundingsViolations checks surroundingsReads in ax_darwin.c (code with comments blanked): each
-// function must exist once and name exactly its attributes.
+// surroundingsViolations checks surroundingsPins in ax_darwin.c (code with comments blanked): each
+// function must exist once, and name and call exactly what its pin says. The file may define no
+// macro but the scroll constant, as a macro could stand for another attribute.
 func surroundingsViolations(code string) []string {
 	var out []string
 	found := map[string]int{}
 	for _, f := range cFuncs(code) {
-		want, ok := surroundingsReads[f.name]
+		pin, ok := surroundingsPins[f.name]
 		if !ok {
 			continue
 		}
 		found[f.name]++
-		var got []string
-		for _, m := range attributeName.FindAllStringSubmatch(code[f.start:f.end], -1) {
-			if m[1] != "" {
-				got = append(got, m[1])
-			} else {
-				got = append(got, m[0])
+		body := code[f.start:f.end]
+		if got := attributeOrLiteral.FindAllString(body, -1); !slices.Equal(got, pin.names) {
+			out = append(out, fmt.Sprintf("%s: %s names %q; want exactly %q", axCFile, f.name, got, pin.names))
+		}
+		var calls []string
+		for _, m := range cCall.FindAllStringSubmatch(body, -1) {
+			if !slices.Contains(cKeywords, m[1]) {
+				calls = append(calls, m[1])
 			}
 		}
-		if !slices.Equal(got, want) {
-			out = append(out, fmt.Sprintf("%s: %s names the attributes %q; want exactly %q", axCFile, f.name, got, want))
+		slices.Sort(calls)
+		if got := strings.Join(slices.Compact(calls), " "); got != pin.calls {
+			out = append(out, fmt.Sprintf("%s: %s calls %q; want exactly %q", axCFile, f.name, got, pin.calls))
 		}
 	}
-	for name := range surroundingsReads {
+	for name := range surroundingsPins {
 		if found[name] != 1 {
 			out = append(out, fmt.Sprintf("%s: want one %s, found %d", axCFile, name, found[name]))
+		}
+	}
+	for _, d := range defineDirective.FindAllString(code, -1) {
+		if strings.TrimSpace(d) != scrollDefinition {
+			out = append(out, axCFile+": a macro other than the scroll constant: "+strings.TrimSpace(d))
 		}
 	}
 	return out

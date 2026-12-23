@@ -5,6 +5,8 @@ package ax
 import (
 	"fmt"
 	"regexp"
+	"slices"
+	"strings"
 )
 
 // Flag is a true-or-false attribute as read: FlagUnknown when WhatsApp did
@@ -58,6 +60,22 @@ var (
 	roleShape       = regexp.MustCompile(`^AX[A-Za-z]{1,40}$`)
 )
 
+// controlWords are words for the parts of a message bar. An identifier made of
+// nothing else, such as mic.fill, is logged though it lacks the shape above,
+// because which button stands where the send button should be is what the log
+// line is for. Add no word here that could be a person's name.
+var controlWords = []string{
+	"attach", "attachment", "audio", "bar", "button", "camera", "chat", "circle", "compose", "composer", "emoji", "fill",
+	"icon", "input", "message", "mic", "microphone", "plus", "ptt", "record", "sticker", "text", "view", "voice",
+}
+
+// isControl reports whether identifier is one or more controlWords joined by
+// dots, hyphens or underscores, in any case.
+func isControl(identifier string) bool {
+	words := strings.FieldsFunc(strings.ToLower(identifier), func(r rune) bool { return strings.ContainsRune("._-", r) })
+	return len(words) > 0 && !slices.ContainsFunc(words, func(w string) bool { return !slices.Contains(controlWords, w) })
+}
+
 // What nearLabel writes in place of an identifier it will not log, and of one
 // that is missing.
 const (
@@ -68,7 +86,8 @@ const (
 // nearLabel describes one element for the log: how many parents up from the
 // message box it was found, its role and its identifier. An identifier that
 // does not look like one a developer wrote is withheld, in case WhatsApp ever
-// builds one from a name, a phone number or a chat's address.
+// builds one from a phone number, a chat's address, text or a plain name. The
+// filter goes by shape alone, so a name written like an identifier would pass.
 func nearLabel(up int, role, identifier string) string {
 	switch {
 	case role == "":
@@ -79,6 +98,7 @@ func nearLabel(up int, role, identifier string) string {
 	switch {
 	case identifier == "":
 		identifier = missing
+	case isControl(identifier):
 	case !identifierShape.MatchString(identifier), !identifierJoint.MatchString(identifier), longNumber.MatchString(identifier):
 		identifier = withheld
 	}

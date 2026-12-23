@@ -112,18 +112,26 @@ func TestRunningForOfNoProcess(t *testing.T) {
 	assert.False(t, ok)
 }
 
-// TestSurroundingsReadNoText: what is logged is read by functions that name only roles, identifiers
-// and window flags. Reading a label, a title or a value instead is caught.
+// TestSurroundingsReadNoText: what is logged is read by functions held to roles, identifiers and
+// window flags. Reading a label, a title or a value instead is caught, whether it is named there, read
+// through another function or hidden behind a macro.
 func TestSurroundingsReadNoText(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join(repoRoot(t), axDir, "ax_darwin.c"))
 	require.NoError(t, err)
 	code := stripComments(string(b))
 	require.Empty(t, surroundingsViolations(code))
-	const read = `copy_utf8_attr(k, kAXRoleAttribute, &it->role)`
-	require.Equal(t, 1, strings.Count(code, read))
-	for _, other := range []string{"kAXDescriptionAttribute", "kAXTitleAttribute", "kAXValueAttribute", `CFSTR("AXValue")`} {
-		planted := strings.Replace(code, read, strings.Replace(read, "kAXRoleAttribute", other, 1), 1)
-		assert.NotEmpty(t, surroundingsViolations(planted), other)
+	const read = "copy_utf8_attr(k, kAXRoleAttribute, &it->role)"
+	const helper = "static AXError copy_label(AXUIElementRef el, char **out) {\n" +
+		"\treturn copy_utf8_attr(el, kAXDescriptionAttribute, out);\n}\n"
+	for name, planted := range map[string]string{
+		"a label":                 replaceOnce(t, code, read, "copy_utf8_attr(k, kAXDescriptionAttribute, &it->role)"),
+		"a title":                 replaceOnce(t, code, read, "copy_utf8_attr(k, kAXTitleAttribute, &it->role)"),
+		"a value, by its name":    replaceOnce(t, code, read, `copy_utf8_attr(k, CFSTR("AXValue"), &it->role)`),
+		"through wa_copy_string":  replaceOnce(t, code, read, read+" + wa_copy_string(k, \"AXTitle\", &it->role)"),
+		"through a new function":  helper + replaceOnce(t, code, read, read+" + copy_label(k, &it->role)"),
+		"through a macro":         "#define WA_LABEL CFSTR(\"AXDescription\")\n" + replaceOnce(t, code, read, read+" + 0"),
+		"in a function not found": strings.ReplaceAll(code, "list_near(", "list_others("),
+	} {
+		assert.NotEmpty(t, surroundingsViolations(planted), name)
 	}
-	assert.NotEmpty(t, surroundingsViolations(strings.Replace(code, "list_near(", "list_others(", 1)), "a function renamed")
 }

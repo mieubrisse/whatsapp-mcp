@@ -8,14 +8,20 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-// TestNearLabel: an identifier a developer wrote is logged; anything that could be a name, a phone
-// number, a chat's address or text is withheld.
+// TestNearLabel: an identifier shaped like a developer's, or made of words for a message bar's parts,
+// is logged; a plain name, a phone number, a chat's address and text are withheld.
 func TestNearLabel(t *testing.T) {
 	for id, want := range map[string]string{
 		"ChatBar_SendButton":          "ChatBar_SendButton",
 		"BackButton":                  "BackButton",
 		"WDSNavigationBar":            "WDSNavigationBar",
 		"cell_12":                     "cell_12",
+		"mic.fill":                    "mic.fill",
+		"voice-button":                "voice-button",
+		"Compose":                     "Compose",
+		"mic.alice":                   withheld,
+		"alice.example":               withheld,
+		"._":                          withheld,
 		"":                            missing,
 		"Alice":                       withheld,
 		"alice":                       withheld,
