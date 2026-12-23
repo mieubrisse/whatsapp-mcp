@@ -17,6 +17,7 @@ func TestNearLabel(t *testing.T) {
 		"WDSNavigationBar":            "WDSNavigationBar",
 		"cell_12":                     "cell_12",
 		"mic.fill":                    "mic.fill",
+		"arrow.up.circle.fill":        "arrow.up.circle.fill",
 		"voice-button":                "voice-button",
 		"Compose":                     "Compose",
 		"mic.alice":                   withheld,

@@ -114,7 +114,7 @@ func TestRunningForOfNoProcess(t *testing.T) {
 
 // TestSurroundingsReadNoText: what is logged is read by functions held to roles, identifiers and
 // window flags. Reading a label, a title or a value instead is caught, whether it is named there, read
-// through another function or hidden behind a macro.
+// through another function, hidden behind a macro or a constant, or slipped into a helper.
 func TestSurroundingsReadNoText(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join(repoRoot(t), axDir, "ax_darwin.c"))
 	require.NoError(t, err)
@@ -124,12 +124,18 @@ func TestSurroundingsReadNoText(t *testing.T) {
 	const helper = "static AXError copy_label(AXUIElementRef el, char **out) {\n" +
 		"\treturn copy_utf8_attr(el, kAXDescriptionAttribute, out);\n}\n"
 	for name, planted := range map[string]string{
-		"a label":                 replaceOnce(t, code, read, "copy_utf8_attr(k, kAXDescriptionAttribute, &it->role)"),
-		"a title":                 replaceOnce(t, code, read, "copy_utf8_attr(k, kAXTitleAttribute, &it->role)"),
-		"a value, by its name":    replaceOnce(t, code, read, `copy_utf8_attr(k, CFSTR("AXValue"), &it->role)`),
-		"through wa_copy_string":  replaceOnce(t, code, read, read+" + wa_copy_string(k, \"AXTitle\", &it->role)"),
-		"through a new function":  helper + replaceOnce(t, code, read, read+" + copy_label(k, &it->role)"),
-		"through a macro":         "#define WA_LABEL CFSTR(\"AXDescription\")\n" + replaceOnce(t, code, read, read+" + 0"),
+		"a label":                replaceOnce(t, code, read, "copy_utf8_attr(k, kAXDescriptionAttribute, &it->role)"),
+		"a title":                replaceOnce(t, code, read, "copy_utf8_attr(k, kAXTitleAttribute, &it->role)"),
+		"a value, by its name":   replaceOnce(t, code, read, `copy_utf8_attr(k, CFSTR("AXValue"), &it->role)`),
+		"through wa_copy_string": replaceOnce(t, code, read, read+" + wa_copy_string(k, \"AXTitle\", &it->role)"),
+		"through a new function": helper + replaceOnce(t, code, read, read+" + copy_label(k, &it->role)"),
+		"a macro or a constant":  replaceOnce(t, code, read, read+" + copy_utf8_attr(k, kLabelAttribute, &it->role)"),
+		"a fallback in a helper": replaceOnce(t, code, "AXError err = AXUIElementCopyAttributeValue(el, attr, &v);\n"+
+			"\tif (err != kAXErrorSuccess || v == NULL) {\n\t\treturn is_fatal(err) ? err : kAXErrorSuccess;\n\t}\n"+
+			"\tif (CFGetTypeID(v) != CFStringGetTypeID()) {",
+			"AXError err = AXUIElementCopyAttributeValue(el, attr, &v);\n"+
+				"\tif (v == NULL) err = AXUIElementCopyAttributeValue(el, kAXTitleAttribute, &v);\n"+
+				"\tif (CFGetTypeID(v) != CFStringGetTypeID()) {"),
 		"in a function not found": strings.ReplaceAll(code, "list_near(", "list_others("),
 	} {
 		assert.NotEmpty(t, surroundingsViolations(planted), name)

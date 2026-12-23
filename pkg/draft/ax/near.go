@@ -63,10 +63,13 @@ var (
 // controlWords are words for the parts of a message bar. An identifier made of
 // nothing else, such as mic.fill, is logged though it lacks the shape above,
 // because which button stands where the send button should be is what the log
-// line is for. Add no word here that could be a person's name.
+// line is for. Add no word here that could be a person's name. The word for
+// sending is left out because pkg/draft/forbidden_test.go allows no source to
+// quote it.
 var controlWords = []string{
-	"attach", "attachment", "audio", "bar", "button", "camera", "chat", "circle", "compose", "composer", "emoji", "fill",
-	"icon", "input", "message", "mic", "microphone", "plus", "ptt", "record", "sticker", "text", "view", "voice",
+	"arrow", "attach", "attachment", "audio", "bar", "button", "camera", "chat", "circle", "compose", "composer", "emoji", "fill",
+	"icon", "input", "message", "mic", "microphone", "paperclip", "paperplane", "plus", "ptt",
+	"record", "sticker", "stop", "text", "up", "view", "voice", "waveform",
 }
 
 // isControl reports whether identifier is one or more controlWords joined by

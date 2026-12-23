@@ -10,7 +10,7 @@ import (
 // logNoSendButton logs why a try found no send button to press: what the read
 // of the button found (extra), how long WhatsApp has been running, the state
 // of its window, and the roles and identifiers of the elements around the
-// message box. It holds no name and no text (see ax.Surroundings). It runs while
+// message box. No label, title or value is read for it (see ax.Surroundings). It runs while
 // the text is still in the box, so what it reads is what the try saw.
 func logNoSendButton(ui UI, chatID int64, extra ...zap.Field) {
 	around := ui.Surroundings()
