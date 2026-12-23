@@ -1,0 +1,86 @@
+//go:build darwin
+
+package ax
+
+import (
+	"fmt"
+	"regexp"
+)
+
+// Flag is a true-or-false attribute as read: FlagUnknown when WhatsApp did
+// not give it.
+type Flag int
+
+// The values of a Flag, matching WA_FLAG_* in ax_darwin.h.
+const (
+	FlagUnknown Flag = -1
+	FlagNo      Flag = 0
+	FlagYes     Flag = 1
+)
+
+func (f Flag) String() string {
+	switch f {
+	case FlagNo:
+		return "no"
+	case FlagYes:
+		return "yes"
+	}
+	return "unknown"
+}
+
+// Surroundings is the state of WhatsApp's window and the elements around the
+// message box. It holds roles and identifiers only, so it may be logged.
+type Surroundings struct {
+	PID        int  // WhatsApp's process
+	Windows    int  // how many windows WhatsApp reports
+	Hidden     Flag // WhatsApp is hidden
+	Minimized  Flag // the window is in the Dock
+	FullScreen Flag // the window fills a Space of its own
+	Main       Flag // the window is WhatsApp's main window
+	Focused    Flag // the window has the keyboard focus within WhatsApp
+	// Near lists the elements around the message box, nearest first, each as
+	// "<parents up> <role> <identifier>" (see nearLabel). NearCut: there were
+	// more.
+	Near    []string
+	NearCut bool
+	// Err is what stopped a read, if anything did. It holds error codes and
+	// this package's own wording, never text from WhatsApp.
+	Err error
+}
+
+// identifierShape is what a developer's identifier looks like: ASCII letters,
+// digits and underscores, with an underscore or a capital after a lower-case
+// letter somewhere, as in ChatBar_SendButton and BackButton.
+var (
+	identifierShape = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,63}$`)
+	identifierJoint = regexp.MustCompile(`_|[a-z][A-Z]`)
+	longNumber      = regexp.MustCompile(`\d{4}`)
+	roleShape       = regexp.MustCompile(`^AX[A-Za-z]{1,40}$`)
+)
+
+// What nearLabel writes in place of an identifier it will not log, and of one
+// that is missing.
+const (
+	withheld = "(withheld)"
+	missing  = "(none)"
+)
+
+// nearLabel describes one element for the log: how many parents up from the
+// message box it was found, its role and its identifier. An identifier that
+// does not look like one a developer wrote is withheld, in case WhatsApp ever
+// builds one from a name, a phone number or a chat's address.
+func nearLabel(up int, role, identifier string) string {
+	switch {
+	case role == "":
+		role = missing
+	case !roleShape.MatchString(role):
+		role = withheld
+	}
+	switch {
+	case identifier == "":
+		identifier = missing
+	case !identifierShape.MatchString(identifier), !identifierJoint.MatchString(identifier), longNumber.MatchString(identifier):
+		identifier = withheld
+	}
+	return fmt.Sprintf("%d %s %s", up, role, identifier)
+}

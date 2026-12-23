@@ -50,6 +50,7 @@ const (
 	opSet    = "SetComposerValue"
 	opSend   = "PressSend"
 	opButton = "SendButtonState"
+	opAround = "Surroundings"
 )
 
 // daveDraft is Dave's saved draft in the fixture.
@@ -129,6 +130,8 @@ type fakeApp struct {
 	buttonLag   int
 	buttonReads int
 	button      *ax.SendButton
+	around      ax.Surroundings // what a read of the window's surroundings gives
+	aroundBox   string          // what the open chat's box held at the last such read
 }
 
 func (a *fakeApp) record(ui int, op, arg string) error {
@@ -403,6 +406,15 @@ func (u *fakeUI) SendButtonState() (ax.SendButton, error) {
 		return ax.SendButton{}, nil
 	}
 	return ax.SendButton{Matches: 1, IsButton: true, Pressable: true}, nil
+}
+
+// Surroundings models reading the window and the elements near the message box.
+func (u *fakeUI) Surroundings() ax.Surroundings {
+	u.app.mu.Lock()
+	defer u.app.mu.Unlock()
+	_ = u.app.record(u.id, opAround, "")
+	u.app.aroundBox = u.app.composers[u.app.title]
+	return u.app.around
 }
 
 func (u *fakeUI) PressArchived() error {

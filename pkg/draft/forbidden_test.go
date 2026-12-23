@@ -542,6 +542,52 @@ func sendButtonViolations(code string) []string {
 	return out
 }
 
+// surroundingsReads are the attributes each function behind (*App).Surroundings may read, which go
+// into the log. None may read a label, a title or a value, which hold names and message text.
+var surroundingsReads = map[string][]string{
+	"read_flag": nil, // the attribute is wa_window_state's
+	"wa_window_state": {"kAXWindowsAttribute", "kAXHiddenAttribute", "kAXMinimizedAttribute", "AXFullScreen",
+		"kAXMainAttribute", "kAXFocusedAttribute"},
+	"copy_utf8_attr":   nil, // the attribute is list_near's
+	"list_near":        {"kAXRoleAttribute", "AXIdentifier"},
+	"copy_parent":      {"kAXParentAttribute"},
+	"wa_near_composer": nil,
+}
+
+// attributeName matches an attribute named in C: an SDK constant or a string literal.
+var attributeName = regexp.MustCompile(`\bkAX[A-Za-z]+Attribute\b|CFSTR\("([^"]*)"\)`)
+
+// surroundingsViolations checks surroundingsReads in ax_darwin.c (code with comments blanked): each
+// function must exist once and name exactly its attributes.
+func surroundingsViolations(code string) []string {
+	var out []string
+	found := map[string]int{}
+	for _, f := range cFuncs(code) {
+		want, ok := surroundingsReads[f.name]
+		if !ok {
+			continue
+		}
+		found[f.name]++
+		var got []string
+		for _, m := range attributeName.FindAllStringSubmatch(code[f.start:f.end], -1) {
+			if m[1] != "" {
+				got = append(got, m[1])
+			} else {
+				got = append(got, m[0])
+			}
+		}
+		if !slices.Equal(got, want) {
+			out = append(out, fmt.Sprintf("%s: %s names the attributes %q; want exactly %q", axCFile, f.name, got, want))
+		}
+	}
+	for name := range surroundingsReads {
+		if found[name] != 1 {
+			out = append(out, fmt.Sprintf("%s: want one %s, found %d", axCFile, name, found[name]))
+		}
+	}
+	return out
+}
+
 // archivedBackViolations checks archived_back_in_bar in ax_darwin.c (code with comments blanked):
 // it must exist once, use exactly the literals in archivedBackLiterals, and make each read in
 // archivedBackReads exactly once.
@@ -958,6 +1004,7 @@ func TestNoForbiddenAPIs(t *testing.T) {
 	bad = append(bad, goListViolations(goList(t, root), scanned)...)
 	bad = append(bad, archivedBackViolations(stripComments(all[axCFile]))...)
 	bad = append(bad, sendButtonViolations(stripComments(all[axCFile]))...)
+	bad = append(bad, surroundingsViolations(stripComments(all[axCFile]))...)
 	require.Empty(t, bad)
 	require.Empty(t, required(all))
 }

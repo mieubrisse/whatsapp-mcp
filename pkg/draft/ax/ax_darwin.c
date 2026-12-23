@@ -809,3 +809,169 @@ int wa_press_send(AXUIElementRef window, int *pressed) {
 	}
 	return rc;
 }
+
+// Reads a true-or-false attribute into *flag. Returns a fatal AXError, or
+// kAXErrorSuccess.
+static AXError read_flag(AXUIElementRef el, CFStringRef attr, int *flag) {
+	*flag = WA_FLAG_UNKNOWN;
+	CFTypeRef v = NULL;
+	AXError err = AXUIElementCopyAttributeValue(el, attr, &v);
+	if (err != kAXErrorSuccess || v == NULL) {
+		return is_fatal(err) ? err : kAXErrorSuccess;
+	}
+	if (CFGetTypeID(v) == CFBooleanGetTypeID()) {
+		*flag = CFBooleanGetValue((CFBooleanRef)v) ? WA_FLAG_YES : WA_FLAG_NO;
+	}
+	CFRelease(v);
+	return kAXErrorSuccess;
+}
+
+// Reads the state of WhatsApp's window, changing nothing. What was read
+// before an error stays in *out; the rest reads as unknown.
+int wa_window_state(AXUIElementRef app, AXUIElementRef window, wa_window_info *out) {
+	out->windows = 0;
+	out->hidden = out->minimized = out->full_screen = out->main = out->focused = WA_FLAG_UNKNOWN;
+	CFTypeRef wins = NULL;
+	AXError err = AXUIElementCopyAttributeValue(app, kAXWindowsAttribute, &wins);
+	if (err == kAXErrorSuccess && wins != NULL) {
+		if (CFGetTypeID(wins) == CFArrayGetTypeID()) {
+			out->windows = CFArrayGetCount((CFArrayRef)wins);
+		}
+		CFRelease(wins);
+	} else if (is_fatal(err)) {
+		return err;
+	}
+	if ((err = read_flag(app, kAXHiddenAttribute, &out->hidden)) != kAXErrorSuccess ||
+	    (err = read_flag(window, kAXMinimizedAttribute, &out->minimized)) != kAXErrorSuccess ||
+	    (err = read_flag(window, CFSTR("AXFullScreen"), &out->full_screen)) != kAXErrorSuccess ||
+	    (err = read_flag(window, kAXMainAttribute, &out->main)) != kAXErrorSuccess) {
+		return err;
+	}
+	return read_flag(window, kAXFocusedAttribute, &out->focused);
+}
+
+// Limits of the search around the message box: how many parents up it goes,
+// and how many elements it lists.
+enum { kNearLevels = 4, kNearItems = 60 };
+
+// Owned UTF-8 copy of a string attribute, or NULL if el lacks it. Returns a
+// fatal AXError, or kAXErrorSuccess.
+static AXError copy_utf8_attr(AXUIElementRef el, CFStringRef attr, char **out) {
+	*out = NULL;
+	CFStringRef s = NULL;
+	AXError err = copy_string_attr(el, attr, &s);
+	if (s != NULL) {
+		*out = copy_utf8(s);
+		CFRelease(s);
+	}
+	return err;
+}
+
+// Lists the elements below el, depth first, reading only the role and the
+// identifier of each: never a label, a title or a value, which hold names and
+// text. It descends where walk does, so not into the message list, the chat
+// lists or buttons. skip, when not NULL, is a child of el already listed.
+static AXError list_near(AXUIElementRef el, AXUIElementRef skip, int up, int depth, wa_near_item *items, long *count, bool *cut) {
+	if (depth > kMaxDepth) {
+		*cut = true;
+		return kAXErrorSuccess;
+	}
+	CFArrayRef kids = NULL;
+	AXError err = copy_children(el, &kids);
+	if (err != kAXErrorSuccess) {
+		return is_fatal(err) ? err : kAXErrorSuccess;
+	}
+	CFIndex n = CFArrayGetCount(kids);
+	for (CFIndex i = 0; i < n && err == kAXErrorSuccess; i++) {
+		AXUIElementRef k = (AXUIElementRef)CFArrayGetValueAtIndex(kids, i);
+		if (skip != NULL && CFEqual(k, skip)) {
+			continue;
+		}
+		if (*count >= kNearItems) {
+			*cut = true;
+			break;
+		}
+		wa_near_item *it = &items[(*count)++];
+		it->up = up;
+		CFStringRef id = NULL;
+		bool stop = false;
+		if ((err = copy_utf8_attr(k, kAXRoleAttribute, &it->role)) == kAXErrorSuccess &&
+		    (err = copy_string_attr(k, CFSTR("AXIdentifier"), &id)) == kAXErrorSuccess) {
+			it->identifier = id != NULL ? copy_utf8(id) : NULL;
+			err = prune(k, id, &stop);
+		}
+		if (id != NULL) {
+			CFRelease(id);
+		}
+		if (err == kAXErrorSuccess && !stop) {
+			err = list_near(k, NULL, up, depth + 1, items, count, cut);
+		}
+	}
+	CFRelease(kids);
+	return err;
+}
+
+// Copies the parent of el into *out (owned), or sets it to NULL if el has none.
+// Returns a fatal AXError, or kAXErrorSuccess.
+static AXError copy_parent(AXUIElementRef el, AXUIElementRef *out) {
+	*out = NULL;
+	CFTypeRef v = NULL;
+	AXError err = AXUIElementCopyAttributeValue(el, kAXParentAttribute, &v);
+	if (err != kAXErrorSuccess || v == NULL) {
+		return is_fatal(err) ? err : kAXErrorSuccess;
+	}
+	if (CFGetTypeID(v) != CFGetTypeID(el)) {
+		CFRelease(v);
+		return kAXErrorSuccess;
+	}
+	*out = (AXUIElementRef)v;
+	return kAXErrorSuccess;
+}
+
+// Lists the elements around the message box, nearest first, reading only
+// roles and identifiers and changing nothing: first the others below its
+// parent, then the others below that one's parent, and so on, up to
+// kNearLevels parents, the window, or kNearItems elements (*cut says the list
+// was cut short). It is for the log line that says what stood where the send
+// button should have been. *out (owned, see wa_free_near) and *count hold
+// what was listed even when it returns the error that ended the search.
+int wa_near_composer(AXUIElementRef window, wa_near_item **out, long *count, bool *cut) {
+	*out = NULL;
+	*count = 0;
+	*cut = false;
+	AXUIElementRef from = NULL;
+	int rc = wa_find(window, "ChatBar_ComposerTextView", &from);
+	if (rc != WA_OK) {
+		return rc;
+	}
+	wa_near_item *items = calloc(kNearItems, sizeof(wa_near_item));
+	if (items == NULL) {
+		CFRelease(from);
+		return WA_NO_MEMORY;
+	}
+	*out = items;
+	AXError err = kAXErrorSuccess;
+	for (int up = 1; up <= kNearLevels && err == kAXErrorSuccess && !*cut && !CFEqual(from, window); up++) {
+		AXUIElementRef parent = NULL;
+		err = copy_parent(from, &parent);
+		if (parent == NULL) {
+			break;
+		}
+		err = list_near(parent, from, up, 0, items, count, cut);
+		CFRelease(from);
+		from = parent;
+	}
+	CFRelease(from);
+	return err;
+}
+
+void wa_free_near(wa_near_item *items, long count) {
+	if (items == NULL) {
+		return;
+	}
+	for (long i = 0; i < count; i++) {
+		free(items[i].role);
+		free(items[i].identifier);
+	}
+	free(items);
+}

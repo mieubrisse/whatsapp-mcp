@@ -38,7 +38,7 @@ Sending
 
 ### The send button is not always found
 
-The server presses WhatsApp's send button found by its Accessibility identifier, `ChatBar_SendButton`, which comes from another project. Of the first two live sends, one found the button and sent, and one did not find it. Why is not yet known. The server now waits up to 5 seconds for the button to show after setting the text, and tries a message whose button never showed up to three times. Each time nothing is pressed and the text is taken back out of the box, and the reason says what was found instead of the button. See [the safety model](safety.md#the-send-button).
+The server presses WhatsApp's send button found by its Accessibility identifier, `ChatBar_SendButton`, which comes from another project. Of the first two live sends, one found the button and sent, and one did not find it. Why is not yet known. The server now waits up to 5 seconds for the button to show after setting the text, and tries a message whose button never showed up to three times. Each time nothing is pressed and the text is taken back out of the box, and the reason says what was found instead of the button. The server's log says more, on a line `send button not found`: the state of WhatsApp's window and what stood around the message box. See [the safety model](safety.md#the-send-button).
 
 ### No approval step in the server
 

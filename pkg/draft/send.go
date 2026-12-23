@@ -79,6 +79,7 @@ type UI interface {
 	ScrollRowIntoView(string) error
 	PressArchivedBack() error
 	SendButtonState() (ax.SendButton, error)
+	Surroundings() ax.Surroundings
 	PressSend() error
 }
 
@@ -274,7 +275,7 @@ func (s *Sender) Send(ctx context.Context, chatID int64, text string, press Pres
 	if err := s.waitEmpty(ctx, ui, chat.Name, text); err != nil {
 		return err
 	}
-	return s.setAndPress(ctx, ui, chat.Name, text, press)
+	return s.setAndPress(ctx, ui, &chat, text, press)
 }
 
 // PressRecord is how Send has the press recorded durably. Record runs once
@@ -735,7 +736,8 @@ func (s *Sender) waitForTitle(ctx context.Context, ui UI, name string) error {
 // if it holds exactly text (removeOurs), so no text of this server's is left
 // behind unreported. Once the text has read back, a box found empty means the
 // user may have sent it themselves, so the message is treated as maybe sent.
-func (s *Sender) setAndPress(ctx context.Context, ui UI, name, text string, press PressRecord) error {
+func (s *Sender) setAndPress(ctx context.Context, ui UI, chat *store.Chat, text string, press PressRecord) error {
+	name := chat.Name
 	// Nothing slow (no subprocess) between these reads and the set, so a chat
 	// switch has the smallest window to land in.
 	if err := s.env.mayNavigate(); err != nil {
@@ -746,7 +748,7 @@ func (s *Sender) setAndPress(ctx context.Context, ui UI, name, text string, pres
 		return err
 	}
 	// From here the text has read back in the box.
-	if err := s.waitSendButton(ctx, ui, name); err != nil {
+	if err := s.waitSendButton(ctx, ui, chat); err != nil {
 		return s.removeOurs(ctx, ui, take, true, err)
 	}
 	if err := s.lastChecks(ctx, ui, name, text); err != nil {
@@ -768,6 +770,7 @@ func (s *Sender) setAndPress(ctx context.Context, ui UI, name, text string, pres
 		return mark(ErrMaybeSent, fmt.Errorf("pressing WhatsApp's send button in chat %q returned an error (%v), so the "+
 			"message may have been sent; it is never sent again", name, err))
 	case errors.Is(err, ax.ErrNotFound), errors.Is(err, ax.ErrAmbiguous):
+		logNoSendButton(ui, chat.ID, zap.Bool("seen_before_press", true), zap.NamedError("press_error", err))
 		return s.unpress(ctx, ui, take, press, mark(ErrNoSendButton, fmt.Errorf("WhatsApp's send button, seen a moment "+
 			"before, was not found as exactly one pressable button when pressing (%v), so nothing was pressed", err)))
 	}
@@ -822,8 +825,9 @@ func (e *Env) sendButtonWait() time.Duration { return e.Timeout }
 // waitSendButton reads the send button, pressing nothing, until it shows as
 // one pressable button, so that a button WhatsApp shows a moment after the
 // text is set is waited for rather than missed. It fails with
-// ErrNoSendButton, saying what was found, when it has not shown in time.
-func (s *Sender) waitSendButton(ctx context.Context, ui UI, name string) error {
+// ErrNoSendButton, saying what was found, when it has not shown in time, and
+// logs what was around the message box (logNoSendButton).
+func (s *Sender) waitSendButton(ctx context.Context, ui UI, chat *store.Chat) error {
 	start := time.Now()
 	deadline := start.Add(s.env.sendButtonWait())
 	for reads := 1; ; reads++ {
@@ -840,11 +844,10 @@ func (s *Sender) waitSendButton(ctx context.Context, ui UI, name string) error {
 			return nil
 		}
 		if !time.Now().Before(deadline) {
-			zap.L().Warn("send button not found", zap.Duration("after", time.Since(start)), zap.Int("reads", reads),
-				zap.Int("matches", state.Matches), zap.Bool("truncated", state.Truncated),
-				zap.Bool("button", state.IsButton), zap.Bool("pressable", state.Pressable))
+			logNoSendButton(ui, chat.ID, zap.Duration("after", time.Since(start)), zap.Int("reads", reads), zap.Int("matches", state.Matches),
+				zap.Bool("truncated", state.Truncated), zap.Bool("button", state.IsButton), zap.Bool("pressable", state.Pressable))
 			return mark(ErrNoSendButton, fmt.Errorf("WhatsApp's send button did not show as one pressable button within %s "+
-				"of the text being in chat %q's message box (%s), so nothing was pressed", s.env.sendButtonWait(), name,
+				"of the text being in chat %q's message box (%s), so nothing was pressed", s.env.sendButtonWait(), chat.Name,
 				state.String()))
 		}
 		if err := sleep(ctx, s.env.PollEvery); err != nil {
