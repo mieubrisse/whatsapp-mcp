@@ -2,6 +2,8 @@ package draft
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"go/ast"
@@ -542,75 +544,46 @@ func sendButtonViolations(code string) []string {
 	return out
 }
 
-// surroundingsPins hold the C functions behind (*App).Surroundings, whose results are logged, and the
-// helpers they read through, to what each reads and calls. None may read a label, a title or a value,
-// which hold names and message text.
-var surroundingsPins = map[string]struct {
-	reads []string // the attribute argument of each call in readCall, in order
-	calls string   // every function called, sorted, separated by spaces
-}{
-	"read_flag": {[]string{passedOn},
-		"AXUIElementCopyAttributeValue CFBooleanGetTypeID CFBooleanGetValue CFGetTypeID CFRelease is_fatal"},
-	"wa_window_state": {[]string{"kAXWindowsAttribute", "kAXHiddenAttribute", "kAXMinimizedAttribute", `CFSTR("AXFullScreen")`,
-		"kAXMainAttribute", "kAXFocusedAttribute"},
-		"AXUIElementCopyAttributeValue CFArrayGetCount CFArrayGetTypeID CFGetTypeID CFRelease CFSTR is_fatal read_flag"},
-	"copy_utf8_attr": {[]string{passedOn}, "CFRelease copy_string_attr copy_utf8"},
-	"list_near": {[]string{"kAXRoleAttribute", identifierArg}, "CFArrayGetCount CFArrayGetValueAtIndex CFEqual CFRelease " +
-		"CFSTR copy_children copy_string_attr copy_utf8 copy_utf8_attr is_fatal list_near prune"},
-	"copy_parent":      {[]string{"kAXParentAttribute"}, "AXUIElementCopyAttributeValue CFGetTypeID CFRelease is_fatal"},
-	"wa_near_composer": {nil, "CFEqual CFRelease calloc copy_parent list_near wa_find"},
-	// The helpers, which the rest of ax_darwin.c uses too.
-	"copy_string_attr": {[]string{passedOn}, "AXUIElementCopyAttributeValue CFGetTypeID CFRelease CFStringGetTypeID is_fatal"},
-	"copy_children":    {[]string{"kAXChildrenAttribute"}, "AXUIElementCopyAttributeValue CFArrayGetTypeID CFGetTypeID CFRelease"},
-	"prune":            {[]string{"kAXRoleAttribute"}, "CFEqual CFSTR attr_equals"},
-	"attr_equals":      {[]string{passedOn}, "CFEqual CFRelease copy_string_attr"},
+// surroundingsPins holds a hash of the body (see bodyHash) of each C function that reads what
+// (*App).Surroundings returns, which is logged, and of the helpers they read attributes through. They
+// read roles, identifiers, children, parents, the window list and the window's flags. None may read a
+// label, a title or a value, which hold names and message text. A pattern for that missed one ordinary
+// edit after another, so any edit to one of them fails until its hash is changed here: before changing
+// it, check that the edit reads none of those three.
+var surroundingsPins = map[string]string{
+	"read_flag":        "9b24c4bfb9e8dc2f",
+	"wa_window_state":  "d1dfb5a35e031119",
+	"copy_utf8_attr":   "49cd6865a1a07eaa",
+	"list_near":        "32ebe6c10378e8e9",
+	"copy_parent":      "26b1c4c270c67b64",
+	"wa_near_composer": "5f8757d9df8550a3",
+	"copy_string_attr": "2b68564bb77a3ec4",
+	"copy_children":    "91e9d79835f0b34f",
+	"attr_equals":      "0cbdc25bd9035032",
+	"prune":            "29b0652a9af3ccdf",
 }
 
-// Arguments in surroundingsPins: how ax_darwin.c names the identifier attribute, and the parameter of a
-// helper that reads whatever attribute its caller names.
-const (
-	identifierArg = `CFSTR("AXIdentifier")`
-	passedOn      = "attr"
-)
-
-var (
-	// readCall matches a call that reads an attribute, capturing the attribute it is given.
-	readCall = regexp.MustCompile(`\b(?:AXUIElementCopyAttributeValue|copy_string_attr|copy_utf8_attr|attr_equals|read_flag)` +
-		`\s*\([^,;]*,\s*([^,;]+?)\s*,`)
-	// cCall matches a name followed by a parenthesis in C: a call, or a keyword such as if.
-	cCall = regexp.MustCompile(`\b(` + ident + `)\s*\(`)
-	// cKeywords are the names before a parenthesis that are not calls.
-	cKeywords = []string{"if", "for", "while", "switch", "return", "sizeof"}
-)
+// bodyHash is a short SHA-256 of a C function's body with its comments blanked and each run of white
+// space read as one space, so rewording a comment or reindenting changes nothing.
+func bodyHash(body string) string {
+	sum := sha256.Sum256([]byte(strings.Join(strings.Fields(body), " ")))
+	return hex.EncodeToString(sum[:8])
+}
 
 // surroundingsViolations checks surroundingsPins in ax_darwin.c (code with comments blanked): each
-// function must exist once, give each read exactly the attribute its pin says, and call nothing else.
-// An attribute hidden behind a macro or a constant is a different argument, so it is reported too.
+// function must exist once, with the body whose hash is recorded.
 func surroundingsViolations(code string) []string {
 	var out []string
 	found := map[string]int{}
 	for _, f := range cFuncs(code) {
-		pin, ok := surroundingsPins[f.name]
+		want, ok := surroundingsPins[f.name]
 		if !ok {
 			continue
 		}
 		found[f.name]++
-		body := code[f.start:f.end]
-		var reads, calls []string
-		for _, m := range readCall.FindAllStringSubmatch(body, -1) {
-			reads = append(reads, m[1])
-		}
-		for _, m := range cCall.FindAllStringSubmatch(body, -1) {
-			if !slices.Contains(cKeywords, m[1]) {
-				calls = append(calls, m[1])
-			}
-		}
-		slices.Sort(calls)
-		if !slices.Equal(reads, pin.reads) {
-			out = append(out, fmt.Sprintf("%s: %s reads %q; want exactly %q", axCFile, f.name, reads, pin.reads))
-		}
-		if got := strings.Join(slices.Compact(calls), " "); got != pin.calls {
-			out = append(out, fmt.Sprintf("%s: %s calls %q; want exactly %q", axCFile, f.name, got, pin.calls))
+		if got := bodyHash(code[f.start:f.end]); got != want {
+			out = append(out, fmt.Sprintf("%s: %s has changed (hash %s, recorded %s); what it reads is logged, so check that it "+
+				"reads no label, title or value, then record the new hash in surroundingsPins", axCFile, f.name, got, want))
 		}
 	}
 	for name := range surroundingsPins {

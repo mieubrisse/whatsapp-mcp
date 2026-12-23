@@ -90,7 +90,8 @@ const (
 // message box it was found, its role and its identifier. An identifier that
 // does not look like one a developer wrote is withheld, in case WhatsApp ever
 // builds one from a phone number, a chat's address, text or a plain name. The
-// filter goes by shape alone, so a name written like an identifier would pass.
+// filter goes by shape and by controlWords, so a name written like an
+// identifier, or a text that is one of those words, would pass.
 func nearLabel(up int, role, identifier string) string {
 	switch {
 	case role == "":
