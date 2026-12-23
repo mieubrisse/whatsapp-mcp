@@ -97,7 +97,7 @@ func TestQueueWatcherKeepsWatchingWhilePending(t *testing.T) {
 func TestEveryFrontmostCheckRecordsWhatsAppInFront(t *testing.T) {
 	for _, front := range []string{ax.BundleID, ""} {
 		h := newHarness(t)
-		h.front, h.idle = front, 600
+		h.front, h.idle = front, 1
 		require.ErrorIs(t, h.send(idAlice, "x"), ErrInUse)
 		h.front = otherApp
 		err := h.send(idAlice, "x")

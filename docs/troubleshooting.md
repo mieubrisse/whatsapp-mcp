@@ -123,7 +123,7 @@ Any other error that names a database table or column usually means a WhatsApp u
 Sending
 -------
 
-`send_message` only queues: it fails at once only when the message can never be sent. Everything else shows up later, as a message's `state` and `reason` in `message_status` or `list_messages`. Queued is normal; the server sends one message at a time, only while WhatsApp is in the background. The messages are written for your AI assistant, so they call you "the user". The reasons behind each rule are in [the safety model](safety.md#how-a-message-is-sent).
+`send_message` only queues: it fails at once only when the message can never be sent. Everything else shows up later, as a message's `state` and `reason` in `message_status` or `list_messages`. Queued is normal; the server sends one message at a time, and waits while you are typing in WhatsApp. The messages are written for your AI assistant, so they call you "the user". The reasons behind each rule are in [the safety model](safety.md#how-a-message-is-sent).
 
 ### `send_message`, `update_message` or `cancel_message` fails
 
@@ -143,9 +143,11 @@ Sending
 | `reason` | What to do |
 |---|---|
 | `queued; the server sends it as soon as it safely can` | Nothing: the worker has not looked at it yet. |
-| `waiting while WhatsApp is, or just was, in the foreground; ...` | Nothing: it is sent once WhatsApp has been in the background for 10 seconds. Nothing is sent while WhatsApp is in front, however idle the Mac. See [the limitations page](limitations.md#not-while-you-are-using-whatsapp). If it stays this way whatever app is in front, macOS may not be saying which app is: whatsapp-mcp then assumes it may be WhatsApp. Before this was fixed, macOS 26 always looked like this, because `lsappinfo` there prints the bundle id in a form whatsapp-mcp did not recognize; update whatsapp-mcp. |
+| `waiting because the user is, or just was, using WhatsApp; ...` | Nothing: with WhatsApp in front, it is sent once the open chat's message box is empty and you have not used the keyboard or mouse for 3 seconds (10 for another chat); otherwise once WhatsApp has been in the background for 10 seconds. See [the limitations page](limitations.md#not-while-you-are-typing-in-whatsapp). If it stays this way whatever app is in front, macOS may not be saying which app is: whatsapp-mcp then assumes it may be WhatsApp. Before this was fixed, macOS 26 always looked like this, because `lsappinfo` there prints the bundle id in a form whatsapp-mcp did not recognize; update whatsapp-mcp. |
 | `waiting because this chat's message box or saved draft holds text that may be the user's; ...` | Send or clear the text in that chat in WhatsApp. If the chat's saved draft cannot be read, or changes between two reads, it is treated the same way. Messages to other chats go ahead meanwhile. |
 | `waiting: the message box of the chat open in WhatsApp has text, which may be the user's, ...` | The part in brackets says why the server will not switch away from it. Usually WhatsApp has not saved the text as that chat's draft yet: nothing to do if it does, since the server then switches away and leaves the text there; otherwise send or clear it, or open another chat. If it says switching away is off because an earlier switch changed a chat's saved draft, check that chat's text, then restart the server, and please open a bug report. Every message waits until then. See [the safety model](safety.md#leaving-text-in-another-chat). |
+| `waiting: WhatsApp is the frontmost app and the message box of the open chat has text; ...` | Send or clear that text, or leave it and switch to another app. Every message waits until then, and your text is not touched. |
+| `waiting because WhatsApp is in front and this message's chat, or the one the user is reading, is not on screen in the chat list; ...` | Nothing: it is sent when both chats show in the chat list, or once WhatsApp is in the background. Messages to other chats go ahead meanwhile. |
 | `waiting for an earlier message to this chat to be sent` | Nothing: messages to one chat go in order. Look at the earlier one's reason. |
 | `waiting for another send to finish` | Nothing: another server process is using WhatsApp's window. |
 | `waiting so that sends are at least 5s apart` | Nothing: pacing. |
@@ -165,7 +167,7 @@ Sending
 | `sending` | Nothing: it is being sent, or the send button was pressed and the server is looking for the message in WhatsApp's database. It ends `sent` or `unconfirmed` within about a minute. |
 | `unconfirmed` | The send button was pressed, or the text left the message box before the server pressed it (you may have sent or deleted it), but the message did not appear in WhatsApp's database within 60 seconds. Check the chat: it may have gone out, or its text may still be in the message box. It is never sent again. |
 | `sending`, reason starting `pressing WhatsApp's send button in chat "<name>" returned an error ...` | The press failed part-way, so the message may have gone. It is confirmed like any other and never pressed again. |
-| `expired` | It was not sent within 24 hours of being queued, usually because WhatsApp was in front or a box held text all that time. Queue it again if it is still wanted. |
+| `expired` | It was not sent within 24 hours of being queued, usually because a message box held text all that time. Queue it again if it is still wanted. |
 
 ### A message failed
 

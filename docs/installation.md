@@ -112,7 +112,7 @@ If it does not work:
 - **The server fails to start, or the error mentions "operation not permitted".** The app that runs your client is missing Full Disk Access, or was not restarted after you granted it.
 - **Anything else.** [The troubleshooting guide](troubleshooting.md) lists each error and its fix.
 
-Sending really sends, so try it first on a chat with yourself. It needs a WhatsApp window open, and a message waits while you are using WhatsApp and is sent once WhatsApp is in the background, so switch to another app after asking. The server has no approval step of its own yet: agree the text with the assistant first, and keep your client's approval prompt on for `send_message`. [The safety model](safety.md) explains how a message is sent and what can stop it.
+Sending really sends, so try it first on a chat with yourself. It needs a WhatsApp window open, and a message waits while you are busy in WhatsApp or have text in its message box, so leave both alone for ten seconds or so after asking. The server has no approval step of its own yet: agree the text with the assistant first, and keep your client's approval prompt on for `send_message`. [The safety model](safety.md) explains how a message is sent and what can stop it.
 
 Upgrading
 ---------

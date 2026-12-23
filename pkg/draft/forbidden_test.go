@@ -512,6 +512,9 @@ var sendButtonPins = []struct {
 	{pressSendFn, nil, []*regexp.Regexp{
 		regexp.MustCompile(`attr_equals\(button, kAXRoleAttribute, kAXButtonRole, &is_button\)`),
 		regexp.MustCompile(`has_press\(button, &pressable\)`),
+		// The box is read last, straight before the press.
+		regexp.MustCompile(`has_press\(button, &pressable\)\) == kAXErrorSuccess &&\s*` +
+			`\(rc = box_holds\(box, text, &same\)\) == WA_OK\) \{\s*if \(!same\) \{\s*rc = WA_BOX_CHANGED;\s*\} else `),
 		regexp.MustCompile(`if \(!is_button \|\| !pressable\) \{\s*rc = WA_NOT_FOUND;\s*\} else \{\s*\*pressed = 1;\s*` +
 			`rc = AXUIElementPerformAction\(button, kAXPressAction\);`),
 	}},
@@ -542,6 +545,24 @@ func sendButtonViolations(code string) []string {
 		}
 	}
 	return out
+}
+
+// setValueReads is the read of the box wa_set_value must make straight before its one set.
+var setValueReads = regexp.MustCompile(`\(rc = box_holds\(el, old, &same\)\) == WA_OK\) \{\s*` +
+	`rc = same \? AXUIElementSetAttributeValue\(el, kAXValueAttribute, s\) : WA_BOX_CHANGED;`)
+
+// setValueViolations checks setValueReads in ax_darwin.c (code with comments blanked).
+func setValueViolations(code string) []string {
+	n := 0
+	for _, f := range cFuncs(code) {
+		if f.name == "wa_set_value" {
+			n += len(setValueReads.FindAllString(code[f.start:f.end], -1))
+		}
+	}
+	if n != 1 {
+		return []string{fmt.Sprintf("%s: wa_set_value reads the box straight before setting it %d times; want 1", axCFile, n)}
+	}
+	return nil
 }
 
 // surroundingsPins holds a hash of the body (see bodyHash) of each C function that reads what
@@ -1053,6 +1074,7 @@ func TestNoForbiddenAPIs(t *testing.T) {
 	bad = append(bad, goListViolations(goList(t, root), scanned)...)
 	bad = append(bad, archivedBackViolations(stripComments(all[axCFile]))...)
 	bad = append(bad, sendButtonViolations(stripComments(all[axCFile]))...)
+	bad = append(bad, setValueViolations(stripComments(all[axCFile]))...)
 	bad = append(bad, surroundingsViolations(stripComments(all[axCFile]))...)
 	bad = append(bad, surroundingsGoViolations(axGoFiles(all)...)...)
 	require.Empty(t, bad)

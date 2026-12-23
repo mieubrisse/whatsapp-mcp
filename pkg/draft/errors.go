@@ -7,9 +7,13 @@ import "errors"
 // one that cannot be sent at all, and one that may have been sent from one
 // that certainly was not.
 var (
-	// ErrInUse: WhatsApp is, may be, or was within saveSettle the frontmost
-	// app, so nothing is opened or sent. Every queued message waits.
-	ErrInUse = errors.New("WhatsApp is, or just was, in the foreground")
+	// ErrInUse: WhatsApp may be in use, so nothing is opened or sent: it was
+	// in the foreground within saveSettle, came to it or left it mid-send, or
+	// is there and the Mac was used too recently. Every queued message waits.
+	ErrInUse = errors.New("WhatsApp is, or just was, in use")
+	// ErrRowOffScreen: WhatsApp is in front, and the chat cannot be opened by
+	// a row already on screen. Only that chat's messages wait.
+	ErrRowOffScreen = errors.New("the chat's row is not on screen")
 	// ErrBoxHasText: a message box or saved draft holds text, which may be
 	// the user's. Alone, it is text in another chat's box, and every queued
 	// message waits; with ErrChatHasText, it is the target chat's own.

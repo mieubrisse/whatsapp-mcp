@@ -92,7 +92,7 @@ Read my chat with the Five-a-side group, then send a reply confirming I'm in for
 
 These use `find_contact` or `list_chats` to find the chat, then `send_message`. The server has no approval step of its own, so agree the exact text and chat with the assistant before it calls `send_message`, or keep your MCP client's approval prompt on for that tool. See [the safety model](safety.md#approval).
 
-`send_message` only queues the message and returns at once. The server sends it by itself when it safely can: not while you are using WhatsApp, not while the chat has text in its message box, at least 5 seconds after the last send and no more than 30 in an hour. It then checks WhatsApp's own database to confirm the message went out. If it cannot be sure, it marks the message `unconfirmed` and never sends it again. [The safety model](safety.md#how-a-message-is-sent) describes each step and why a message waits or fails.
+`send_message` only queues the message and returns at once. The server sends it by itself when it safely can: not while you are typing in WhatsApp, not while the chat has text in its message box, at least 5 seconds after the last send and no more than 30 in an hour. It then checks WhatsApp's own database to confirm the message went out. If it cannot be sure, it marks the message `unconfirmed` and never sends it again. [The safety model](safety.md#how-a-message-is-sent) describes each step and why a message waits or fails.
 
 Each message gets an id, so you or the assistant can follow it up:
 

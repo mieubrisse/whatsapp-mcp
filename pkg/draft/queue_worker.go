@@ -196,7 +196,8 @@ func (q *Queue) pacing(ctx context.Context) (string, error) {
 // sendNext makes at most one send attempt: on the oldest queued message of
 // the first chat whose head may go. Messages to one chat go strictly in the
 // order queued. A head held up only by text in its own chat's box or saved
-// draft (ErrChatHasText) lets later messages to other chats go ahead; any
+// draft (ErrChatHasText), or by its chat not being on screen (ErrRowOffScreen),
+// lets later messages to other chats go ahead; any
 // other wait holds up the whole queue.
 func (q *Queue) sendNext(ctx context.Context, s *Sender) error {
 	queued, err := q.list(ctx, `state = ?`, StateQueued)
@@ -222,7 +223,7 @@ func (q *Queue) sendNext(ctx context.Context, s *Sender) error {
 			return nil
 		case errors.Is(err, errGone):
 			continue // canceled meanwhile
-		case errors.Is(err, ErrChatHasText):
+		case errors.Is(err, ErrChatHasText), errors.Is(err, ErrRowOffScreen):
 			continue // only this chat waits
 		case err != nil && waits(err):
 			return q.setReasons(ctx, queued[i+1:], held, waitReason(err))

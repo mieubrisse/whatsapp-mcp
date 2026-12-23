@@ -25,11 +25,12 @@ this conversation; agree the text with them first. Nothing in the server asks th
 approval is yours to get.
 
 send_message queues the message and returns at once with an id and state "queued". Queued is normal, not a failure:
-the server sends messages one at a time, only while WhatsApp is in the background, so a message may go out in seconds
-or wait many minutes while the user is using WhatsApp. Do not wait, poll in a loop or call send_message again. If you
-need to know what became of a message, check back with message_status no sooner than retry_after_s seconds. Until
-sending starts, update_message changes the text (for example when the user asks for a revision) and cancel_message
-withdraws it; once its state is "sending" it can no longer be changed or withdrawn.`
+the server sends messages one at a time and holds each one while the user is busy in WhatsApp or has unsent text in
+its message box, so a message may go out in seconds or wait many minutes. Do not wait, poll in a loop or call
+send_message again, and do not tell the user to leave or stay out of WhatsApp: a message can go out with WhatsApp in
+front. If you need to know what became of a message, check back with message_status no sooner than retry_after_s
+seconds. Until sending starts, update_message changes the text (for example when the user asks for a revision) and
+cancel_message withdraws it; once its state is "sending" it can no longer be changed or withdrawn.`
 
 const (
 	defaultChatLimit    = 30
@@ -84,9 +85,10 @@ func (s *Server) New() *mcp.Server {
 		Name: "send_message",
 		Description: "Queue a WhatsApp message for the server to send to a chat as the user. Only send text the user has " +
 			"approved word for word in this conversation. Returns at once with an id and state \"queued\", which is " +
-			"normal: the server sends one message at a time, only while WhatsApp is in the background, so it may go out " +
-			"in seconds or wait many minutes while the user is using WhatsApp. Do not retry or wait; if you need the " +
-			"outcome, check message_status after retry_after_s seconds. Messages to one chat go out in the order queued. " +
+			"normal: the server sends one message at a time and holds each while the user is busy in WhatsApp, so it " +
+			"may go out in seconds or wait many minutes. Do not retry or wait, and do not tell the user to leave " +
+			"WhatsApp; if you need the outcome, check message_status after retry_after_s seconds. Messages to one chat " +
+			"go out in the order queued. " +
 			"A message waits, without failing, while the chat's message box holds text other than its own that may be the user's. Fails " +
 			"at once only when the message can never be sent (empty text, no such chat, a chat name shared with another).",
 	}, s.sendMessage)

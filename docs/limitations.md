@@ -48,9 +48,9 @@ A queued message is sent when its turn comes, with no further question to you. A
 
 Messages wait while WhatsApp has no window, because opening a chat would bring a windowless WhatsApp to the front; they also wait while WhatsApp is locked or not running.
 
-### Not while you are using WhatsApp
+### Not while you are typing in WhatsApp
 
-While WhatsApp is the frontmost app, nothing is sent, however long you have been idle, not even to the chat already open; nor for 10 seconds after it leaves the front, while WhatsApp may still be saving what you left in a chat. The wait can take seconds or many minutes. Messages go out while you use other apps. See [When a message waits](safety.md#when-a-message-waits).
+While WhatsApp is the frontmost app, a message goes out only when the open chat's message box is empty and you have not used the keyboard or mouse for 3 seconds, or 10 seconds for a message to another chat. For another chat, WhatsApp switches to it for a moment and then back to yours. A chat that is not on screen in the chat list waits until it is, or until you leave WhatsApp. If you have tapped Reply on a message and not typed yet, the box is empty, and a message to that chat may go out as that reply. After WhatsApp leaves the front, nothing is sent for 10 seconds, while it may still be saving what you left in a chat. The wait can take seconds or many minutes; you do not have to leave WhatsApp to end it. See [When a message waits](safety.md#when-a-message-waits).
 
 ### One message at a time, at a human pace
 

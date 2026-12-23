@@ -25,7 +25,7 @@ Safety and privacy
 
 ### Can it send messages?
 
-Yes. Your assistant queues a message with `send_message`, and the server sends it through the WhatsApp app's own send button once WhatsApp is in the background, one message at a time. Agree the text with your assistant first: the server sends what it is given, and has no approval step of its own yet (see [Approval](safety.md#approval)). It never types a key or clicks the mouse, it sends each message at most once, and it waits rather than send over text you typed. See [the safety model](safety.md).
+Yes. Your assistant queues a message with `send_message`, and the server sends it through the WhatsApp app's own send button, one message at a time. You can keep WhatsApp open in front meanwhile: it sends when you pause and the message box is empty, and goes back to the chat you were reading. Agree the text with your assistant first: the server sends what it is given, and has no approval step of its own yet (see [Approval](safety.md#approval)). It never types a key or clicks the mouse, it sends each message at most once, and it waits rather than send over text you typed. See [the safety model](safety.md).
 
 ### Where does my data go?
 
@@ -58,7 +58,7 @@ Two things depend on how your client runs it. macOS grants Full Disk Access and 
 
 ### Why is my message still queued, or why did it fail?
 
-Queued is normal. The server sends only while WhatsApp is in the background, one message at a time, and waits while a message box holds text that may be yours; its `reason` says what it waits for. A message fails only when waiting cannot help, and its `reason` says why. Every rule is listed in [the safety model](safety.md#how-a-message-is-sent), and common cases are in [the troubleshooting guide](troubleshooting.md#sending).
+Queued is normal. The server sends one message at a time, waits while you are busy in WhatsApp, and waits while a message box holds text that may be yours; its `reason` says what it waits for. A message fails only when waiting cannot help, and its `reason` says why. Every rule is listed in [the safety model](safety.md#how-a-message-is-sent), and common cases are in [the troubleshooting guide](troubleshooting.md#sending).
 
 ### Can it save my WhatsApp photos?
 

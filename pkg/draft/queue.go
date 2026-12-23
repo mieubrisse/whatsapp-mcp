@@ -87,8 +87,10 @@ const (
 // Reasons shown with a message.
 const (
 	reasonQueued = "queued; the server sends it as soon as it safely can"
-	reasonInUse  = "waiting while WhatsApp is, or just was, in the foreground; it is sent once WhatsApp has been in the " +
-		"background for a few seconds"
+	reasonInUse  = "waiting because the user is, or just was, using WhatsApp; it is sent at a pause in their keyboard and " +
+		"mouse use if no message box holds text, or once WhatsApp has been in the background for 10 seconds"
+	reasonOffScreen = "waiting because WhatsApp is in front and this message's chat, or the one the user is reading, is not on " +
+		"screen in the chat list; it is sent once it is, or once WhatsApp is in the background. Messages to other chats may go ahead"
 	reasonOwnText = "waiting because this chat's message box or saved draft holds text that may be the user's; it is sent once " +
 		"the user sends or clears it. Messages to other chats may go ahead"
 	reasonBusy       = "waiting for another send to finish"
@@ -230,12 +232,12 @@ func OpenQueue(stateDir string, env *Env, sender func() (*Sender, error)) (*Queu
 // Close closes the queue's database. Stop Run first.
 func (q *Queue) Close() error { return q.db.Close() }
 
-// waits says which refusals keep a message queued: WhatsApp in the
-// foreground, text in a message box, another send in progress, and WhatsApp
+// waits says which refusals keep a message queued: WhatsApp in use, a chat
+// not on screen, text in a message box, another send in progress, and WhatsApp
 // out of reach (the user may simply have quit it for a while).
 func waits(err error) bool {
 	return errors.Is(err, ErrInUse) || errors.Is(err, ErrBoxHasText) || errors.Is(err, ErrBusy) ||
-		errors.Is(err, ErrUnavailable)
+		errors.Is(err, ErrUnavailable) || errors.Is(err, ErrRowOffScreen)
 }
 
 // waitReason is the reason shown for a message that waits after err.
@@ -245,6 +247,8 @@ func waitReason(err error) string {
 		return reasonOwnText
 	case errors.Is(err, ErrInUse):
 		return reasonInUse
+	case errors.Is(err, ErrRowOffScreen):
+		return reasonOffScreen
 	case errors.Is(err, ErrBoxHasText):
 		return "waiting: " + err.Error()
 	case errors.Is(err, ErrBusy):
