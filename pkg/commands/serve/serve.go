@@ -154,7 +154,7 @@ func newTranscriber(state string) (*transcribe.Transcriber, error) {
 
 // queueStopWait bounds how long serve waits, once stopping, for the send queue's worker to finish
 // what it is doing. Sending stops at its next check of ctx, but then takes its text back out of the
-// message box and, with WhatsApp in front, opens the user's chat again: about 12 s at the very longest.
+// message box and, with WhatsApp in front, opens the user's chat again: about 13 s at the very longest.
 // launchd kills a job 20 s after asking it to stop.
 const queueStopWait = 15 * time.Second
 

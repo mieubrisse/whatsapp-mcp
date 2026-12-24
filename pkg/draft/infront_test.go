@@ -586,6 +586,43 @@ func TestBackgroundReturnBeforeTheReadBack(t *testing.T) {
 	require.ErrorIs(t, h.send(idAlice, hello), ErrMaybeSent)
 }
 
+// TestBackgroundReturnAfterASetThatErrs: the set lands and returns an error, and the title cannot be
+// read for a moment. The user comes to WhatsApp, adds a word and sends both. The box is then empty
+// without the text ever having been read in it, and the message is still not sent again.
+func TestBackgroundReturnAfterASetThatErrs(t *testing.T) {
+	for name, after := range map[string]string{"still there": ax.BundleID, "gone again": otherApp} {
+		t.Run(name, func(t *testing.T) {
+			qh := newQueueHarness(t)
+			qh.app.title = nameAlice
+			qh.leaveAndSettle()
+			qh.app.setErr = ax.AXError(-25204)
+			qh.app.beforeSet = func(a *fakeApp) { a.blankTitles = 3 }
+			came := false
+			qh.app.onBlankTitle = func(a *fakeApp) {
+				if came {
+					return
+				}
+				came = true
+				a.composers[nameAlice] = ""
+				qh.chats.receive(idAlice, true, helloAndMore)
+				qh.front = ax.BundleID
+				qh.q.env.inFront() // the watcher looks
+				qh.front = after
+			}
+			st := qh.submit(t, idAlice, hello)
+			qh.tick()
+			require.True(t, came)
+			qh.app.setErr, qh.app.beforeSet = nil, nil
+			qh.leaveAndSettle()
+			for range 4 {
+				qh.next()
+			}
+			assert.Equal(t, []string{helloAndMore}, qh.sentTexts(idAlice))
+			assert.NotEqual(t, StateQueued, qh.status(t, st.ID).State)
+		})
+	}
+}
+
 // TestBackgroundReturnAsTheBoxIsEmptied: the user sends the text just as the server takes it back.
 func TestBackgroundReturnAsTheBoxIsEmptied(t *testing.T) {
 	h := newHarness(t)

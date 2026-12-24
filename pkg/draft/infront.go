@@ -107,6 +107,20 @@ func (e *Env) inputSinceStart() bool {
 	return err != nil || time.Now().Add(-time.Duration(idle*float64(time.Second))).After(e.try.start)
 }
 
+// userMayHaveSent reports whether the user may have pressed Return in WhatsApp
+// since this send began: in front, on any input; in the background, once
+// WhatsApp has been, or may have been, the frontmost app.
+func (e *Env) userMayHaveSent() bool {
+	if e.startedInFront() {
+		return e.inputSinceStart()
+	}
+	if e.inFront() != "" || e.front == nil || e.try == nil {
+		return true
+	}
+	away, seen := e.front.awayFor()
+	return seen && away <= time.Since(e.try.start)
+}
+
 // interrupted puts err, which ended a send in front, in class ErrInUse when
 // the user was at the Mac meanwhile: whatever failed (the chat they switched
 // away from, say) may have failed for that, so the message waits. An err that

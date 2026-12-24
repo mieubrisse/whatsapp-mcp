@@ -1033,9 +1033,9 @@ func (s *Sender) readBack(ctx context.Context, ui UI, name, text string) (seen b
 // never landed, or the try set none), with ErrTextLeft when it may be.
 // If seen (the text was read back in the box) and the box is already empty,
 // the user may have sent the text by hand, so the result is ErrMaybeSent and
-// the message is never sent again: sending it would send it twice. In front,
-// where they may do so before any read finds the text, an empty box after any
-// input since the send began counts the same.
+// the message is never sent again: sending it would send it twice. They may do
+// so before any read finds the text, so an empty box counts the same when they
+// were at WhatsApp since the send began (userMayHaveSent).
 // It runs even when ctx has ended, so a stopping server still cleans up.
 func (s *Sender) removeOurs(ctx context.Context, ui UI, take *tryText, seen bool, cause error) error {
 	ctx = context.WithoutCancel(ctx)
@@ -1058,7 +1058,7 @@ func (s *Sender) removeOurs(ctx context.Context, ui UI, take *tryText, seen bool
 		return u.besideTheirs(ctx)
 	case box != "":
 		return u.left("the box now holds other text, which may be the user's, so it was left alone")
-	case seen || s.env.startedInFront() && s.env.inputSinceStart():
+	case seen || s.env.userMayHaveSent():
 		return goneFromBox(take.name, cause)
 	}
 	return u.removed(fmt.Sprintf("The text never reached chat %q's message box, so none of it is there", take.name))
@@ -1115,7 +1115,7 @@ func (u *undo) empty(ctx context.Context) error {
 	for {
 		got, err := u.ui.ComposerValue()
 		if err == nil && got == "" {
-			if stillOpen(u.ui, name) != nil {
+			if u.s.stillOpenSoon(ctx, u.ui, name) != nil {
 				return u.left("the chat changed while it was removed")
 			}
 			return u.removed(fmt.Sprintf("The text was taken back out of chat %q's message box, so none of it is left "+

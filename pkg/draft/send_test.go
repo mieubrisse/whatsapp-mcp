@@ -94,8 +94,9 @@ type fakeApp struct {
 	nextID    int
 	titleN    int // ChatTitle reads so far
 	// blankTitles is how many of the next ChatTitle reads give "" and no error.
-	blankTitles int
-	titleFail   error // returned by every ChatTitle read after the first
+	blankTitles  int
+	onBlankTitle func(a *fakeApp) // runs on each such read
+	titleFail    error            // returned by every ChatTitle read after the first
 	// restore is text WhatsApp restores into a chat's box when it opens, by
 	// title; it lands after restoreReads ComposerValue reads of that chat.
 	restore      map[string]string
@@ -128,6 +129,7 @@ type fakeApp struct {
 	// arriving just before the press.
 	beforeSend func(a *fakeApp)
 	beforeSet  func(a *fakeApp)
+	setErr     error // returned by a set of the box that lands all the same
 	pressErr   error // returned by a row press that opens the chat all the same
 	// setAfterSend is what the user types as soon as a send empties the box.
 	setAfterSend string
@@ -213,6 +215,9 @@ func (u *fakeUI) ChatTitle() (string, error) {
 	}
 	if u.app.blankTitles > 0 {
 		u.app.blankTitles--
+		if u.app.onBlankTitle != nil {
+			u.app.onBlankTitle(u.app)
+		}
 		return "", nil
 	}
 	if u.app.title == "" {
@@ -263,7 +268,7 @@ func (u *fakeUI) SetComposerValue(was, s string) error {
 		s = u.app.setFilter(s)
 	}
 	u.app.composers[u.app.title] = s
-	return nil
+	return u.app.setErr
 }
 
 // list returns the list showing and a pointer to its scroll offset.
