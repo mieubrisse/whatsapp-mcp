@@ -37,7 +37,7 @@ flowchart LR
         lock["draft.lock<br/>send-queue.lock"]
     end
 
-    macos["macOS: lsappinfo, ioreg, open -g"]
+    macos["macOS: lsappinfo, ioreg, CoreAudio, open -g"]
 
     client -- "stdio (MCP)" --> tools
     tools --> store
@@ -107,7 +107,8 @@ sequenceDiagram
     Note over S: Refuse an empty text, an unknown, unlisted or unnamed chat, or a shared name
     S->>W: Connect; is there a window, and is the chat list showing?
     S->>M: Which app is frontmost? (lsappinfo)
-    Note over S: Wait if WhatsApp is, or may be, frontmost, or was within the last 10 seconds (mayNavigate)
+    Note over S: Wait if that is unknown, or WhatsApp was frontmost within the last 10 seconds (mayNavigate)
+    Note over S: WhatsApp in front now: the stricter steps described under the diagram
     S->>L: Take the exclusive lock
     Note over S: Repeat the window, chat list and mayNavigate checks under the lock
     S->>DB: The chat's saved draft, read twice, 2 seconds apart
@@ -153,10 +154,12 @@ sequenceDiagram
 
 If a check fails after the text is set and before the press, the box is emptied, but only while the chat is still open and its box holds exactly the text the server set. If it holds anything else, it is left alone, and the message fails with a warning to check the chat. Text the server found in the box rather than set is never emptied.
 
+With WhatsApp in front of you, an attempt differs from the diagram (`pkg/draft/infront.go`; the rules are in [the safety model](safety.md#while-whatsapp-is-in-front-of-you)). `mayNavigate` then asks for a pause in keyboard and mouse input, and that no app is using a microphone, instead of 10 seconds in the background. The open chat's message box must be empty. Another chat is opened only by pressing a row already on screen, and the chat you were reading is opened again before the lock is released. The wait for the send button is 1 second.
+
 A few things the diagram compresses:
 
 - **The locks are file locks** (`flock`) in the state directory, so they hold across every `serve` process on your Mac, not only within one. Each MCP client session usually starts its own server process. `send-queue.lock` lets one process at a time work the queue; `draft.lock` serialises every use of the WhatsApp window. It keeps its name from the drafting builds, so an older server still running cannot race a newer one for the window.
-- **The frontmost app is read from LaunchServices** (`/usr/bin/lsappinfo`) in a fresh process each time. If it cannot be determined, the code treats it as possibly WhatsApp. Each read that finds WhatsApp (or cannot tell) is recorded, in memory shared by the server's tool calls and its queue worker, as the last time WhatsApp was seen in front; `mayNavigate` (`pkg/draft/foreground.go`) lets nothing be opened or sent within 10 seconds of it. A server counts WhatsApp as seen in front when it starts. Idle time (`HIDIdleTime` from `/usr/sbin/ioreg`) is read only for the check-back hint: sending waits for WhatsApp to be in the background however idle the Mac is.
+- **The frontmost app is read from LaunchServices** (`/usr/bin/lsappinfo`) in a fresh process each time. If it cannot be determined, the code treats it as possibly WhatsApp. Each read that finds WhatsApp (or cannot tell) is recorded, in memory shared by the server's tool calls and its queue worker, as the last time WhatsApp was seen in front; `mayNavigate` (`pkg/draft/foreground.go`) lets nothing be opened or sent in the background within 10 seconds of it. A server counts WhatsApp as seen in front when it starts. Idle time (`HIDIdleTime` from `/usr/sbin/ioreg`) is read for the check-back hint, and, while WhatsApp is in front, by `mayNavigate`, to send only at a pause in your input. Whether any app is recording from a microphone comes from CoreAudio (`wa_mic_in_use` in `pkg/draft/ax`), and is read, by `mayNavigate` too, only while WhatsApp is in front.
 - **Names are compared exactly**, after stripping the invisible left-to-right and right-to-left marks WhatsApp puts in some labels and the surrounding spaces.
 - **The link is `open -g`**, which opens the chat without bringing WhatsApp forward. It only works for one-to-one chats with a known phone number. Everything else is opened by pressing its row in the chat list, which only exposes the rows currently on screen, so the server scrolls the list to bring a row into view. See [the limitations page](limitations.md#chats-far-down-the-chat-list).
 - **The send button is found by its identifier**, `ChatBar_SendButton`, and must be the one such element, with the button role and `AXPress`. The server waits for it to show before recording the press, because it was not found on one of the first two live sends; see [the safety model](safety.md#the-send-button).
@@ -180,11 +183,11 @@ The result of an attempt:
 
 - **Pressed**: the message stays `sending` while it is confirmed.
 - **The press returned an error**: the message may have gone, so it stays `sending` and is confirmed like any other. It is never pressed again.
-- **A wait** (WhatsApp in front, text in a box, WhatsApp out of reach, the lock): the message goes back to `queued` with the reason.
+- **A wait** (you using WhatsApp, text in a box, WhatsApp out of reach, the lock): the message goes back to `queued` with the reason.
 - **Text may be left in a box, or the message can never be sent**: `failed` at once.
 - **Anything else, with nothing pressed** (the send button not showing among them): back to `queued`, and tried again; the third failed try marks it `failed`. A wait does not count as a try.
 
-The worker stops with the server: on shutdown it finishes the attempt in hand and records its result (an attempt stopped before the press goes back to the queue), and the server waits up to 10 seconds for it before closing the queue.
+The worker stops with the server: on shutdown it finishes the attempt in hand and records its result (an attempt stopped before the press goes back to the queue), and the server waits up to 15 seconds for it before closing the queue.
 
 ### Order and the head-of-line rule
 

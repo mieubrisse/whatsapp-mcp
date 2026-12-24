@@ -7,9 +7,20 @@ import "errors"
 // one that cannot be sent at all, and one that may have been sent from one
 // that certainly was not.
 var (
-	// ErrInUse: WhatsApp is, may be, or was within saveSettle the frontmost
-	// app, so nothing is opened or sent. Every queued message waits.
-	ErrInUse = errors.New("WhatsApp is, or just was, in the foreground")
+	// ErrInUse: WhatsApp may be in use, so nothing is opened or sent: it was
+	// in the foreground within saveSettle, came to it or left it mid-send, or
+	// is there and the Mac was used too recently. Every queued message waits.
+	ErrInUse = errors.New("WhatsApp is, or just was, in use")
+	// ErrRowOffScreen: WhatsApp is in front, and the chat cannot be opened by
+	// a row already on screen. Only that chat's messages wait.
+	ErrRowOffScreen = errors.New("the chat's row is not on screen")
+	// ErrMicInUse: WhatsApp is in front, and the user may be dictating or
+	// recording a voice note. Always also ErrInUse: every message waits.
+	ErrMicInUse = errors.New("the user may be speaking")
+	// ErrBackgroundOnly: WhatsApp is in front, and this message has been
+	// stopped there too often, or found no send button there. Only its chat's
+	// messages wait.
+	ErrBackgroundOnly = errors.New("the message waits for WhatsApp to be in the background")
 	// ErrBoxHasText: a message box or saved draft holds text, which may be
 	// the user's. Alone, it is text in another chat's box, and every queued
 	// message waits; with ErrChatHasText, it is the target chat's own.
@@ -42,6 +53,9 @@ var (
 	// try put in the box is left there: it was emptied again, it never landed,
 	// or the try found the text already in the box and left it as it was.
 	errRemoved = errors.New("the text was removed from the message box")
+	// errTitleUnread: the open chat's title was missing, blank or unreadable,
+	// so which chat is open is not known.
+	errTitleUnread = errors.New("the open chat's title could not be read")
 	// errLeftBox: the text read back in the box and then left it without a
 	// press by the server, so the user may have sent it. Always also
 	// ErrMaybeSent.

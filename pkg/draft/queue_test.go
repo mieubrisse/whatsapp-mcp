@@ -169,9 +169,6 @@ func TestQueueWaitsWhileWhatsAppIsInFront(t *testing.T) {
 	}
 	assert.False(t, qh.navigated(), "nothing navigated while the user is in WhatsApp")
 
-	qh.idle = 3600 // in front, but the Mac idle for an hour: still waits
-	qh.clock.advance(queueTick)
-	qh.tick()
 	assert.Zero(t, qh.presses())
 
 	// Just after the user leaves, nothing is sent yet.

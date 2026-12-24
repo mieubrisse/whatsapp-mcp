@@ -92,8 +92,11 @@ type fakeApp struct {
 	afterRead func(a *fakeApp)    // runs after each ComposerValue read, to simulate the user switching chats
 	errs      map[string]error    // injected errors, by op
 	nextID    int
-	titleN    int   // ChatTitle reads so far
-	titleFail error // returned by every ChatTitle read after the first
+	titleN    int // ChatTitle reads so far
+	// blankTitles is how many of the next ChatTitle reads give "" and no error.
+	blankTitles  int
+	onBlankTitle func(a *fakeApp) // runs on each such read
+	titleFail    error            // returned by every ChatTitle read after the first
 	// restore is text WhatsApp restores into a chat's box when it opens, by
 	// title; it lands after restoreReads ComposerValue reads of that chat.
 	restore      map[string]string
@@ -125,6 +128,15 @@ type fakeApp struct {
 	// beforeSend runs at the start of each PressSend, to model the user
 	// arriving just before the press.
 	beforeSend func(a *fakeApp)
+	beforeSet  func(a *fakeApp)
+	setErr     error // returned by a set of the box that lands all the same
+	pressErr   error // returned by a row press that opens the chat all the same
+	// setAfterSend is what the user types as soon as a send empties the box.
+	setAfterSend string
+	noBox        bool            // the open chat shows no message box
+	boxless      map[string]bool // chats that have none, by title
+	// selectedTwice lists the open chat's row twice, as WhatsApp does.
+	selectedTwice bool
 	// The send button shows while the open chat's box holds text, after
 	// buttonLag reads of it; button, when set, is what every read finds.
 	buttonLag   int
@@ -201,6 +213,13 @@ func (u *fakeUI) ChatTitle() (string, error) {
 			u.app.title, u.app.pending = u.app.pending, ""
 		}
 	}
+	if u.app.blankTitles > 0 {
+		u.app.blankTitles--
+		if u.app.onBlankTitle != nil {
+			u.app.onBlankTitle(u.app)
+		}
+		return "", nil
+	}
 	if u.app.title == "" {
 		return "", fmt.Errorf("%w: no chat is open", ax.ErrNotFound)
 	}
@@ -213,7 +232,7 @@ func (u *fakeUI) ComposerValue() (string, error) {
 	if err := u.app.record(u.id, "ComposerValue", ""); err != nil {
 		return "", err
 	}
-	if u.app.title == "" {
+	if u.app.title == "" || u.app.noBox || u.app.boxless[u.app.title] {
 		return "", fmt.Errorf("%w: no message box, no chat is open", ax.ErrNotFound)
 	}
 	if r, ok := u.app.restore[u.app.title]; ok {
@@ -230,9 +249,18 @@ func (u *fakeUI) ComposerValue() (string, error) {
 	return v, nil
 }
 
-func (u *fakeUI) SetComposerValue(s string) error {
+// SetComposerValue sets the box only while it still holds was, as wa_set_value
+// does. beforeSet runs first, to model a key typed just before it.
+func (u *fakeUI) SetComposerValue(was, s string) error {
 	u.app.mu.Lock()
 	defer u.app.mu.Unlock()
+	if u.app.beforeSet != nil {
+		u.app.beforeSet(u.app)
+	}
+	if u.app.composers[u.app.title] != was {
+		_ = u.app.record(u.id, "SetRefused", s)
+		return ax.ErrBoxChanged
+	}
 	if err := u.app.record(u.id, opSet, s); err != nil {
 		return err
 	}
@@ -240,7 +268,7 @@ func (u *fakeUI) SetComposerValue(s string) error {
 		s = u.app.setFilter(s)
 	}
 	u.app.composers[u.app.title] = s
-	return nil
+	return u.app.setErr
 }
 
 // list returns the list showing and a pointer to its scroll offset.
@@ -254,11 +282,13 @@ func (u *fakeUI) list() (rows []string, off *int) {
 // rows returns the rows on screen: the only ones WhatsApp exposes.
 func (u *fakeUI) rows() []string {
 	all, off := u.list()
-	if u.app.shown == 0 {
-		return all
+	if u.app.shown != 0 {
+		all = all[*off:min(*off+u.app.shown, len(all))]
 	}
-	end := min(*off+u.app.shown, len(all))
-	return all[*off:end]
+	if i := slices.Index(all, u.app.title); u.app.selectedTwice && i >= 0 {
+		return slices.Insert(slices.Clone(all), i, u.app.title)
+	}
+	return all
 }
 
 // ScrollRowIntoView models WhatsApp scrolling a partly hidden edge row fully
@@ -333,7 +363,7 @@ func (u *fakeUI) PressChatRow(name string) error {
 		title = t
 	}
 	u.app.navigate(title)
-	return nil
+	return u.app.pressErr
 }
 
 // PressArchivedBack models the Archived list's Back button: it returns to the
@@ -358,7 +388,7 @@ func (u *fakeUI) PressArchivedBack() error {
 // (if any) and empties the box. errs[opSend] is returned before anything is
 // sent, as a button that is not found would be, unless it wraps
 // ax.ErrPressUncertain, which models a press that ran and failed.
-func (u *fakeUI) PressSend() error {
+func (u *fakeUI) PressSend(text string) error {
 	u.app.mu.Lock()
 	defer u.app.mu.Unlock()
 	if u.app.beforeSend != nil {
@@ -371,11 +401,15 @@ func (u *fakeUI) PressSend() error {
 	if !u.app.buttonShowing() {
 		return fmt.Errorf("%w: send button", ax.ErrNotFound)
 	}
+	if u.app.composers[u.app.title] != text {
+		_ = u.app.record(u.id, "PressRefused", "")
+		return ax.ErrBoxChanged
+	}
 	if box := u.app.composers[u.app.title]; box != "" && !u.app.sendIgnored {
 		if u.app.onSend != nil {
 			u.app.onSend(u.app.title, box)
 		}
-		u.app.composers[u.app.title] = ""
+		u.app.composers[u.app.title] = u.app.setAfterSend
 	}
 	return err
 }
@@ -514,6 +548,7 @@ type harness struct {
 	env   *Env
 	front string
 	idle  float64
+	mic   bool // an app is recording from a microphone
 	// recorded and undone count calls of the press record's Record and Undo;
 	// recordErr makes Record fail.
 	recorded  int
@@ -538,6 +573,7 @@ func newHarness(t *testing.T) *harness {
 	}
 	h.chats = &fakeChats{
 		chats: map[int64]store.Chat{
+			idSomebody:  {ID: idSomebody, Name: nameSomebody, Type: store.TypeDirect},
 			idAlice:     {ID: idAlice, Name: nameAlice, Type: store.TypeDirect},
 			idTeam:      {ID: idTeam, Name: nameTeam, Type: store.TypeGroup},
 			idOldGroup:  {ID: idOldGroup, Name: nameOldGroup, Type: store.TypeGroup, Archived: true},
@@ -561,6 +597,7 @@ func newHarness(t *testing.T) *harness {
 		},
 		Frontmost:   func() string { return h.front },
 		IdleSeconds: func() (float64, error) { return h.idle, nil },
+		MicInUse:    func() (bool, error) { return h.mic, nil },
 		OpenLink: func(digits string) error {
 			h.app.mu.Lock()
 			defer h.app.mu.Unlock()
@@ -862,10 +899,10 @@ func TestRefusesWithoutWindowBeforeNavigating(t *testing.T) {
 func TestRefusesWhenFrontmostAndActive(t *testing.T) {
 	h := newHarness(t)
 	h.front = ax.BundleID
-	h.idle = 10
+	h.idle = 1
 	err := h.send(idAlice, "x")
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "only while WhatsApp is in the background")
+	require.ErrorIs(t, err, ErrInUse)
+	assert.Contains(t, err.Error(), "the Mac was used 1 s ago")
 	assert.False(t, h.navigated())
 	assert.False(t, h.app.called(opSet))
 }
@@ -879,21 +916,17 @@ func TestRefusesWhenIdleUnreadableAndFrontmost(t *testing.T) {
 	assert.False(t, h.navigated())
 }
 
-// TestFrontmostButIdleSendsNothing: with WhatsApp in front, however long the Mac has been idle,
-// nothing is sent, the chat already open included: the user may be reading it, and their next
-// keystrokes would land after a message they did not see go.
-func TestFrontmostButIdleSendsNothing(t *testing.T) {
-	for _, front := range []string{ax.BundleID, ""} { // "": cannot be determined, may be WhatsApp
-		for _, open := range []string{nameAlice, nameSomebody} {
-			h := newHarness(t)
-			h.front, h.idle = front, 600
-			h.app.title = open
-			err := h.send(idAlice, "x")
-			require.ErrorIs(t, err, ErrInUse, "front %q, open %q", front, open)
-			assert.False(t, h.navigated(), "front %q: navigated while WhatsApp is in front", front)
-			assert.False(t, h.app.called(opSet))
-			assert.False(t, h.app.called(opSend))
-		}
+// TestUnknownFrontmostSendsNothing: when the frontmost app cannot be determined, however long the
+// Mac has been idle, nothing is sent, the chat already open included.
+func TestUnknownFrontmostSendsNothing(t *testing.T) {
+	for _, open := range []string{nameAlice, nameSomebody} {
+		h := newHarness(t)
+		h.front, h.idle = "", 600
+		h.app.title = open
+		require.ErrorIs(t, h.send(idAlice, "x"), ErrInUse, "open %q", open)
+		assert.False(t, h.navigated())
+		assert.False(t, h.app.called(opSet))
+		assert.False(t, h.app.called(opSend))
 	}
 }
 
@@ -903,7 +936,7 @@ func TestUnknownFrontmostTreatedAsWhatsApp(t *testing.T) {
 	h.idle = 10
 	err := h.send(idAlice, "x")
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "only while WhatsApp is in the background")
+	assert.Contains(t, err.Error(), "frontmost app cannot be determined")
 	assert.False(t, h.navigated())
 }
 
@@ -1042,7 +1075,7 @@ func TestErrorsNameTheFix(t *testing.T) {
 			h.env.OpenUI = func() (UI, error) { return nil, ax.ErrNotTrusted }
 		}, idAlice, "grant Accessibility to the app that runs it"},
 		{"no window", func(h *harness) { h.app.window = false }, idAlice, "open a WhatsApp window"},
-		{"active", func(h *harness) { h.front, h.idle = ax.BundleID, 1 }, idAlice, "only while WhatsApp is in the background"},
+		{"active", func(h *harness) { h.front, h.idle = ax.BundleID, 1 }, idAlice, "WhatsApp is the frontmost app"},
 		{"saved draft", func(*harness) {}, idDave, "sends or clears it"},
 		{"composer", func(h *harness) { h.app.composers[nameTeam] = usersWords }, idTeam, "sends or clears it"},
 		{"duplicate", func(*harness) {}, idTwinA, "rename one"},

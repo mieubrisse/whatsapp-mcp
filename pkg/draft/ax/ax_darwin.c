@@ -12,6 +12,7 @@
 // every call. The active app is read in Go (front.go) through lsappinfo.
 
 #include <ApplicationServices/ApplicationServices.h>
+#include <CoreAudio/CoreAudio.h>
 #include <dispatch/dispatch.h>
 #include <libproc.h>
 #include <stdlib.h>
@@ -92,6 +93,41 @@ static AXError copy_children(AXUIElementRef el, CFArrayRef *out) {
 	}
 	*out = (CFArrayRef)v;
 	return kAXErrorSuccess;
+}
+
+// Sets *in_use to whether any process is recording from an input device now,
+// as CoreAudio lists them (macOS 14.2 and later). It reads two properties and
+// opens no device, so it needs no microphone permission. Returns WA_OK,
+// WA_NO_MEMORY, or CoreAudio's error.
+int wa_mic_in_use(bool *in_use) {
+	*in_use = false;
+	const AudioObjectPropertyAddress list = {kAudioHardwarePropertyProcessObjectList, kAudioObjectPropertyScopeGlobal,
+	                                         kAudioObjectPropertyElementMain};
+	UInt32 size = 0;
+	OSStatus err = AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &list, 0, NULL, &size);
+	if (err != kAudioHardwareNoError || size == 0) {
+		return err;
+	}
+	AudioObjectID *processes = malloc(size);
+	if (processes == NULL) {
+		return WA_NO_MEMORY;
+	}
+	err = AudioObjectGetPropertyData(kAudioObjectSystemObject, &list, 0, NULL, &size, processes);
+	const UInt32 n = size / sizeof(AudioObjectID);
+	for (UInt32 i = 0; err == kAudioHardwareNoError && !*in_use && i < n; i++) {
+		const AudioObjectPropertyAddress recording = {kAudioProcessPropertyIsRunningInput, kAudioObjectPropertyScopeGlobal,
+		                                              kAudioObjectPropertyElementMain};
+		UInt32 running = 0;
+		UInt32 running_size = sizeof(running);
+		err = AudioObjectGetPropertyData(processes[i], &recording, 0, NULL, &running_size, &running);
+		if (err == kAudioHardwareBadObjectError) {
+			err = kAudioHardwareNoError; // the process has ended since the list was read
+		} else {
+			*in_use = running != 0;
+		}
+	}
+	free(processes);
+	return err;
 }
 
 int wa_trusted(void) {
@@ -321,14 +357,44 @@ int wa_copy_string(AXUIElementRef el, const char *attribute, char **out) {
 	return WA_OK;
 }
 
-int wa_set_value(AXUIElementRef el, const char *utf8, long len) {
-	CFStringRef s = CFStringCreateWithBytes(kCFAllocatorDefault, (const UInt8 *)utf8, (CFIndex)len, kCFStringEncodingUTF8, false);
-	if (s == NULL) {
-		return WA_BAD_TEXT;
+// Sets *same to whether the message box holds exactly want; a box with no
+// value counts as empty. Any other box that cannot be read as text is an
+// error, never empty. Returns an AXError or WA_BAD_TYPE, or WA_OK.
+static int box_holds(AXUIElementRef box, CFStringRef want, bool *same) {
+	*same = false;
+	CFTypeRef v = NULL;
+	AXError err = AXUIElementCopyAttributeValue(box, kAXValueAttribute, &v);
+	if (err == kAXErrorNoValue || (err == kAXErrorSuccess && v == NULL)) {
+		*same = CFStringGetLength(want) == 0;
+		return WA_OK;
 	}
-	AXError err = AXUIElementSetAttributeValue(el, kAXValueAttribute, s);
-	CFRelease(s);
-	return err;
+	if (err != kAXErrorSuccess) {
+		return err;
+	}
+	int rc = CFGetTypeID(v) == CFStringGetTypeID() ? WA_OK : WA_BAD_TYPE;
+	*same = rc == WA_OK && CFEqual(v, want);
+	CFRelease(v);
+	return rc;
+}
+
+// Sets the message box's text, but only if the box, read just before, still
+// holds exactly was: otherwise it returns WA_BOX_CHANGED and sets nothing, so
+// a key typed since the caller's own read is not written over.
+int wa_set_value(AXUIElementRef el, const char *was, long was_len, const char *utf8, long len) {
+	CFStringRef old = CFStringCreateWithBytes(kCFAllocatorDefault, (const UInt8 *)was, (CFIndex)was_len, kCFStringEncodingUTF8, false);
+	CFStringRef s = CFStringCreateWithBytes(kCFAllocatorDefault, (const UInt8 *)utf8, (CFIndex)len, kCFStringEncodingUTF8, false);
+	int rc = old == NULL || s == NULL ? WA_BAD_TEXT : WA_OK;
+	bool same = false;
+	if (rc == WA_OK && (rc = box_holds(el, old, &same)) == WA_OK) {
+		rc = same ? AXUIElementSetAttributeValue(el, kAXValueAttribute, s) : WA_BOX_CHANGED;
+	}
+	if (old != NULL) {
+		CFRelease(old);
+	}
+	if (s != NULL) {
+		CFRelease(s);
+	}
+	return rc;
 }
 
 static AXError is_archive_cell(AXUIElementRef el, bool *yes) {
@@ -779,14 +845,23 @@ int wa_send_button_state(AXUIElementRef window, int *matches, int *truncated, in
 // WA_NOT_FOUND or WA_AMBIGUOUS, pressing nothing. *pressed is set to 1 just before the press action is performed, so
 // the caller can tell an error that happened before it (nothing pressed) from
 // one returned by the press itself (it may have been pressed).
-int wa_press_send(AXUIElementRef window, int *pressed) {
+//
+// The search for the button takes a while, so the message box is read once
+// more straight before the press: unless it holds exactly the text, a key was
+// typed meanwhile, and it returns WA_BOX_CHANGED, pressing nothing.
+int wa_press_send(AXUIElementRef window, AXUIElementRef box, const char *utf8, long len, int *pressed) {
 	*pressed = 0;
+	CFStringRef text = CFStringCreateWithBytes(kCFAllocatorDefault, (const UInt8 *)utf8, (CFIndex)len, kCFStringEncodingUTF8, false);
+	if (text == NULL) {
+		return WA_BAD_TEXT;
+	}
 	AXUIElementRef button = NULL;
 	int matches = 0;
 	int visited = 0;
 	int rc = count_send(window, 0, &visited, &matches, &button);
 	bool is_button = false;
 	bool pressable = false;
+	bool same = false;
 	// A walk cut short by the node limit cannot show the button is the only
 	// one, so it counts as ambiguous.
 	if (rc == WA_OK && visited >= kMaxNodes) {
@@ -796,8 +871,11 @@ int wa_press_send(AXUIElementRef window, int *pressed) {
 	} else if (rc == WA_OK && matches > 1) {
 		rc = WA_AMBIGUOUS;
 	} else if (rc == WA_OK && (rc = attr_equals(button, kAXRoleAttribute, kAXButtonRole, &is_button)) == kAXErrorSuccess &&
-	           (rc = has_press(button, &pressable)) == kAXErrorSuccess) {
-		if (!is_button || !pressable) {
+	           (rc = has_press(button, &pressable)) == kAXErrorSuccess &&
+	           (rc = box_holds(box, text, &same)) == WA_OK) {
+		if (!same) {
+			rc = WA_BOX_CHANGED;
+		} else if (!is_button || !pressable) {
 			rc = WA_NOT_FOUND;
 		} else {
 			*pressed = 1;
@@ -807,6 +885,7 @@ int wa_press_send(AXUIElementRef window, int *pressed) {
 	if (button != NULL) {
 		CFRelease(button);
 	}
+	CFRelease(text);
 	return rc;
 }
 

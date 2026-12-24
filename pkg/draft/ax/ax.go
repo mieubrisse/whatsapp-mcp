@@ -19,7 +19,7 @@ package ax
 
 /*
 #cgo CFLAGS: -Wall
-#cgo LDFLAGS: -framework ApplicationServices -framework CoreFoundation
+#cgo LDFLAGS: -framework ApplicationServices -framework CoreAudio -framework CoreFoundation
 #include <stdlib.h>
 #include "ax_darwin.h"
 */
@@ -30,6 +30,17 @@ import (
 	"fmt"
 	"unsafe"
 )
+
+// MicInUse reports whether any app is recording from a microphone now: the
+// user may be dictating, which is no keyboard or mouse input. It fails before
+// macOS 14.2, which does not say.
+func MicInUse() (bool, error) {
+	var inUse C.bool
+	if rc := C.wa_mic_in_use(&inUse); rc != C.WA_OK {
+		return false, fmt.Errorf("ax: read whether a microphone is in use: CoreAudio error %d", int(rc))
+	}
+	return bool(inUse), nil
+}
 
 // BundleID is the WhatsApp desktop app's bundle identifier.
 const BundleID = "net.whatsapp.WhatsApp"
@@ -61,6 +72,10 @@ var (
 	// ErrAmbiguous means more than one element matches where exactly one must:
 	// two visible chat rows with the requested name, or two send buttons.
 	ErrAmbiguous = errors.New("ax: more than one element matches")
+	// ErrBoxChanged means the message box, read just before it was to be set
+	// or the send button pressed, no longer held what the caller said it did.
+	// Nothing was set or pressed.
+	ErrBoxChanged = errors.New("ax: the message box changed")
 	// ErrPressUncertain means the send button's press action was performed
 	// and returned an error: the message may or may not have been sent. Every
 	// other error from PressSend means nothing was pressed.
@@ -87,6 +102,8 @@ func toError(rc C.int) error {
 		return errors.New("ax: attribute is not a string")
 	case C.WA_BAD_TEXT:
 		return errors.New("ax: text is not valid UTF-8")
+	case C.WA_BOX_CHANGED:
+		return ErrBoxChanged
 	case C.WA_NO_MEMORY:
 		return errors.New("ax: out of memory")
 	case C.kAXErrorAPIDisabled:
@@ -213,19 +230,23 @@ func (a *App) ComposerValue() (string, error) {
 	return a.readString(idComposer, "AXValue")
 }
 
-// SetComposerValue sets the message box's text (AXValue). It does not verify
-// the result; read it back with ComposerValue.
-func (a *App) SetComposerValue(text string) error {
+// SetComposerValue sets the message box's text (AXValue), provided the box,
+// read straight before, still holds exactly was; otherwise it returns
+// ErrBoxChanged and sets nothing. It does not verify the result; read it back
+// with ComposerValue.
+func (a *App) SetComposerValue(was, text string) error {
 	el, err := a.find(idComposer)
 	if err != nil {
 		return err
 	}
 	defer C.wa_release(el)
+	cw := C.CString(was)
+	defer C.free(unsafe.Pointer(cw))
 	// C.CString copies all len(text) bytes (an embedded NUL included) and the
 	// explicit length makes the C side use exactly those bytes.
 	cs := C.CString(text)
 	defer C.free(unsafe.Pointer(cs))
-	return toError(C.wa_set_value(el, cs, C.long(len(text))))
+	return toError(C.wa_set_value(el, cw, C.long(len(was)), cs, C.long(len(text))))
 }
 
 // chatList returns an owned reference to the list of chats showing: the main
@@ -272,13 +293,11 @@ func (a *App) PressChatRow(name string) error {
 	defer C.wa_release(list)
 	cs := C.CString(name)
 	defer C.free(unsafe.Pointer(cs))
-	if err := toError(C.wa_press_row(list, cs)); err != nil {
-		if errors.Is(err, ErrNotFound) {
-			return fmt.Errorf("%w: chat row %q", ErrNotFound, name)
-		}
-		return err
+	err = toError(C.wa_press_row(list, cs))
+	if errors.Is(err, ErrNotFound) {
+		return fmt.Errorf("%w: chat row %q", ErrNotFound, name)
 	}
-	return nil
+	return err
 }
 
 // ScrollRowIntoView asks WhatsApp to scroll the visible chat row whose
@@ -367,20 +386,29 @@ func pickArchivedBack(items []barItem) int {
 // a button that offers AXPress. Unverified: the identifier comes from a
 // third-party project, not from a measurement of WhatsApp, so a live probe
 // must confirm it (docs/safety.md). It returns ErrNotFound if there is no such
-// button, ErrAmbiguous if there are two, and either way presses nothing. An
+// button, ErrAmbiguous if there are two, and ErrBoxChanged if the message box,
+// read straight before the press, does not hold exactly text; each time it
+// presses nothing. An
 // error wrapping ErrPressUncertain means the press was performed and failed,
 // so the message may have been sent; any other error means it was not pressed.
 //
 // The caller must first confirm the open chat and that the message box holds
 // exactly the text to send.
-func (a *App) PressSend() error {
+func (a *App) PressSend(text string) error {
+	box, err := a.find(idComposer)
+	if err != nil {
+		return fmt.Errorf("find the message box: %w", noBox(err))
+	}
+	defer C.wa_release(box)
 	w, err := a.window()
 	if err != nil {
 		return err
 	}
 	defer C.wa_release(w)
+	cs := C.CString(text)
+	defer C.free(unsafe.Pointer(cs))
 	var pressed C.int
-	err = toError(C.wa_press_send(w, &pressed))
+	err = toError(C.wa_press_send(w, box, cs, C.long(len(text)), &pressed))
 	switch {
 	case err == nil:
 		return nil
@@ -388,6 +416,15 @@ func (a *App) PressSend() error {
 		return fmt.Errorf("%w: %w", ErrPressUncertain, err)
 	case errors.Is(err, ErrNotFound):
 		return fmt.Errorf("%w: send button", ErrNotFound)
+	}
+	return err
+}
+
+// noBox turns a message box that is not there into ErrBoxChanged, so it is not
+// taken for a missing send button.
+func noBox(err error) error {
+	if errors.Is(err, ErrNotFound) {
+		return ErrBoxChanged
 	}
 	return err
 }

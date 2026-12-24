@@ -16,7 +16,7 @@ const (
 
 /*
 #cgo CFLAGS: -Wall
-#cgo LDFLAGS: -framework ApplicationServices -framework CoreFoundation
+#cgo LDFLAGS: -framework ApplicationServices -framework CoreAudio -framework CoreFoundation
 #include <stdlib.h>
 #include "ax_darwin.h"
 */
@@ -25,16 +25,16 @@ import "C"
 func (a *App) PressChatRow(name string) error     { return toError(C.wa_press_row(list, cs)) }
 func (a *App) PressArchived() error               { return toError(C.wa_press_archived(list)) }
 func (a *App) ScrollRowIntoView(name string) error { return toError(C.wa_scroll_row(list, cs)) }
-func (a *App) SetComposerValue(text string) error  { return toError(C.wa_set_value(el, cs, n)) }
+func (a *App) SetComposerValue(was, text string) error  { return toError(C.wa_set_value(el, cw, m, cs, n)) }
 func (a *App) PressArchivedBack() error           { return toError(C.wa_press_archived_back(w)) }
-func (a *App) PressSend() error                   { return toError(C.wa_press_send(w, &pressed)) }
+func (a *App) PressSend(text string) error                   { return toError(C.wa_press_send(w, box, cs, n, &pressed)) }
 `
-	plantedH = `int wa_set_value(AXUIElementRef el, const char *utf8, long len);
+	plantedH = `int wa_set_value(AXUIElementRef el, const char *was, long was_len, const char *utf8, long len);
 int wa_press_row(AXUIElementRef list, const char *description);
 int wa_scroll_row(AXUIElementRef list, const char *description);
 int wa_press_archived(AXUIElementRef list);
 int wa_press_archived_back(AXUIElementRef window);
-int wa_press_send(AXUIElementRef window, int *pressed);
+int wa_press_send(AXUIElementRef window, AXUIElementRef box, const char *utf8, long len, int *pressed);
 `
 )
 
@@ -83,7 +83,7 @@ func TestGoBindingCatchesEachRule(t *testing.T) {
 		"ScrollRowIntoView calling the press")
 	require.NotEmpty(t, allViolations(swap("C.wa_press_archived(list)", "C.wa_press_row(list, cs)")),
 		"PressArchived calling the row press")
-	require.NotEmpty(t, allViolations(swap("C.wa_set_value(el, cs, n)", "C.wa_press_row(list, cs)")),
+	require.NotEmpty(t, allViolations(swap("C.wa_set_value(el, cw, m, cs, n)", "C.wa_press_row(list, cs)")),
 		"SetComposerValue calling the press")
 	require.NotEmpty(t, allViolations(swap("return toError(C.wa_press_row(list, cs))",
 		"_ = C.wa_press_row(list, cs); return toError(C.wa_press_row(list, cs))")), "two calls in one method")
@@ -227,8 +227,8 @@ func TestGoMethodRules(t *testing.T) {
 	}
 	assert.NotEmpty(t, allViolations(swap("{ return toError(C.wa_scroll_row(list, cs)) }",
 		"{ _ = C.wa_scroll_row(list, cs); return a.PressChatRow(name) }")), "the scroll calling the press method")
-	assert.NotEmpty(t, allViolations(swap("{ return toError(C.wa_set_value(el, cs, n)) }",
-		"{ f := a.PressArchived; _ = f; return toError(C.wa_set_value(el, cs, n)) }")), "a method value")
+	assert.NotEmpty(t, allViolations(swap("{ return toError(C.wa_set_value(el, cw, m, cs, n)) }",
+		"{ f := a.PressArchived; _ = f; return toError(C.wa_set_value(el, cw, m, cs, n)) }")), "a method value")
 	for _, m := range slices.Sorted(maps.Values(goBindings)) {
 		f := planted()
 		f["pkg/draft/ax/other.go"] = "package ax\n\nfunc use(a *App) { _ = a." + m + " }\n"
@@ -488,27 +488,28 @@ func TestSendBinding(t *testing.T) {
 		return f
 	}
 	cases := map[string]map[string]string{
-		"the row press calling the send press": goEdit("C.wa_press_row(list, cs)", "C.wa_press_send(w, &pressed)"),
-		"the send press called twice": goEdit("return toError(C.wa_press_send(w, &pressed))",
-			"_ = C.wa_press_send(w, &pressed); return toError(C.wa_press_send(w, &pressed))"),
-		"the set calling PressSend": goEdit("{ return toError(C.wa_set_value(el, cs, n)) }",
-			"{ _ = C.wa_set_value(el, cs, n); return a.PressSend() }"),
-		"C calling the send press":       cEdit(axC, inFunc("helper", "return wa_press_send(window, &p);")),
-		"a press outside its function":   cEdit(axC, inFunc("count_send", "AXUIElementPerformAction(k, kAXPressAction);")),
-		"two presses in its function":    cEdit(axC, inFunc("wa_press_send", "AXUIElementPerformAction(button, kAXPressAction);")),
-		"a second prototype of the send": cEdit(axH, "int wa_press_send(AXUIElementRef window, int *pressed);\n"),
+		"the row press calling the send press": goEdit("C.wa_press_row(list, cs)", "C.wa_press_send(w, box, cs, n, &pressed)"),
+		"the send press called twice": goEdit("return toError(C.wa_press_send(w, box, cs, n, &pressed))",
+			"_ = C.wa_press_send(w, box, cs, n, &pressed); return toError(C.wa_press_send(w, box, cs, n, &pressed))"),
+		"the set calling PressSend": goEdit("{ return toError(C.wa_set_value(el, cw, m, cs, n)) }",
+			"{ _ = C.wa_set_value(el, cw, m, cs, n); return a.PressSend(\"x\") }"),
+		"C calling the send press":     cEdit(axC, inFunc("helper", "return wa_press_send(window, &p);")),
+		"a press outside its function": cEdit(axC, inFunc("count_send", "AXUIElementPerformAction(k, kAXPressAction);")),
+		"two presses in its function":  cEdit(axC, inFunc("wa_press_send", "AXUIElementPerformAction(button, kAXPressAction);")),
+		"a second prototype of the send": cEdit(axH, "int wa_press_send(AXUIElementRef window, AXUIElementRef box, "+
+			"const char *utf8, long len, int *pressed);\n"),
 	}
 	f := planted()
 	f["pkg/draft/draft.go"] = "package draft\n\ntype redirect struct{ UI }\n\n" +
-		"func (r redirect) PressSend() error { return r.UI.PressChatRow(\"x\") }\n"
+		"func (r redirect) PressSend(text string) error { return r.UI.PressChatRow(\"x\") }\n"
 	cases["a wrapper redirecting the send press"] = f
 	for name, files := range cases {
 		assert.NotEmpty(t, allViolations(files), name)
 	}
 	for _, c := range []struct{ file, from, to string }{
 		{axC, "rc = AXUIElementPerformAction(button, kAXPressAction);", "rc = 0;"},
-		{axH, "int wa_press_send(AXUIElementRef window, int *pressed);\n", ""},
-		{axGo, "return toError(C.wa_press_send(w, &pressed))", "return nil"},
+		{axH, "int wa_press_send(AXUIElementRef window, AXUIElementRef box, const char *utf8, long len, int *pressed);\n", ""},
+		{axGo, "return toError(C.wa_press_send(w, box, cs, n, &pressed))", "return nil"},
 	} {
 		f := planted()
 		f[c.file] = replaceOnce(t, f[c.file], c.from, c.to)
@@ -527,10 +528,13 @@ func TestSendButtonIsPinned(t *testing.T) {
 	}
 	return 0;
 }
-int wa_press_send(AXUIElementRef window, int *pressed) {
+int wa_press_send(AXUIElementRef window, AXUIElementRef box, const char *utf8, long len, int *pressed) {
 	if (rc == WA_OK && (rc = attr_equals(button, kAXRoleAttribute, kAXButtonRole, &is_button)) == kAXErrorSuccess &&
-	           (rc = has_press(button, &pressable)) == kAXErrorSuccess) {
-		if (!is_button || !pressable) {
+	           (rc = has_press(button, &pressable)) == kAXErrorSuccess &&
+	           (rc = box_holds(box, text, &same)) == WA_OK) {
+		if (!same) {
+			rc = WA_BOX_CHANGED;
+		} else if (!is_button || !pressable) {
 			rc = WA_NOT_FOUND;
 		} else {
 			*pressed = 1;
@@ -546,11 +550,35 @@ int wa_press_send(AXUIElementRef window, int *pressed) {
 		"a label instead":        {`CFEqual(id, CFSTR("ChatBar_SendButton"))`, `CFEqual(label, CFSTR("ChatBar_SendButton"))`},
 		"an extra literal":       {"return 0;\n}", "return attr_equals(k, kAXTitleAttribute, CFSTR(\"x\"), &yes);\n}"},
 		"no role check":          {"(rc = attr_equals(button, kAXRoleAttribute, kAXButtonRole, &is_button)) == kAXErrorSuccess &&", ""},
-		"no press check":         {"(rc = has_press(button, &pressable)) == kAXErrorSuccess", "true"},
+		"no press check":         {"(rc = has_press(button, &pressable)) == kAXErrorSuccess", "1"},
 		"the checks ignored":     {"if (!is_button || !pressable) {", "if (false) {"},
+		"no read of the box":     {"(rc = box_holds(box, text, &same)) == WA_OK", "1"},
+		"the box read ignored":   {"if (!same) {", "if (false) {"},
 		"no record of the press": {"*pressed = 1;", ""},
 		"no count_send":          {"count_send(", "count_sends("},
 	} {
 		assert.NotEmpty(t, sendButtonViolations(replaceOnce(t, ok, c.from, c.to)), name)
+	}
+}
+
+// setValueOK is wa_set_value as the scan requires it.
+const setValueOK = `int wa_set_value(AXUIElementRef el, const char *was, long was_len, const char *utf8, long len) {
+	if (rc == WA_OK && (rc = box_holds(el, old, &same)) == WA_OK) {
+		rc = same ? AXUIElementSetAttributeValue(el, kAXValueAttribute, s) : WA_BOX_CHANGED;
+	}
+	return rc;
+}
+`
+
+// TestSetReadsTheBoxFirst: the box is set only when it still holds what the caller read, so a key
+// typed since is not written over. Setting it without that read is caught.
+func TestSetReadsTheBoxFirst(t *testing.T) {
+	assert.Empty(t, setValueViolations(setValueOK))
+	for name, c := range map[string]struct{ from, to string }{
+		"no read":           {"(rc = box_holds(el, old, &same)) == WA_OK", "1"},
+		"the read ignored":  {"rc = same ? ", "rc = true ? "},
+		"read of the wrong": {"box_holds(el, old, &same)", "box_holds(el, s, &same)"},
+	} {
+		assert.NotEmpty(t, setValueViolations(replaceOnce(t, setValueOK, c.from, c.to)), name)
 	}
 }

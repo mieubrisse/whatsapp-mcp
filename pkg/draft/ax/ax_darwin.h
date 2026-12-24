@@ -17,9 +17,11 @@ enum {
 	WA_BAD_TEXT = 4,
 	WA_AMBIGUOUS = 5,
 	WA_NO_MEMORY = 6,
+	WA_BOX_CHANGED = 7,
 };
 
 int wa_trusted(void);
+int wa_mic_in_use(bool *in_use);
 pid_t wa_pid_for_bundle(const char *bundle_id);
 
 AXUIElementRef wa_create_app(pid_t pid, float timeout_seconds);
@@ -29,7 +31,7 @@ int wa_first_window(AXUIElementRef app, AXUIElementRef *out);
 int wa_find(AXUIElementRef root, const char *identifier, AXUIElementRef *out);
 
 int wa_copy_string(AXUIElementRef el, const char *attribute, char **out);
-int wa_set_value(AXUIElementRef el, const char *utf8, long len);
+int wa_set_value(AXUIElementRef el, const char *was, long was_len, const char *utf8, long len);
 
 int wa_row_descriptions(AXUIElementRef list, char ***out, long *count);
 void wa_free_strings(char **strs, long count);
@@ -37,7 +39,7 @@ int wa_press_row(AXUIElementRef list, const char *description);
 int wa_scroll_row(AXUIElementRef list, const char *description);
 int wa_press_archived(AXUIElementRef list);
 int wa_press_archived_back(AXUIElementRef window);
-int wa_press_send(AXUIElementRef window, int *pressed);
+int wa_press_send(AXUIElementRef window, AXUIElementRef box, const char *utf8, long len, int *pressed);
 int wa_send_button_state(AXUIElementRef window, int *matches, int *truncated, int *is_button, int *pressable);
 
 // What archived_back_in_bar reads from each child of a navigation bar.

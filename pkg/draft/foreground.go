@@ -99,6 +99,18 @@ func (f *foreground) awayFor() (time.Duration, bool) {
 // app that cannot be determined may be), it records WhatsApp as seen in front
 // and returns the wording that says so; otherwise it returns "".
 func (e *Env) inFront() string {
+	switch front := e.lookAtFront(); front {
+	case "":
+		return "the frontmost app cannot be determined (it may be WhatsApp)"
+	case ax.BundleID:
+		return "WhatsApp is the frontmost app"
+	}
+	return ""
+}
+
+// lookAtFront asks which app is frontmost, "" if that cannot be determined,
+// and records WhatsApp as seen in front if it is, or may be, that app.
+func (e *Env) lookAtFront() string {
 	front := e.Frontmost()
 	inFront := front == ax.BundleID || front == ""
 	if e.front != nil {
@@ -109,13 +121,7 @@ func (e *Env) inFront() string {
 		}
 		e.front.checkedNow()
 	}
-	if !inFront {
-		return ""
-	}
-	if front == "" {
-		return "the frontmost app cannot be determined (it may be WhatsApp)"
-	}
-	return "WhatsApp is the frontmost app"
+	return front
 }
 
 func (e *Env) saveSettle() time.Duration {
@@ -123,6 +129,13 @@ func (e *Env) saveSettle() time.Duration {
 		return e.SaveSettle
 	}
 	return saveSettle
+}
+
+func (e *Env) frontQuiet() time.Duration {
+	if e.FrontQuiet > 0 {
+		return e.FrontQuiet
+	}
+	return frontQuiet
 }
 
 func (e *Env) savedRecheck() time.Duration {
@@ -137,16 +150,36 @@ func (e *Env) savedRecheck() time.Duration {
 // the Archived entry or its Back button, scrolling the chat list (and back),
 // setting the message box, and pressing the send button.
 //
-// It refuses while WhatsApp is, or may be, the frontmost app, however long the
-// Mac has been idle: the user may be reading a chat or typing in it, and a
-// chat switched or a message sent under them would surprise them, or send
-// their next typing to the wrong chat. It also refuses until WhatsApp has been
-// out of the foreground for saveSettle, so a saved draft the user just left
-// behind has time to be written before it is read. The message waits
-// (ErrInUse) rather than failing.
+// The first call of a send decides which rules hold for all of it. When
+// WhatsApp is the frontmost app then, the rules in infront.go do: here, that
+// the Mac has had no input for frontQuiet before the send, and none since, and
+// that no app is recording from a microphone.
+//
+// Otherwise it refuses once WhatsApp is the frontmost app: the user has just
+// come to it, to read or to type. It also refuses until WhatsApp has been out
+// of the foreground for saveSettle, so a saved draft the user just left behind
+// has time to be written before it is read.
+//
+// It always refuses when the frontmost app cannot be determined, since it may
+// be WhatsApp. The message waits (ErrInUse) rather than failing.
 func (e *Env) mayNavigate() error {
-	if which := e.inFront(); which != "" {
-		return mark(ErrInUse, fmt.Errorf("%s; messages are sent only while WhatsApp is in the background", which))
+	front := e.lookAtFront()
+	if e.try != nil && !e.try.decided {
+		if front == ax.BundleID && e.try.backgroundOnly {
+			return mark(ErrBackgroundOnly, errors.New("WhatsApp is the frontmost app, and this message could not be sent there, so it "+
+				"waits until WhatsApp is in the background"))
+		}
+		e.try.decided, e.try.start, e.try.inFront = true, time.Now(), front == ax.BundleID
+	}
+	switch {
+	case front == "":
+		return mark(ErrInUse, errors.New("the frontmost app cannot be determined (it may be WhatsApp), so nothing is sent"))
+	case front == ax.BundleID && e.startedInFront():
+		return e.userPaused()
+	case front == ax.BundleID:
+		return mark(ErrInUse, errors.New("WhatsApp is the frontmost app, and this send may go only while it is in the background"))
+	case e.startedInFront():
+		return mark(ErrInUse, errors.New("the user left WhatsApp while a message was being sent in front of them, so the send stopped"))
 	}
 	if e.front == nil {
 		return mark(ErrInUse, errors.New("when WhatsApp was last the frontmost app is not known, so nothing is sent"))

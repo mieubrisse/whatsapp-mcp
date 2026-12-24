@@ -195,9 +195,9 @@ func (q *Queue) pacing(ctx context.Context) (string, error) {
 
 // sendNext makes at most one send attempt: on the oldest queued message of
 // the first chat whose head may go. Messages to one chat go strictly in the
-// order queued. A head held up only by text in its own chat's box or saved
-// draft (ErrChatHasText) lets later messages to other chats go ahead; any
-// other wait holds up the whole queue.
+// order queued. A head held up for a reason of its own chat's alone
+// (onlyItsChatWaits: text in that chat's box, say) lets later messages to other
+// chats go ahead; any other wait holds up the whole queue.
 func (q *Queue) sendNext(ctx context.Context, s *Sender) error {
 	queued, err := q.list(ctx, `state = ?`, StateQueued)
 	if err != nil || len(queued) == 0 {
@@ -222,8 +222,8 @@ func (q *Queue) sendNext(ctx context.Context, s *Sender) error {
 			return nil
 		case errors.Is(err, errGone):
 			continue // canceled meanwhile
-		case errors.Is(err, ErrChatHasText):
-			continue // only this chat waits
+		case onlyItsChatWaits(err):
+			continue
 		case err != nil && waits(err):
 			return q.setReasons(ctx, queued[i+1:], held, waitReason(err))
 		}
@@ -280,40 +280,55 @@ func (q *Queue) attempt(ctx context.Context, s *Sender, e *entry) error {
 		return err
 	}
 	pressed := false
-	press := PressRecord{
+	try := &sendTry{backgroundOnly: q.frontStops[cur.id] >= maxFrontStops}
+	sendErr := s.sendAs(ctx, try, cur.chatID, cur.text, q.pressRecord(ctx, cur.id, &pressed))
+	stoppedByUser := try.stoppedByUser(sendErr)
+	switch {
+	case stoppedByUser:
+		q.frontStops[cur.id]++
+	case try.inFront && errors.Is(sendErr, ErrNoSendButton):
+		q.frontStops[cur.id] = maxFrontStops
+	}
+	// Record the result even if ctx has ended, so the row is never left
+	// mid-send by a server that is stopping.
+	if err := q.record(context.WithoutCancel(ctx), cur, sendErr, pressed, ctx.Err() != nil, stoppedByUser); err != nil {
+		return errors.Join(sendErr, fmt.Errorf("record message %d's send: %w", cur.id, err))
+	}
+	return sendErr
+}
+
+// pressRecord records the press of message id, which must be sending, in the
+// queue, and keeps pressed at whether that record stands. It works even if ctx
+// has ended.
+func (q *Queue) pressRecord(ctx context.Context, id int64, pressed *bool) PressRecord {
+	ctx = context.WithoutCancel(ctx)
+	return PressRecord{
 		Record: func() error {
-			res, err := q.db.ExecContext(context.WithoutCancel(ctx), `UPDATE messages SET pressed_at = ?
-				WHERE id = ? AND state = ? AND pressed_at = 0`, millis(q.now()), cur.id, StateSending)
+			res, err := q.db.ExecContext(ctx, `UPDATE messages SET pressed_at = ?
+				WHERE id = ? AND state = ? AND pressed_at = 0`, millis(q.now()), id, StateSending)
 			if err != nil {
 				return err
 			}
 			if n, err := res.RowsAffected(); err != nil || n != 1 {
-				return errors.Join(err, fmt.Errorf("message %d was not found sending, so the press was not recorded", cur.id))
+				return errors.Join(err, fmt.Errorf("message %d was not found sending, so the press was not recorded", id))
 			}
-			pressed = true
+			*pressed = true
 			return nil
 		},
 		// Nothing was pressed after all: the message may be tried again.
 		Undo: func() error {
-			res, err := q.db.ExecContext(context.WithoutCancel(ctx), `UPDATE messages SET pressed_at = 0
-				WHERE id = ? AND state = ?`, cur.id, StateSending)
+			res, err := q.db.ExecContext(ctx, `UPDATE messages SET pressed_at = 0
+				WHERE id = ? AND state = ?`, id, StateSending)
 			if err != nil {
 				return err
 			}
 			if n, err := res.RowsAffected(); err != nil || n != 1 {
-				return errors.Join(err, fmt.Errorf("message %d was not found sending", cur.id))
+				return errors.Join(err, fmt.Errorf("message %d was not found sending", id))
 			}
-			pressed = false
+			*pressed = false
 			return nil
 		},
 	}
-	sendErr := s.Send(ctx, cur.chatID, cur.text, press)
-	// Record the result even if ctx has ended, so the row is never left
-	// mid-send by a server that is stopping.
-	if err := q.record(context.WithoutCancel(ctx), cur, sendErr, pressed, ctx.Err() != nil); err != nil {
-		return errors.Join(sendErr, fmt.Errorf("record message %d's send: %w", cur.id, err))
-	}
-	return sendErr
 }
 
 // sentEarlier is the backstop against sending twice across tries. A message
@@ -342,8 +357,10 @@ func (q *Queue) sentEarlier(ctx context.Context, s *Sender, cur *entry) (bool, e
 
 // record stores the result of sending e. pressed is whether a press record
 // stands (Send takes it back only when nothing was pressed): while it does,
-// the message is never tried again, whatever the error.
-func (q *Queue) record(ctx context.Context, e *entry, sendErr error, pressed, stopped bool) error {
+// the message is never tried again, whatever the error. stopped is whether the
+// server is stopping, and stoppedByUser whether the user interrupted the send
+// in front of them (maxFrontStops bounds those).
+func (q *Queue) record(ctx context.Context, e *entry, sendErr error, pressed, stopped, stoppedByUser bool) error {
 	switch {
 	case sendErr == nil:
 		_, err := q.db.ExecContext(ctx, `UPDATE messages SET reason = ? WHERE id = ?`, reasonConfirming, e.id)
@@ -373,8 +390,9 @@ func (q *Queue) record(ctx context.Context, e *entry, sendErr error, pressed, st
 	// them, since it showed on other tries. A try counts towards
 	// maxSendAttempts when it failed for a reason other than waiting, or when
 	// it set the text and removed it, so the box is not written over and over.
+	// One the user interrupted in front does not count: they were only there.
 	attempts := e.attempts
-	if errors.Is(sendErr, errRemoved) || (!waits(sendErr) && !stopped) {
+	if !stoppedByUser && (errors.Is(sendErr, errRemoved) || (!waits(sendErr) && !stopped)) {
 		attempts++
 	}
 	switch {

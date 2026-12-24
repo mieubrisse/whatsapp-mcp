@@ -49,7 +49,7 @@ In scope is anything in this repository that could:
 - send a WhatsApp message that was not queued through `send_message`, or send one message more than once
 - send a message to a chat other than the one requested, or text other than the text queued
 - send, overwrite or erase text the user typed in a message box or saved draft
-- open a chat, set the message box or press send while WhatsApp is, or just was, the frontmost app
+- open a chat, set the message box or press send while WhatsApp is, or just was, the frontmost app, other than as [the safety model](https://github.com/swade1987/whatsapp-mcp/blob/main/docs/safety.md#while-whatsapp-is-in-front-of-you) allows
 - write to WhatsApp's database, which whatsapp-mcp opens read-only
 - leak message content, transcripts or the backup off your Mac
 - let message text defeat the server's untrusted-data framing, for example text that passes itself off as tool output or as the server's own instructions (prompt injection; the framing is in `pkg/commands/serve/tools.go`)
