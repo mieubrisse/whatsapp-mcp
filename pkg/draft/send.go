@@ -162,6 +162,10 @@ func New(s *store.Store, env Env) *Sender { return &Sender{chats: s, env: env} }
 // stops sooner at the end of the list, which is where it usually ends.
 const maxScrollSteps = 1500
 
+// titleRedraw is how long an unreadable title is read again before the
+// message's text is given up as left in the box.
+const titleRedraw = time.Second
+
 // lockWait bounds how long a send waits for the Accessibility lock.
 const lockWait = 30 * time.Second
 
@@ -1039,7 +1043,7 @@ func (s *Sender) removeOurs(ctx context.Context, ui UI, take *tryText, seen bool
 		return leaveFound(ui, take.name, cause)
 	}
 	u := &undo{s: s, ui: ui, take: take, cause: cause}
-	if err := stillOpen(ui, take.name); err != nil {
+	if err := s.stillOpenSoon(ctx, ui, take.name); err != nil {
 		return mark(ErrTextLeft, fmt.Errorf("%w. The text was set, but chat %q could not be confirmed open to remove it (%v), "+
 			"so it may still be in the message box of that chat, or of the chat the user switched to: ask the user to check "+
 			"both. It is never sent again", cause, take.name, err))
@@ -1192,12 +1196,30 @@ func boxHasText(name string) error {
 func stillOpen(ui UI, name string) error {
 	title, err := ui.ChatTitle()
 	if err != nil {
-		return uiError("re-check the open chat", err)
+		return mark(errTitleUnread, uiError("re-check the open chat", err))
+	}
+	if normalize(title) == "" {
+		return mark(errTitleUnread, errors.New("the open chat's title read as empty while sending"))
 	}
 	if normalize(title) != normalize(name) {
 		return fmt.Errorf("WhatsApp switched from chat %q to another chat while sending", name)
 	}
 	return nil
+}
+
+// stillOpenSoon is stillOpen, given a moment while the title cannot be read, as
+// when WhatsApp redraws its window. It is for taking text back out of the box,
+// which one missed read must not stop.
+func (s *Sender) stillOpenSoon(ctx context.Context, ui UI, name string) error {
+	for deadline := time.Now().Add(min(titleRedraw, s.env.Timeout)); ; {
+		err := stillOpen(ui, name)
+		if !errors.Is(err, errTitleUnread) || !time.Now().Before(deadline) {
+			return err
+		}
+		if err := sleep(ctx, s.env.PollEvery); err != nil {
+			return err
+		}
+	}
 }
 
 // openError explains a failure to reach WhatsApp at all.

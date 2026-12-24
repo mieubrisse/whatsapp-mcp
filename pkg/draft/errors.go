@@ -53,6 +53,9 @@ var (
 	// try put in the box is left there: it was emptied again, it never landed,
 	// or the try found the text already in the box and left it as it was.
 	errRemoved = errors.New("the text was removed from the message box")
+	// errTitleUnread: the open chat's title was missing, blank or unreadable,
+	// so which chat is open is not known.
+	errTitleUnread = errors.New("the open chat's title could not be read")
 	// errLeftBox: the text read back in the box and then left it without a
 	// press by the server, so the user may have sent it. Always also
 	// ErrMaybeSent.

@@ -393,7 +393,7 @@ func inWord(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }
 func (s *Sender) takeOutOurs(ctx context.Context, ui UI, name, ours string) (done, emptied bool) {
 	start := time.Now()
 	for ; time.Since(start) < s.env.Timeout; _ = sleep(ctx, s.env.PollEvery) {
-		if stillOpen(ui, name) != nil {
+		if s.stillOpenSoon(ctx, ui, name) != nil {
 			return false, false
 		}
 		box, err := ui.ComposerValue()
@@ -428,7 +428,7 @@ func (s *Sender) takeOutOurs(ctx context.Context, ui UI, name, ours string) (don
 // there all the same, the next try finds it as that chat's draft, and waits.
 func (s *Sender) tookOut(ctx context.Context, ui UI, name, ours, kept string) bool {
 	for deadline := time.Now().Add(s.env.Timeout); time.Now().Before(deadline); _ = sleep(ctx, s.env.PollEvery) {
-		if title, err := ui.ChatTitle(); err == nil && normalize(title) != normalize(name) {
+		if title, err := ui.ChatTitle(); err == nil && normalize(title) != "" && normalize(title) != normalize(name) {
 			return true
 		}
 		if box, err := ui.ComposerValue(); err == nil && (box == kept || len(placesOf(ours, box)) == 0) {

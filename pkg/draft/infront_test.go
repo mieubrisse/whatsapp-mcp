@@ -859,6 +859,26 @@ func TestInFrontBlankTitleIsNotAChat(t *testing.T) {
 	assert.Equal(t, nameSomebody, h.app.title)
 }
 
+// TestInFrontBlankTitleWithTheTextInTheBox: the header is redrawn while the message's text is in the
+// box, with the user at the mouse or not. The text is still taken out, and the user taken back.
+func TestInFrontBlankTitleWithTheTextInTheBox(t *testing.T) {
+	for _, idle := range []float64{0, 600} {
+		h := newFrontHarness(t, nameSomebody)
+		h.app.afterRead = atText(hello, 1, func(a *fakeApp) { a.blankTitles, h.idle = 3, idle })
+		err := h.send(idAlice, hello)
+		require.ErrorIs(t, err, errRemoved)
+		require.NotErrorIs(t, err, ErrTextLeft)
+		assert.Empty(t, h.app.composers[nameAlice])
+		assert.Equal(t, nameSomebody, h.app.title)
+	}
+	// Nor does a blank title mean that the user went elsewhere, when WhatsApp ignored the emptying.
+	h := newFrontHarness(t, nameAlice)
+	h.app.afterRead = atText(hello, 1, func(*fakeApp) { h.idle = 0 })
+	h.app.setFilter = func(string) string { h.app.blankTitles = 1; return hello }
+	h.app.beforeSet = func(a *fakeApp) { a.blankTitles = 0 }
+	require.ErrorIs(t, h.send(idAlice, hello), ErrTextLeft)
+}
+
 // TestInFrontVoiceNoteInTheMessagesChatIsNotLeft: the user starts one there just after the switch,
 // and the box still reads empty.
 func TestInFrontVoiceNoteInTheMessagesChatIsNotLeft(t *testing.T) {
