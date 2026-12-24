@@ -92,8 +92,10 @@ type fakeApp struct {
 	afterRead func(a *fakeApp)    // runs after each ComposerValue read, to simulate the user switching chats
 	errs      map[string]error    // injected errors, by op
 	nextID    int
-	titleN    int   // ChatTitle reads so far
-	titleFail error // returned by every ChatTitle read after the first
+	titleN    int // ChatTitle reads so far
+	// blankTitles is how many of the next ChatTitle reads give "" and no error.
+	blankTitles int
+	titleFail   error // returned by every ChatTitle read after the first
 	// restore is text WhatsApp restores into a chat's box when it opens, by
 	// title; it lands after restoreReads ComposerValue reads of that chat.
 	restore      map[string]string
@@ -208,6 +210,10 @@ func (u *fakeUI) ChatTitle() (string, error) {
 		if u.app.lag <= 0 {
 			u.app.title, u.app.pending = u.app.pending, ""
 		}
+	}
+	if u.app.blankTitles > 0 {
+		u.app.blankTitles--
+		return "", nil
 	}
 	if u.app.title == "" {
 		return "", fmt.Errorf("%w: no chat is open", ax.ErrNotFound)

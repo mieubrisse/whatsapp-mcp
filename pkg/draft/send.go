@@ -1129,7 +1129,7 @@ func (u *undo) empty(ctx context.Context) error {
 // emptiedInFront checks that the box, just emptied, no longer holds the text.
 // The user may already be typing in it, or have opened another chat.
 func (u *undo) emptiedInFront(ctx context.Context) error {
-	if !u.s.tookOut(ctx, u.ui, u.take.name, u.take.text) {
+	if !u.s.tookOut(ctx, u.ui, u.take.name, u.take.text, "") {
 		return u.left("the box still read back with it after it was emptied")
 	}
 	return u.removed(fmt.Sprintf("The text was taken back out of chat %q's message box", u.take.name))

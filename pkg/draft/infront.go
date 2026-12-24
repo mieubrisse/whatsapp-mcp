@@ -179,22 +179,11 @@ func checkFrontBox(ui UI) error {
 // back to, "" if none was left. A title returned with an error means the
 // switch may have happened anyway.
 func (s *Sender) openInFront(ctx context.Context, ui UI, chat *store.Chat) (back string, err error) {
-	title, err := ui.ChatTitle()
-	switch {
-	case err == nil && normalize(title) == normalize(chat.Name):
-		return "", nil
-	case errors.Is(err, ax.ErrNotFound):
-		// No chat is open, if there is no message box either. With one, the
-		// title was missed as the window was redrawn, and going on would leave
-		// the user in the message's chat with no way back.
-		if _, err := ui.ComposerValue(); !errors.Is(err, ax.ErrNotFound) {
-			return "", mark(ErrUnavailable, errors.New("WhatsApp is the frontmost app and the open chat's title cannot be read"))
-		}
-	case err != nil:
-		return "", uiError("read the open chat's title", err)
-	default:
-		back = title
+	title, err := frontTitle(ui)
+	if err != nil || normalize(title) == normalize(chat.Name) {
+		return "", err
 	}
+	back = title
 	row, err := frontRow(ui, chat.Name)
 	if err != nil {
 		return "", err
@@ -225,6 +214,31 @@ func (s *Sender) openInFront(ctx context.Context, ui UI, chat *store.Chat) (back
 		return back, uiError("open the chat", err)
 	}
 	return back, nil
+}
+
+// frontTitle returns the title of the chat open in front of the user, "" if no
+// chat is open. A title missed as WhatsApp redraws its window is an error:
+// taken for no chat, it would leave the user in the message's chat with no way
+// back to theirs.
+func frontTitle(ui UI) (string, error) {
+	title, err := ui.ChatTitle()
+	switch {
+	case errors.Is(err, ax.ErrNotFound):
+		// With no chat open there is no message box either.
+		if _, err := ui.ComposerValue(); !errors.Is(err, ax.ErrNotFound) {
+			return "", noTitle()
+		}
+		return "", nil
+	case err != nil:
+		return "", uiError("read the open chat's title", err)
+	case normalize(title) == "":
+		return "", noTitle()
+	}
+	return title, nil
+}
+
+func noTitle() error {
+	return mark(ErrUnavailable, errors.New("WhatsApp is the frontmost app and the open chat's title cannot be read"))
 }
 
 // wayBack refuses unless the open chat, titled title, can be opened again by a
@@ -267,10 +281,9 @@ func offScreen() error {
 
 // goBack opens the chat the user was reading again, after a send that switched
 // away from it, however that send ended. It does so only while the message's
-// chat is still the open one and its box reads empty, or it has none: text
-// there is the user's, or a message WhatsApp has not taken yet, and stays in
-// front of them.
-// It is best effort, and logs how it went.
+// chat is still the open one, its box reads empty or it has none, and nothing
+// records: text there is the user's, or a message WhatsApp has not taken yet,
+// and stays in front of them, as does a voice note under way. It is best effort, and logs how it went.
 func (s *Sender) goBack(ctx context.Context, ui UI, chat *store.Chat, back string) {
 	ctx = context.WithoutCancel(ctx) // a stopping server still goes back
 	start := time.Now()
@@ -278,7 +291,7 @@ func (s *Sender) goBack(ctx context.Context, ui UI, chat *store.Chat, back strin
 	// switched is whether the message's chat has been seen open.
 	for pressed, switched := false, false; time.Since(start) < s.env.Timeout; _ = sleep(ctx, s.env.PollEvery) {
 		title, err := ui.ChatTitle()
-		if err != nil {
+		if err != nil || normalize(title) == "" {
 			continue // the window is being redrawn
 		}
 		if normalize(title) == normalize(back) {
@@ -309,7 +322,7 @@ func (s *Sender) goBack(ctx context.Context, ui UI, chat *store.Chat, back strin
 		}
 		// The box is read last, straight before the press.
 		if !s.nothingToLeave(ui) {
-			result = "the message box is not empty"
+			result = "the message box is not empty, or an app is using the microphone"
 			continue
 		}
 		pressed = ui.PressChatRow(row) == nil
@@ -318,12 +331,15 @@ func (s *Sender) goBack(ctx context.Context, ui UI, chat *store.Chat, back strin
 	zap.L().Warn("did not go back to the chat the user was reading", zap.Int64("chat_id", chat.ID), zap.String("why", result))
 }
 
-// nothingToLeave reports whether the open chat's message box reads empty, or
-// the chat has none (a group the user has left, or where only admins write)
-// and no voice note can be under way in its place.
+// nothingToLeave reports whether no voice note can be under way in the open
+// chat, and its message box reads empty, or it has none (a group the user has
+// left, or where only admins write). The box is read last.
 func (s *Sender) nothingToLeave(ui UI) bool {
+	if s.env.notSpeaking() != nil {
+		return false
+	}
 	box, err := ui.ComposerValue()
-	return err == nil && box == "" || errors.Is(err, ax.ErrNotFound) && s.env.notSpeaking() == nil
+	return err == nil && box == "" || errors.Is(err, ax.ErrNotFound)
 }
 
 // withoutOurs returns box with ours taken out of it, where it stands in it
@@ -400,22 +416,22 @@ func (s *Sender) takeOutOurs(ctx context.Context, ui UI, name, ours string) (don
 		case err != nil:
 			return false, false
 		}
-		return s.tookOut(ctx, ui, name, ours), false
+		return s.tookOut(ctx, ui, name, ours, theirs), false
 	}
 	return false, false
 }
 
 // tookOut waits, after a set in front that took the message's text out of the
-// box, for the box to read back without it, whatever the user has typed in it
-// by then. Once they have opened another chat there is nothing more to read:
+// box, for the box to read back as what was kept, or without the message's
+// text, whatever the user has typed in it by then. Once they have opened another chat there is nothing more to read:
 // the set found the box as it was last read and went through. Should the text be
 // there all the same, the next try finds it as that chat's draft, and waits.
-func (s *Sender) tookOut(ctx context.Context, ui UI, name, ours string) bool {
+func (s *Sender) tookOut(ctx context.Context, ui UI, name, ours, kept string) bool {
 	for deadline := time.Now().Add(s.env.Timeout); time.Now().Before(deadline); _ = sleep(ctx, s.env.PollEvery) {
 		if title, err := ui.ChatTitle(); err == nil && normalize(title) != normalize(name) {
 			return true
 		}
-		if box, err := ui.ComposerValue(); err == nil && len(placesOf(ours, box)) == 0 {
+		if box, err := ui.ComposerValue(); err == nil && (box == kept || len(placesOf(ours, box)) == 0) {
 			return true
 		}
 	}

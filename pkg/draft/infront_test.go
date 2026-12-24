@@ -616,10 +616,13 @@ func TestInFrontUserSwitchesStraightBeforeTheSet(t *testing.T) {
 }
 
 // countRead is how many times a's message box has been read.
-func countRead(a *fakeApp) int {
+func countRead(a *fakeApp) int { return countOpLocked(a, "ComposerValue") }
+
+// countOpLocked is how many times op ran on a, for hooks that run with a's lock held.
+func countOpLocked(a *fakeApp, op string) int {
 	n := 0
 	for _, c := range a.log {
-		if c.op == "ComposerValue" {
+		if c.op == op {
 			n++
 		}
 	}
@@ -782,6 +785,7 @@ func TestInFrontTypingStraightAfterTheTextIsTakenOut(t *testing.T) {
 	for name, c := range map[string]struct{ text, beside, then, want string }{
 		"emptied":                 {hello, "", "n", "n"},
 		"beside theirs":           {hello, "!", "?", "!?"},
+		"theirs is the same":      {"👍", "👍", "", "👍"},
 		"theirs has it in a word": {"hi", " this", "!", " this!"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -835,6 +839,33 @@ func TestInFrontMissedTitleOpensNothing(t *testing.T) {
 	err := h.send(idAlice, "x")
 	require.ErrorIs(t, err, ErrUnavailable)
 	assert.False(t, h.navigated())
+}
+
+// TestInFrontBlankTitleIsNotAChat: a title that reads as "" for a moment is a header being redrawn. It
+// is neither a chat to go back to nor one the user has opened.
+func TestInFrontBlankTitleIsNotAChat(t *testing.T) {
+	h := newFrontHarness(t, nameSomebody)
+	h.app.blankTitles = 1
+	require.ErrorIs(t, h.send(idAlice, "x"), ErrUnavailable)
+	assert.False(t, h.navigated())
+
+	h = newFrontHarness(t, nameSomebody)
+	h.app.onPress = func(a *fakeApp) {
+		if countOpLocked(a, opPress) == 1 {
+			h.idle, a.blankTitles = 0, 3
+		}
+	}
+	require.ErrorIs(t, h.send(idAlice, "x"), ErrInUse)
+	assert.Equal(t, nameSomebody, h.app.title)
+}
+
+// TestInFrontVoiceNoteInTheMessagesChatIsNotLeft: the user starts one there just after the switch,
+// and the box still reads empty.
+func TestInFrontVoiceNoteInTheMessagesChatIsNotLeft(t *testing.T) {
+	h := newFrontHarness(t, nameSomebody)
+	h.app.onPress = func(*fakeApp) { h.mic, h.idle = true, 0 }
+	require.ErrorIs(t, h.send(idAlice, "x"), ErrInUse)
+	assert.Equal(t, []string{nameAlice}, h.opens())
 }
 
 // TestInFrontTextInTheOpenBoxHoldsUpEveryMessage: a message to that same chat included, before
