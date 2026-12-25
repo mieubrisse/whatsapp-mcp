@@ -1005,6 +1005,112 @@ func TestTitleMatchIgnoresDirectionMarks(t *testing.T) {
 	assert.False(t, h.app.called(opSet))
 }
 
+// idOwn is the user's chat with themselves, which addOwnChat adds.
+const idOwn int64 = 10
+
+// The user's own number, and the title WhatsApp gives their chat with
+// themselves.
+const (
+	ownPhone = "447700900010"
+	ownTitle = "My notes (You)"
+)
+
+// addOwnChat gives the fake WhatsApp the user's chat with themselves, titled
+// title.
+func (h *harness) addOwnChat(title string) {
+	h.chats.chats[idOwn] = store.Chat{ID: idOwn, Name: lrm + "You", Type: store.TypeDirect}
+	h.chats.phones[idOwn] = ownPhone
+	h.app.linkTitle[ownPhone] = title
+	h.app.mainRows = append(h.app.mainRows, title)
+}
+
+func TestOwnChatIsSentToUnderItsTitle(t *testing.T) {
+	cases := []struct {
+		name, title string
+		open        bool // the chat is already the open one
+	}{
+		{"opened by link", ownTitle, false},
+		{"already open", ownTitle, true},
+		{"direction mark in the title", lrm + ownTitle, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.addOwnChat(c.title)
+			if c.open {
+				h.app.title = c.title
+			}
+			require.NoError(t, h.send(idOwn, "x"))
+			assert.Equal(t, 1, h.recorded)
+			assert.True(t, h.app.called(opSend))
+			assert.Equal(t, c.title, h.app.title)
+		})
+	}
+}
+
+// With WhatsApp in front, the user's own chat is opened by its row, and the
+// chat they were reading is opened again.
+func TestOwnChatInFrontIsOpenedByItsRow(t *testing.T) {
+	h := newFrontHarness(t, nameSomebody)
+	h.addOwnChat(ownTitle)
+	require.NoError(t, h.send(idOwn, "x"))
+	assert.True(t, h.app.called(opSend))
+	assert.False(t, h.app.called("OpenLink"))
+	assert.Equal(t, nameSomebody, h.app.title)
+}
+
+// A title that only looks like the user's own chat is another chat: nothing is
+// set in it.
+func TestOwnChatTitleIsMatchedExactly(t *testing.T) {
+	for _, title := range []string{"Bob (You)", "My notes", "My notes (you)", ownTitle + " 2", "Not " + ownTitle, "You", "(You)"} {
+		t.Run(title, func(t *testing.T) {
+			h := newHarness(t)
+			h.addOwnChat(title)
+			err := h.send(idOwn, "x")
+			require.ErrorContains(t, err, "did not open")
+			assert.False(t, h.app.called(opSet))
+		})
+	}
+}
+
+// Only the user's own chat gets that title. Any other chat is refused when the
+// window shows its name with "(You)" added, or the user's own chat.
+func TestOtherChatsTitledYouAreRefused(t *testing.T) {
+	const phone = "447700900011"
+	cases := []struct {
+		name string
+		chat store.Chat
+	}{
+		{"another person", store.Chat{Name: "Bob", Type: store.TypeDirect}},
+		{"a contact saved as You", store.Chat{Name: "You", Type: store.TypeDirect}},
+		{"a group with the own chat's name", store.Chat{Name: lrm + "You", Type: store.TypeGroup}},
+	}
+	for _, c := range cases {
+		for _, title := range []string{normalize(c.chat.Name) + " (You)", ownTitle} {
+			t.Run(c.name+" shown as "+title, func(t *testing.T) {
+				h := newHarness(t)
+				c.chat.ID = idOwn
+				h.chats.chats[idOwn] = c.chat
+				h.chats.phones[idOwn] = phone
+				h.app.linkTitle[phone] = title
+				err := h.send(idOwn, "x")
+				require.ErrorContains(t, err, "did not open")
+				assert.False(t, h.app.called(opSet))
+			})
+		}
+	}
+}
+
+func TestOwnChatSharingItsTitleIsRefused(t *testing.T) {
+	h := newHarness(t)
+	h.addOwnChat(ownTitle)
+	h.chats.chats[11] = store.Chat{ID: 11, Name: ownTitle, Type: store.TypeGroup}
+	err := h.send(idOwn, "x")
+	require.ErrorIs(t, err, ErrCannotSend)
+	require.ErrorContains(t, err, "are all named")
+	assert.Empty(t, h.app.ops(), "WhatsApp is not touched")
+}
+
 func TestArchivedGroupPressesArchivedThenRow(t *testing.T) {
 	h := newHarness(t)
 	err := h.send(idOldGroup, "x")
