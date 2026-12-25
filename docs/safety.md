@@ -104,7 +104,7 @@ How a message is sent
 
 A message that lands in the wrong chat, goes twice, overwrites something you typed, or takes your typing into another chat is worse than one that waits. So the server checks first, and waits or gives up at the first doubt. `Sender.Send` in `pkg/draft/send.go` makes one attempt, in this order, stopping at the first check that fails:
 
-1. Resolve the chat. Refuse an empty text, a status or broadcast session, an unnamed chat, or a name another chat shares.
+1. Resolve the chat. Refuse an empty text, a status or broadcast session, an unnamed chat, or a name another chat shares. WhatsApp's database calls your chat with yourself "You", but its window titles it with the name you saved your own number under, then "(You)"; for that one chat the server expects exactly that title from here on, and refuses if another chat has that name.
 2. Reach WhatsApp through Accessibility. Refuse if it has no window or is not showing its chat list (locked).
 3. See which app is frontmost (`mayNavigate` in `pkg/draft/foreground.go`), which decides the rules for the whole attempt. If it cannot be determined, refuse. If it is WhatsApp, the stricter rules under [While WhatsApp is in front of you](#while-whatsapp-is-in-front-of-you) hold from here on. Otherwise refuse if WhatsApp was frontmost in the last 10 seconds, or the server has not watched which app is frontmost without a break for those 10 seconds (see [Watching the foreground](#watching-the-foreground)), and stop if WhatsApp comes to the front later on.
 4. Take the cross-process lock, and repeat checks 2 and 3 under it.

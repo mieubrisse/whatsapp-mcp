@@ -474,6 +474,10 @@ type fakeChats struct {
 	// afterSaved runs after each SavedDraft read, to model WhatsApp writing a
 	// saved draft late.
 	afterSaved func(f *fakeChats, id int64)
+	// saved is the address book, names by JID; savedErr is returned by every
+	// lookup in it.
+	saved    map[string]string
+	savedErr error
 }
 
 // fakeMsg is one message in fakeChats.
@@ -531,6 +535,10 @@ func (f *fakeChats) PhoneNumber(_ context.Context, id int64) (string, error) {
 		return p, nil
 	}
 	return "", store.ErrNoPhone
+}
+
+func (f *fakeChats) SavedName(_ context.Context, jid string) (string, error) {
+	return f.saved[jid], f.savedErr
 }
 
 func (f *fakeChats) SavedDraft(_ context.Context, id int64) (string, error) {
@@ -1003,6 +1011,126 @@ func TestTitleMatchIgnoresDirectionMarks(t *testing.T) {
 	err = h.send(idMarked, "x")
 	require.Error(t, err)
 	assert.False(t, h.app.called(opSet))
+}
+
+// idOwn is the user's chat with themselves, which addOwnChat adds.
+const idOwn int64 = 10
+
+// The user's own number, the name they saved it under, and the title WhatsApp
+// gives their chat with themselves.
+const (
+	ownPhone = "447700900010"
+	ownJID   = ownPhone + "@s.whatsapp.net"
+	ownSaved = "Jotter"
+	ownTitle = ownSaved + " (You)"
+)
+
+// addOwnChat gives the fake WhatsApp the user's chat with themselves, titled
+// title, and the store the name saved for their number ("" for none).
+func (h *harness) addOwnChat(saved, title string) {
+	h.chats.chats[idOwn] = store.Chat{ID: idOwn, Name: lrm + "You", JID: ownJID, Type: store.TypeDirect}
+	h.chats.phones[idOwn] = ownPhone
+	h.chats.saved = map[string]string{ownJID: saved}
+	h.app.linkTitle[ownPhone] = title
+	h.app.mainRows = append(h.app.mainRows, title)
+}
+
+func TestOwnChatIsSentToUnderItsTitle(t *testing.T) {
+	cases := []struct {
+		name, saved, title string
+		open               bool // the chat is already the open one
+	}{
+		{"opened by link", ownSaved, ownTitle, false},
+		{"already open", ownSaved, ownTitle, true},
+		{"direction marks in the title", ownSaved, lrm + ownSaved + " (" + lrm + "You)", false},
+		{"no saved name: titled as the database has it", "", lrm + "You", false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.addOwnChat(c.saved, c.title)
+			if c.open {
+				h.app.title = c.title
+			}
+			require.NoError(t, h.send(idOwn, "x"))
+			assert.Equal(t, 1, h.recorded)
+			assert.True(t, h.app.called(opSend))
+			assert.Equal(t, c.title, h.app.title)
+		})
+	}
+}
+
+// With WhatsApp in front, the user's own chat is opened by its row, and the
+// chat they were reading is opened again.
+func TestOwnChatInFrontIsOpenedByItsRow(t *testing.T) {
+	h := newFrontHarness(t, nameSomebody)
+	h.addOwnChat(ownSaved, ownTitle)
+	require.NoError(t, h.send(idOwn, "x"))
+	assert.True(t, h.app.called(opSend))
+	assert.False(t, h.app.called("OpenLink"))
+	assert.Equal(t, nameSomebody, h.app.title)
+}
+
+// A title that only looks like the user's own chat is another chat: nothing is
+// set in it.
+func TestOwnChatTitleIsMatchedExactly(t *testing.T) {
+	for _, title := range []string{"Bob (You)", ownSaved, ownSaved + " (you)", ownTitle + " 2", "Not " + ownTitle, "You", "(You)"} {
+		t.Run(title, func(t *testing.T) {
+			h := newHarness(t)
+			h.addOwnChat(ownSaved, title)
+			err := h.send(idOwn, "x")
+			require.ErrorContains(t, err, "did not open")
+			assert.False(t, h.app.called(opSet))
+		})
+	}
+}
+
+// Only the user's own chat gets the title with "(You)". Another person's chat
+// whose window shows its name with "(You)" added is refused, whatever the
+// address book says, as is a contact the user saved as plain "You".
+func TestOtherChatsTitledYouAreRefused(t *testing.T) {
+	const bobJID = "447700900011@s.whatsapp.net"
+	cases := []struct {
+		name string
+		chat store.Chat
+	}{
+		{"another person", store.Chat{Name: "Bob", Type: store.TypeDirect}},
+		{"a contact saved as You", store.Chat{Name: "You", Type: store.TypeDirect}},
+		{"a group with the own chat's name", store.Chat{Name: lrm + "You", Type: store.TypeGroup}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHarness(t)
+			c.chat.ID, c.chat.JID = idOwn, bobJID
+			h.chats.chats[idOwn] = c.chat
+			h.chats.phones[idOwn] = "447700900011"
+			h.chats.saved = map[string]string{bobJID: "Bob"}
+			h.app.linkTitle["447700900011"] = "Bob (You)"
+			err := h.send(idOwn, "x")
+			require.ErrorContains(t, err, "did not open")
+			assert.False(t, h.app.called(opSet))
+		})
+	}
+}
+
+func TestOwnChatSharingItsTitleIsRefused(t *testing.T) {
+	h := newHarness(t)
+	h.addOwnChat(ownSaved, ownTitle)
+	h.chats.chats[11] = store.Chat{ID: 11, Name: ownTitle, Type: store.TypeGroup}
+	err := h.send(idOwn, "x")
+	require.ErrorIs(t, err, ErrCannotSend)
+	require.ErrorContains(t, err, "chat 11 has that name too")
+	assert.Empty(t, h.app.ops(), "WhatsApp is not touched")
+}
+
+func TestOwnChatWaitsWhenTheAddressBookCannotBeRead(t *testing.T) {
+	h := newHarness(t)
+	h.addOwnChat(ownSaved, ownTitle)
+	h.chats.savedErr = errors.New("database is locked")
+	err := h.send(idOwn, "x")
+	require.ErrorContains(t, err, "database is locked")
+	require.NotErrorIs(t, err, ErrCannotSend)
+	assert.Empty(t, h.app.ops(), "WhatsApp is not touched")
 }
 
 func TestArchivedGroupPressesArchivedThenRow(t *testing.T) {

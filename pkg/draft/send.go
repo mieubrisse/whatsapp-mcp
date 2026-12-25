@@ -143,6 +143,8 @@ type chats interface {
 	SavedDraft(ctx context.Context, chatID int64) (string, error)
 	LatestMessageID(ctx context.Context, chatID int64) (int64, error)
 	OutgoingTexts(ctx context.Context, chatID, afterID int64) ([]string, error)
+	// SavedName is used only for the title of the user's own chat (withOwnTitle).
+	SavedName(ctx context.Context, jid string) (string, error)
 }
 
 // Sender sends messages. It is safe for concurrent use; sends are serialized
@@ -390,7 +392,43 @@ func (s *Sender) resolve(ctx context.Context, chatID int64) (store.Chat, error) 
 		return store.Chat{}, mark(ErrCannotSend, fmt.Errorf("chats %s are all named %q, so WhatsApp's title cannot tell them apart; "+
 			"refusing rather than guessing. Ask the user to send it themselves or rename one", strings.Join(ids, ", "), chat.Name))
 	}
-	return chat, nil
+	return s.withOwnTitle(ctx, &chat)
+}
+
+// ownChatName is the name WhatsApp's database gives the user's chat with
+// themselves. The mark in front is WhatsApp's own: a contact the user saved as
+// "You" has none.
+const ownChatName = string(leftToRightMark) + "You"
+
+// withOwnTitle returns chat, renamed to the title WhatsApp shows when it is
+// the user's chat with themselves and they saved their own number under a
+// name: that name, then " (You)". From there on every check compares with that
+// one title, as exactly as for any other chat. A title another chat has too is
+// refused, as for any name two chats share. Every other chat, and the user's
+// own when no one name is saved for it, keeps its name.
+func (s *Sender) withOwnTitle(ctx context.Context, chat *store.Chat) (store.Chat, error) {
+	own := *chat
+	if own.Type != store.TypeDirect || own.Name != ownChatName {
+		return own, nil
+	}
+	saved, err := s.chats.SavedName(ctx, own.JID)
+	if err != nil {
+		return store.Chat{}, fmt.Errorf("look up the name saved for chat %d: %w", own.ID, err)
+	}
+	if normalize(saved) == "" {
+		return own, nil
+	}
+	own.Name = normalize(saved) + " (" + normalize(ownChatName) + ")"
+	named, err := s.chatsNamed(ctx, own.Name)
+	if err != nil {
+		return store.Chat{}, fmt.Errorf("check chat %d's title is unique: %w", own.ID, err)
+	}
+	if len(named) > 0 {
+		return store.Chat{}, mark(ErrCannotSend, fmt.Errorf("chat %d is the user's own, which WhatsApp titles %q, and chat %d "+
+			"has that name too, so the title cannot tell them apart; refusing rather than guessing. Ask the user to send it "+
+			"themselves or rename the other chat", own.ID, own.Name, named[0].ID))
+	}
+	return own, nil
 }
 
 // guard refuses when WhatsApp has no window, is not showing its chat list

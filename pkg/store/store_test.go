@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -388,4 +389,32 @@ func TestLatestMessageIDAndOutgoingTexts(t *testing.T) {
 	texts, err = s.OutgoingTexts(ctx, storetest.ChatDirect, 0)
 	require.NoError(t, err)
 	require.Empty(t, texts)
+}
+
+func TestSavedName(t *testing.T) {
+	dir := storetest.Build(t)
+	db, err := sql.Open("sqlite", filepath.Join(dir, "ContactsV2.sqlite"))
+	require.NoError(t, err)
+	_, err = db.ExecContext(context.Background(), `INSERT INTO ZWAADDRESSBOOKCONTACT VALUES
+		(50, 'Carol', '50@lid', NULL, NULL), (51, 'Carol', '50@lid', NULL, NULL),
+		(52, 'Dan', '52@lid', NULL, NULL), (53, 'Daniel', '52@lid', NULL, NULL),
+		(54, '', '54@lid', NULL, NULL), (55, NULL, '54@lid', NULL, NULL)`)
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+	s, err := Open(dir)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = s.Close() })
+
+	for jid, want := range map[string]string{
+		"123@lid":                     nameBob, // by private ID
+		"447700900123@s.whatsapp.net": nameBob, // by phone JID
+		"50@lid":                      "Carol", // saved twice under one name
+		"52@lid":                      "",      // two names: neither is known to be the one shown
+		"54@lid":                      "",
+		"nobody@lid":                  "",
+	} {
+		got, err := s.SavedName(context.Background(), jid)
+		require.NoError(t, err)
+		require.Equal(t, want, got, jid)
+	}
 }
