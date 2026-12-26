@@ -84,7 +84,7 @@ waiting for WhatsApp: this server may not use <permission>: grant <permission> t
 With `--stdio`:
 
 ```text
-waiting for WhatsApp: this server may not use <permission>: grant <permission> to the app that runs your MCP client (System Settings > Privacy & Security > <permission>), and restart it; the message waits until then
+waiting for WhatsApp: this server may not use <permission>: grant <permission> to the app that runs your MCP client (System Settings > Privacy & Security > <permission>) and restart it; the message waits until then
 ```
 
 `<permission>` is System & App Protection Override on macOS 27.3 and later, and Accessibility before. If the server cannot read the macOS version, it reads "System & App Protection Override (called Accessibility before macOS 27.3)".
@@ -369,7 +369,7 @@ Sending
 | `waiting for WhatsApp: WhatsApp is not running; ...` | Open the WhatsApp app for Mac. |
 | `waiting for WhatsApp: WhatsApp has no window open: ...` | Open a WhatsApp window (Window menu, or its Dock icon). It can stay behind other windows. |
 | `waiting for WhatsApp: WhatsApp isn't showing its chat list (it may be locked or on another screen); ...` | Unlock WhatsApp if you use Lock App, and go back to the main chat list. |
-| `waiting for WhatsApp: this server may not use Accessibility: ...` | Grant Accessibility to the app that runs the server, and restart it. See [the configuration guide](configuration.md#macos-permissions). |
+| `waiting for WhatsApp: this server may not use <permission>: ...` | Grant the permission the message names to the program it names. See [Messages wait: the permission to send is missing](#messages-wait-the-permission-to-send-is-missing). |
 | `waiting for WhatsApp: WhatsApp's window closed while sending ...` | Open a WhatsApp window. |
 | `try <n> of 3 failed, and it is tried again: ...` | WhatsApp did not cooperate on one try, for example it did not open the chat in time. Nothing was pressed. After three tries it fails with the reason. |
 | `queued` for a long time with no reason that applies | Check that a server is running: the queue is worked by the `serve` process. Over stdio, that means an open MCP client session. |

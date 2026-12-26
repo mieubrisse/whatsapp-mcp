@@ -1,7 +1,7 @@
 Verifying a release
 ===================
 
-whatsapp-mcp reads your messages and places drafts in WhatsApp, so the binary you run should be the one this repository built and nothing else. The checks below let you confirm that from the release files themselves, so a download that was tampered with or swapped on the release page fails them. You still rely on GitHub and Sigstore, whose services issue and record the signatures.
+whatsapp-mcp reads your messages and sends the ones your assistant queues, so the binary you run should be the one this repository built and nothing else. The checks below let you confirm that from the release files themselves, so a download that was tampered with or swapped on the release page fails them. You still rely on GitHub and Sigstore, whose services issue and record the signatures.
 
 Each release is built by the `goreleaser` job in [`.github/workflows/release.yml`](https://github.com/swade1987/whatsapp-mcp/blob/main/.github/workflows/release.yml), configured by [`.goreleaser.yml`](https://github.com/swade1987/whatsapp-mcp/blob/main/.goreleaser.yml). It publishes:
 
