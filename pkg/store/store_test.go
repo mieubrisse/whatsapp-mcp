@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -22,6 +23,24 @@ const (
 func open(t *testing.T) *Store {
 	t.Helper()
 	s, err := Open(storetest.Build(t))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = s.Close() })
+	return s
+}
+
+// openWith opens a fixture copy after running stmts against its chat database, so a test can add
+// rows without changing the shared fixture or its counts.
+func openWith(t *testing.T, stmts ...string) *Store {
+	t.Helper()
+	dir := storetest.Build(t)
+	db, err := sql.Open("sqlite", filepath.Join(dir, "ChatStorage.sqlite"))
+	require.NoError(t, err)
+	for _, q := range stmts {
+		_, err = db.ExecContext(context.Background(), q)
+		require.NoError(t, err, q)
+	}
+	require.NoError(t, db.Close())
+	s, err := Open(dir)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = s.Close() })
 	return s
@@ -62,10 +81,10 @@ func TestListChatsNewestFirstAndArchivedFilter(t *testing.T) {
 	for _, c := range chats {
 		names = append(names, c.Name)
 	}
-	require.Equal(t, []string{"Pinned", nameAlice, "Team", "Blob", nameBob, "Carol", "Dave"}, names)
-	require.Equal(t, TypeDirect, chats[1].Type)
-	require.Equal(t, TypeGroup, chats[2].Type)
-	require.Equal(t, 2, chats[1].Unread)
+	require.Equal(t, []string{"Blob", nameBob, "Carol", "Dave", "Pinned", "Team", nameAlice}, names)
+	require.Equal(t, TypeDirect, chatByName(t, chats, nameAlice).Type)
+	require.Equal(t, TypeGroup, chatByName(t, chats, "Team").Type)
+	require.Equal(t, 2, chatByName(t, chats, nameAlice).Unread)
 
 	all, err := s.ListChats(ctx, ChatFilter{IncludeArchived: true})
 	require.NoError(t, err)
@@ -271,15 +290,106 @@ func chatByName(t *testing.T, chats []Chat, name string) Chat {
 	return Chat{}
 }
 
-func TestPinnedChatsComeFirstWithTheirRealLastMessage(t *testing.T) {
+// TestPinnedChatsAreOrderedByTheirRealLastMessage: WhatsApp stores a pinned chat's ZLASTMESSAGEDATE
+// far in the future, but the fixture's pinned chat last had a message older than Blob's and Dave's,
+// so a small limit must return those two and not the pinned chat. Bob and Carol have no last message
+// row but a ZLASTMESSAGEDATE, which is the time they show, so they sort by it.
+func TestPinnedChatsAreOrderedByTheirRealLastMessage(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+
+	two, err := s.ListChats(ctx, ChatFilter{Limit: 2})
+	require.NoError(t, err)
+	require.Len(t, two, 2)
+	require.Equal(t, "Blob", two[0].Name)
+	require.Equal(t, nameBob, two[1].Name)
+
+	// The pinned chat sits after every chat with a newer last message and before every older one.
+	everyone, err := s.ListChats(ctx, ChatFilter{})
+	require.NoError(t, err)
+	pinnedAt := indexOf(chatNames(everyone), "Pinned")
+	require.GreaterOrEqual(t, pinnedAt, 0)
+	require.True(t, everyone[pinnedAt].Pinned)
+	for i, c := range everyone {
+		switch {
+		case c.LastTime.After(everyone[pinnedAt].LastTime):
+			require.Less(t, i, pinnedAt, "%s is newer than Pinned", c.Name)
+		case c.LastTime.Before(everyone[pinnedAt].LastTime):
+			require.Greater(t, i, pinnedAt, "%s is older than Pinned", c.Name)
+		}
+	}
+
+	// The times a client sees must never be out of order.
+	for i := 1; i < len(everyone); i++ {
+		require.False(t, everyone[i].LastTime.After(everyone[i-1].LastTime), "%s (%v) is listed after %s (%v)",
+			everyone[i].Name, everyone[i].LastTime, everyone[i-1].Name, everyone[i-1].LastTime)
+	}
+
+	// FindChats follows the same order. "e" matches several chat names, including these four.
+	found, err := s.FindChats(ctx, "e")
+	require.NoError(t, err)
+	var names []string
+	for _, c := range found {
+		names = append(names, c.Name)
+	}
+	require.GreaterOrEqual(t, indexOf(names, "Pinned"), 0, "FindChats should match the pinned chat")
+	require.Less(t, indexOf(names, "Blob"), indexOf(names, "Pinned"))
+	require.Less(t, indexOf(names, "Dave"), indexOf(names, "Pinned"))
+	require.Less(t, indexOf(names, "Pinned"), indexOf(names, "Team"))
+}
+
+func chatNames(chats []Chat) []string {
+	var names []string
+	for _, c := range chats {
+		names = append(names, c.Name)
+	}
+	return names
+}
+
+// TestChatsWithNoTimeComeLastAndTiesKeepZPKOrder: a pinned chat with no last message and a chat with
+// no time at all come after every chat that has a time, higher Z_PK first, and two chats whose last
+// messages share a time are listed higher Z_PK first, by both ListChats and FindChats.
+func TestChatsWithNoTimeComeLastAndTiesKeepZPKOrder(t *testing.T) {
+	s := openWith(t,
+		`INSERT INTO ZWACHATSESSION (Z_PK, ZARCHIVED, ZSESSIONTYPE, ZLASTMESSAGEDATE, ZCONTACTJID, ZPARTNERNAME, ZLASTMESSAGE)
+		 VALUES (49, 0, 0, NULL, '447700900049@s.whatsapp.net', 'Zed Neither', NULL),
+		        (50, 0, 0, 900000000000, '447700900050@s.whatsapp.net', 'Zed PinnedEmpty', NULL),
+		        (51, 0, 0, 1, '447700900051@s.whatsapp.net', 'Zed TieA', 90),
+		        (52, 0, 0, 1, '447700900052@s.whatsapp.net', 'Zed TieB', 91)`,
+		`INSERT INTO ZWAMESSAGE (Z_PK, ZISFROMME, ZMESSAGETYPE, ZCHATSESSION, ZMESSAGEDATE, ZTEXT)
+		 VALUES (90, 0, 0, 51, 450000000, 'tie a'), (91, 0, 0, 52, 450000000, 'tie b')`)
+	ctx := context.Background()
+
+	listed, err := s.ListChats(ctx, ChatFilter{})
+	require.NoError(t, err)
+	names := chatNames(listed)
+	require.Equal(t, []string{"Zed PinnedEmpty", "Zed Neither"}, names[len(names)-2:])
+	require.True(t, listed[len(listed)-2].Pinned)
+	tieB := indexOf(names, "Zed TieB")
+	require.Equal(t, tieB+1, indexOf(names, "Zed TieA"), "equal times: higher Z_PK first")
+
+	found, err := s.FindChats(ctx, "Zed")
+	require.NoError(t, err)
+	require.Equal(t, []string{"Zed TieB", "Zed TieA", "Zed PinnedEmpty", "Zed Neither"}, chatNames(found))
+}
+
+func indexOf(names []string, name string) int {
+	for i, n := range names {
+		if n == name {
+			return i
+		}
+	}
+	return -1
+}
+
+func TestPinnedChatsKeepTheirRealLastMessage(t *testing.T) {
 	chats, err := open(t).ListChats(context.Background(), ChatFilter{})
 	require.NoError(t, err)
 
-	pinned := chats[0]
-	require.Equal(t, "Pinned", pinned.Name)
+	pinned := chatByName(t, chats, "Pinned")
 	require.True(t, pinned.Pinned)
 	require.Equal(t, "pinned real", pinned.LastMessage)
-	require.Equal(t, time.Unix(750000000+appleEpochOffset, 0).UTC(), pinned.LastTime)
+	require.Equal(t, time.Unix(300000000+appleEpochOffset, 0).UTC(), pinned.LastTime)
 
 	require.False(t, chatByName(t, chats, nameAlice).Pinned)
 }

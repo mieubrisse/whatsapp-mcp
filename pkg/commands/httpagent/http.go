@@ -17,8 +17,10 @@ import (
 
 	"github.com/urfave/cli/v2"
 
+	"github.com/swade1987/whatsapp-mcp/pkg/commands/headers"
 	"github.com/swade1987/whatsapp-mcp/pkg/commands/serve"
 	"github.com/swade1987/whatsapp-mcp/pkg/common"
+	"github.com/swade1987/whatsapp-mcp/pkg/macos"
 	pkgsetup "github.com/swade1987/whatsapp-mcp/pkg/setup"
 	"github.com/swade1987/whatsapp-mcp/pkg/transcribe"
 )
@@ -29,7 +31,6 @@ const (
 
 	installErr   = "whatsapp-mcp http install: "
 	uninstallErr = "whatsapp-mcp http uninstall: "
-	headersErr   = "whatsapp-mcp http headers: "
 	clientErr    = "whatsapp-mcp http client: "
 
 	// maxTokenInput is the most `http client add` reads from stdin; a longer token is refused, not cut.
@@ -72,7 +73,7 @@ func install(c *cli.Context) error {
 	if err != nil {
 		return cli.Exit(installErr+err.Error(), 1)
 	}
-	printInstalled(c.App.Writer, &res, addr, state)
+	printInstalled(c.App.Writer, &res, addr, state, macos.CurrentDraftingPermission(c.Context))
 	if proxyAddr != "" {
 		_, _ = fmt.Fprintf(c.App.Writer, "\nAlso serving a reverse proxy on http://%s/mcp, for requests with Host %s, each with "+
 			"a client token of its own: give one with `whatsapp-mcp http client add <name>`.\n", proxyAddr, strings.Join(allowHosts, " or "))
@@ -80,23 +81,25 @@ func install(c *cli.Context) error {
 	return nil
 }
 
-func printInstalled(w io.Writer, res *pkgsetup.ServeAgentResult, addr, state string) {
+// printInstalled says what install did and what is left to do. permission is what this macOS calls the
+// permission sending needs.
+func printInstalled(w io.Writer, res *pkgsetup.ServeAgentResult, addr, state, permission string) {
 	_, _ = fmt.Fprintf(w, "Installed and loaded the LaunchAgent %s, serving on http://%s/mcp.\n", pkgsetup.ServeAgentLabel, addr)
 	_, _ = fmt.Fprintf(w, "  binary: %s\n  job:    %s\n  token:  %s (mode 0600)\n  log:    %s\n\n",
 		res.Bin, res.Plist, serve.TokenPath(state), filepath.Join(state, "serve.log"))
 	if res.RemovedCopy != "" {
 		_, _ = fmt.Fprintf(w, "Removed %s, the copy an earlier install made, so only the binary above looks granted. "+
-			"Take it out of the Full Disk Access and Accessibility lists if it is there.\n\n", res.RemovedCopy)
+			"Take it out of the Full Disk Access and %s lists if it is there.\n\n", res.RemovedCopy, permission)
 	}
 	switch {
 	case res.InPlace:
 		_, _ = fmt.Fprintf(w, "The job runs this binary where it is, so grant it, not your terminal or MCP client app, in "+
-			"System Settings > Privacy & Security:\n  Full Disk Access: %s\n  Accessibility:    %s\n"+
-			"A grant belongs to that exact build: after rebuilding it at this path, grant it again.\n\n", res.Bin, res.Bin)
+			"System Settings > Privacy & Security:\n  Full Disk Access: %s\n  %s: %s\n"+
+			"A grant belongs to that exact build: after rebuilding it at this path, grant it again.\n\n", res.Bin, permission, res.Bin)
 	case res.BinCopied:
 		_, _ = fmt.Fprintf(w, "The binary was copied in, so grant it, not your terminal or MCP client app, in System Settings > "+
-			"Privacy & Security:\n  Full Disk Access: %s\n  Accessibility:    %s\n"+
-			"A grant belongs to that exact build: after installing a new build, grant it again.\n\n", res.Bin, res.Bin)
+			"Privacy & Security:\n  Full Disk Access: %s\n  %s: %s\n"+
+			"A grant belongs to that exact build: after installing a new build, grant it again.\n\n", res.Bin, permission, res.Bin)
 	default:
 		_, _ = fmt.Fprintln(w, "The installed binary was already this build, so its grants still apply.")
 		_, _ = fmt.Fprintln(w)
@@ -106,6 +109,16 @@ func printInstalled(w io.Writer, res *pkgsetup.ServeAgentResult, addr, state str
 		"headersHelper": helperCommand(res.Bin),
 	})
 	_, _ = fmt.Fprintf(w, "Register it with Claude Code:\n  claude mcp add-json --scope user %s %s\n", clientName, shellQuote(string(cfg)))
+}
+
+// printHeaders is headers.Print, except that a missing token points at `http install`: setup, which
+// headers.Print names, would install a second server on the same address.
+func printHeaders(w io.Writer, stateDir string) error {
+	err := headers.Print(w, stateDir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("no HTTP token in %s: run `whatsapp-mcp http install` first: %w", stateDir, fs.ErrNotExist)
+	}
+	return err
 }
 
 // helperCommand is the shell command Claude Code runs to get the headers. It double-quotes bin, whose
@@ -133,19 +146,6 @@ func uninstall(c *cli.Context) error {
 	_, _ = fmt.Fprintf(c.App.Writer, "Unloaded %s and removed its job file. The installed binary and the token are kept.\n",
 		pkgsetup.ServeAgentLabel)
 	return nil
-}
-
-// headers prints the request headers an MCP client sends, as the JSON object Claude Code's
-// headersHelper expects. It reads the token and never creates one.
-func headers(c *cli.Context) error {
-	tok, err := serve.ReadToken(c.String("state-dir"))
-	if errors.Is(err, fs.ErrNotExist) {
-		return cli.Exit(headersErr+"no token yet; run `whatsapp-mcp http install` first", 1)
-	}
-	if err != nil {
-		return cli.Exit(headersErr+err.Error(), 1)
-	}
-	return json.NewEncoder(c.App.Writer).Encode(map[string]string{"Authorization": "Bearer " + tok})
 }
 
 // clientAdd records the token on stdin as client <name>'s. The token is read from stdin, never an
@@ -263,9 +263,9 @@ func init() {
 			},
 			{
 				Name:   "headers",
-				Usage:  "print the Authorization header as JSON, for an MCP client's headers helper",
+				Usage:  "the same as `whatsapp-mcp headers`, for clients registered with this name",
 				Flags:  append(common.Flags(), stateDirFlag()),
-				Action: headers,
+				Action: func(c *cli.Context) error { return printHeaders(c.App.Writer, c.String("state-dir")) },
 			},
 		},
 	})

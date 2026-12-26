@@ -18,7 +18,7 @@ func TestRegisterJSONClientRemovesTempFileWhenRenameFails(t *testing.T) {
 	require.NoError(t, syscall.Chflags(path, 0x2)) // UF_IMMUTABLE
 	t.Cleanup(func() { _ = syscall.Chflags(path, 0) })
 
-	_, _, err := RegisterJSONClient(path, testBin)
+	_, _, err := RegisterJSONClient(path, testBin, Stdio)
 	require.ErrorContains(t, err, path)
 	require.Equal(t, body, readFile(t, path))
 	entries, err := os.ReadDir(filepath.Dir(path))

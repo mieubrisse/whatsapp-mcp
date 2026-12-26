@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
@@ -122,6 +123,9 @@ func TestCopyPhotosCopiesOncePerChat(t *testing.T) {
 	addMedia(t, b, 15, 1, "video", writeSrc(t, "v.mp4", "x"), "2026-12-18T16:00:00Z")
 
 	dir := filepath.Join(t.TempDir(), "pics")
+	if err := os.Mkdir(dir, 0o755); err != nil { // setup creates it; the run makes it 0700
+		t.Fatal(err)
+	}
 	if n := b.copyPhotos(context.Background(), dir); n != 3 {
 		t.Fatalf("copied %d, want 3", n)
 	}
@@ -291,7 +295,7 @@ func TestCopyPhotosWarnsOnceWhenRootUnusable(t *testing.T) {
 	addChat(t, b, 2, "Other Chat", "b@lid")
 	addMedia(t, b, 11, 1, "image", writeSrc(t, "1.jpg", "one"), "2026-12-18T14:03:22Z")
 	addMedia(t, b, 12, 2, "image", writeSrc(t, "2.jpg", "two"), "2026-12-18T14:03:23Z")
-	// A path under a regular file cannot be created, as an unmounted drive's folder cannot.
+	// A path under a regular file cannot be opened.
 	blocker := filepath.Join(t.TempDir(), "file")
 	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -313,8 +317,11 @@ func TestCopyPhotosWarnsOnceWhenRootUnusable(t *testing.T) {
 		}
 	}
 
-	// The folder becomes available, as when the drive is mounted: the next call copies the rows.
+	// The folder becomes available: the next call copies the rows.
 	if err := os.Remove(blocker); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if n := b.copyPhotos(context.Background(), dir); n != 2 {
@@ -346,5 +353,208 @@ func TestCopyPhotosLogsNoChatName(t *testing.T) {
 		if strings.Contains(all, "Secret") || strings.Contains(all, dir) {
 			t.Errorf("log leaks a path or name: %q", all)
 		}
+	}
+}
+
+func TestPhotoFolderFitsTheNameLimit(t *testing.T) {
+	for _, name := range []string{
+		strings.Repeat("a", 300),
+		strings.Repeat("é", 200),      // 2 bytes each
+		strings.Repeat("中", 100),      // 3 bytes each
+		strings.Repeat("😀", 70),       // 4 bytes each
+		"a" + strings.Repeat("😀", 70), // a cut that would fall inside a 4-byte rune
+	} {
+		got := photoFolder(name, "j")
+		if len(got) > maxFolderBytes || !utf8.ValidString(got) {
+			t.Errorf("photoFolder of a %d-byte name = %d bytes, valid UTF-8 %v", len(name), len(got), utf8.ValidString(got))
+		}
+		if !strings.HasPrefix(name, got) {
+			t.Errorf("photoFolder of a %d-byte name is not a prefix of it", len(name))
+		}
+	}
+	if got := photoFolder(strings.Repeat("a", 255), "j"); len(got) != 255 {
+		t.Errorf("a 255-byte name was cut to %d bytes", len(got))
+	}
+}
+
+func TestCopyPhotosDoesNotCreateAMissingRoot(t *testing.T) {
+	core, logs := observer.New(zap.WarnLevel)
+	t.Cleanup(zap.ReplaceGlobals(zap.New(core)))
+	b := openTemp(t)
+	addChat(t, b, 1, "Secret Chat", "a@lid")
+	addChat(t, b, 2, "Other Chat", "b@lid")
+	addMedia(t, b, 11, 1, "image", writeSrc(t, "1.jpg", "one"), "2026-12-18T14:03:22Z")
+	addMedia(t, b, 12, 2, "image", writeSrc(t, "2.jpg", "two"), "2026-12-18T14:03:23Z")
+	// The folder of a drive that is not connected: its mount point exists but the folder does not.
+	dir := filepath.Join(t.TempDir(), "Drive", "WhatsApp")
+	if n := b.copyPhotos(context.Background(), dir); n != 0 {
+		t.Errorf("copied %d", n)
+	}
+	if _, err := os.Stat(filepath.Dir(dir)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the run created part of the photos folder's path: %v", err)
+	}
+	entries := logs.All()
+	if len(entries) != 1 {
+		t.Fatalf("want exactly one warning, got %d: %v", len(entries), entries)
+	}
+	got := logText(&entries[0])
+	if entries[0].Message != "backup: photos folder missing; no photos copied this run" {
+		t.Errorf("message %q", entries[0].Message)
+	}
+	if !strings.Contains(got, "--backup-photos") || !strings.Contains(got, "drive") {
+		t.Errorf("the warning does not say how to fix it: %q", got)
+	}
+	if strings.Contains(got, "Secret") || strings.Contains(got, "Other") || strings.Contains(got, dir) {
+		t.Errorf("log leaks a path or name: %q", got)
+	}
+	for _, id := range []int64{11, 12} {
+		if copyPath(t, b, id).Valid {
+			t.Errorf("row %d recorded as copied", id)
+		}
+	}
+
+	// The drive is connected again: the rows are copied, and the chat folders inside it are created.
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if n := b.copyPhotos(context.Background(), dir); n != 2 {
+		t.Errorf("after the folder came back copied %d, want 2", n)
+	}
+}
+
+func TestCopyPhotosRemovesStaleTempFiles(t *testing.T) {
+	b := openTemp(t)
+	addChat(t, b, 1, "Chat A", "a@lid")
+	addMedia(t, b, 11, 1, "image", writeSrc(t, "1.jpg", "one"), "2026-12-18T14:03:22Z")
+	dir := t.TempDir()
+	chat := filepath.Join(dir, "Chat A")
+	elsewhere := t.TempDir()
+	for _, d := range []string{chat, elsewhere} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(elsewhere, filepath.Join(dir, "Linked")); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-2 * time.Hour)
+	file := func(p string, mtime time.Time) string {
+		t.Helper()
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(p, mtime, mtime); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	stale := file(filepath.Join(chat, ".photo-123.tmp"), old)
+	keep := []string{
+		file(filepath.Join(chat, ".photo-456.tmp"), time.Now()),     // a copy in progress
+		file(filepath.Join(chat, "2020-01-01 00.00.00 9.jpg"), old), // a photo
+		file(filepath.Join(chat, "photo-1.tmp"), old),               // not the backup's temp name
+		file(filepath.Join(dir, ".photo-789.tmp"), old),             // not in a chat folder
+		file(filepath.Join(elsewhere, ".photo-321.tmp"), old),       // behind a symlinked folder
+	}
+	b.copyPhotos(context.Background(), dir)
+	if _, err := os.Lstat(stale); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("stale temp file kept: %v", err)
+	}
+	for _, p := range keep {
+		if _, err := os.Lstat(p); err != nil {
+			t.Errorf("%s removed: %v", filepath.Base(p), err)
+		}
+	}
+}
+
+func TestCopyPhotosRefusesARootThatIsAFile(t *testing.T) {
+	core, logs := observer.New(zap.WarnLevel)
+	t.Cleanup(zap.ReplaceGlobals(zap.New(core)))
+	b := openTemp(t)
+	addChat(t, b, 1, "Chat A", "a@lid")
+	addMedia(t, b, 11, 1, "image", writeSrc(t, "1.jpg", "one"), "2026-12-18T14:03:22Z")
+	root := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(root, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if n := b.copyPhotos(context.Background(), root); n != 0 {
+		t.Errorf("copied %d", n)
+	}
+	if entries := logs.All(); len(entries) != 1 || entries[0].Message != "backup: photos folder unavailable; no photos copied this run" {
+		t.Errorf("warnings %v", entries)
+	}
+}
+
+// recopyStatement is the statement docs/backup.md gives for copying every photo again. Keep the two the same.
+const recopyStatement = `UPDATE messages SET photo_copy_path = NULL, photo_copied_at = NULL WHERE photo_copy_path IS NOT NULL;`
+
+func TestTheRecopyStatementCopiesOnlyWhatIsMissing(t *testing.T) {
+	b := openTemp(t)
+	b.photoLoc = time.UTC
+	addChat(t, b, 1, "Chat A", "a@lid")
+	addMedia(t, b, 11, 1, "image", writeSrc(t, "1.jpg", "one"), "2026-12-18T14:03:22Z")
+	addMedia(t, b, 12, 1, "image", writeSrc(t, "2.jpg", "two"), "2026-12-18T15:00:00Z")
+	dir := t.TempDir()
+	if n := b.copyPhotos(context.Background(), dir); n != 2 {
+		t.Fatalf("copied %d", n)
+	}
+	gone := filepath.Join(dir, "Chat A", "2026-12-18 14.03.22 11.jpg")
+	kept := filepath.Join(dir, "Chat A", "2026-12-18 15.00.00 12.jpg")
+	if err := os.Remove(gone); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(kept, []byte("edited by the user"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.exec(recopyStatement); err != nil {
+		t.Fatal(err)
+	}
+	if n := b.copyPhotos(context.Background(), dir); n != 1 {
+		t.Errorf("after the statement copied %d, want 1", n)
+	}
+	if got, _ := os.ReadFile(gone); string(got) != "one" {
+		t.Errorf("deleted photo not copied again: %q", got)
+	}
+	if got, _ := os.ReadFile(kept); string(got) != "edited by the user" {
+		t.Errorf("a photo still in the folder was overwritten: %q", got)
+	}
+	for _, id := range []int64{11, 12} {
+		if !copyPath(t, b, id).Valid {
+			t.Errorf("row %d not recorded again", id)
+		}
+	}
+}
+
+func TestCopyPhotosRecreatesARootWhoseParentExists(t *testing.T) {
+	core, logs := observer.New(zap.WarnLevel)
+	t.Cleanup(zap.ReplaceGlobals(zap.New(core)))
+	b := openTemp(t)
+	addChat(t, b, 1, "Chat A", "a@lid")
+	addMedia(t, b, 11, 1, "image", writeSrc(t, "1.jpg", "one"), "2026-12-18T14:03:22Z")
+	// A folder in the home directory that was deleted, or that a 1.2.0 setup never created.
+	dir := filepath.Join(t.TempDir(), "WhatsApp")
+	if n := b.copyPhotos(context.Background(), dir); n != 1 {
+		t.Errorf("copied %d, want 1", n)
+	}
+	st, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Mode().Perm() != 0o700 {
+		t.Errorf("mode %v", st.Mode().Perm())
+	}
+	if entries := logs.All(); len(entries) != 0 {
+		t.Errorf("warnings %v", entries)
+	}
+}
+
+func TestBackupGuideGivesTheRecopyStatement(t *testing.T) {
+	// The repository path docs/backup.md in this call makes .github/scripts/docs-only.sh treat the page as code.
+	data, err := os.ReadFile("../../docs/backup.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), strings.TrimSuffix(recopyStatement, ";")) {
+		t.Errorf("docs/backup.md does not give the statement %q", recopyStatement)
 	}
 }

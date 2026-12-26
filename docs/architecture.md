@@ -1,7 +1,7 @@
 Architecture
 ============
 
-whatsapp-mcp is one Go binary for macOS with commands such as `serve` and `backup`. `whatsapp-mcp serve` is the MCP server your MCP client starts and talks to over stdin and stdout, or, with `--http`, a long-running server that clients reach over local HTTP. `whatsapp-mcp backup` copies WhatsApp's messages into a private database, and an hourly launchd job runs it through a small launcher program. This page shows how the pieces fit, how a queued message is sent, and where each file lives on disk.
+whatsapp-mcp is one Go binary for macOS with commands such as `serve`, `connect` and `backup`. `whatsapp-mcp serve` is the MCP server. By default a launchd job keeps one running over HTTP on a loopback address, started through a small launcher program that holds its macOS permissions, and your MCP clients connect to it: Claude Code directly, other clients through `whatsapp-mcp connect`, a stdio bridge. With `setup --stdio`, each client starts its own `serve` over stdin and stdout instead, and `whatsapp-mcp http install` replaces the launcher's job with one that runs `serve` directly. `whatsapp-mcp backup` copies WhatsApp's messages into a private database, and an hourly launchd job runs it through another copy of the launcher. This page shows how the pieces fit, how a queued message is sent, and where each file lives on disk.
 
 For the reasoning behind these choices, see [the design decisions page](design.md). For the guarantees they add up to, see [the safety model](safety.md).
 
@@ -10,9 +10,15 @@ Components
 
 ```mermaid
 flowchart LR
-    client["MCP client<br/>(your AI assistant app)"]
+    cc["Claude Code"]
+    other["Claude Desktop, Cursor<br/>(any stdio client)"]
+    helper["whatsapp-mcp headers<br/>(headersHelper)"]
+    bridge["whatsapp-mcp connect<br/>pkg/commands/connect"]
+    launchd["launchd<br/>com.swade1987.whatsapp-mcp.server"]
+    launcher["whatsapp-mcp-server<br/>(launcher, holds the permissions)"]
 
-    subgraph serve["whatsapp-mcp serve"]
+    subgraph serve["whatsapp-mcp serve --http 127.0.0.1:47613"]
+        http["HTTP guard: token, Host, no browsers<br/>pkg/commands/serve/http.go"]
         tools["tools<br/>pkg/commands/serve"]
         store["store<br/>pkg/store"]
         transcribe["transcribe<br/>pkg/transcribe"]
@@ -32,6 +38,7 @@ flowchart LR
     end
 
     subgraph state["~/Library/Application Support/whatsapp-mcp"]
+        token["http-token"]
         cache[("transcripts.sqlite")]
         queue[("outbox.sqlite")]
         lock["draft.lock<br/>send-queue.lock"]
@@ -39,7 +46,15 @@ flowchart LR
 
     macos["macOS: lsappinfo, ioreg, CoreAudio, open -g"]
 
-    client -- "stdio (MCP)" --> tools
+    launchd -- "starts at login, keeps alive" --> launcher
+    launcher -- "spawns as a child,<br/>which runs under its grants" --> http
+    cc -- "runs for the token" --> helper
+    helper -- "reads" --> token
+    cc -- "HTTP (MCP) + bearer token" --> http
+    other -- "stdio (MCP)" --> bridge
+    bridge -- "reads" --> token
+    bridge -- "HTTP (MCP) + bearer token" --> http
+    http --> tools
     tools --> store
     tools --> transcribe
     tools --> draft
@@ -56,16 +71,24 @@ flowchart LR
     ax -- "Accessibility API" --> ui
 ```
 
+With `--stdio` there is no launchd job, launcher, bridge or HTTP guard: each client starts `whatsapp-mcp serve` and talks to `tools` over stdin and stdout, and the client's app holds the permissions.
+
 | Component | What it does |
 |---|---|
 | `pkg/commands/serve` | Defines the nine MCP tools (`list_chats`, `read_chat`, `search_messages`, `find_contact`, `send_message`, `message_status`, `list_messages`, `update_message`, `cancel_message`) and the instructions the server sends to the client. See `tools.go`. It also runs the send queue's worker. |
-| `pkg/store` | Opens WhatsApp's `ChatStorage.sqlite` and `ContactsV2.sqlite` read-only and answers every query. `list_chats` and `find_contact` show only the chats WhatsApp's own chat list shows (status sessions and broadcasts are left out). |
+| `pkg/store` | Opens WhatsApp's `ChatStorage.sqlite` and `ContactsV2.sqlite` read-only and answers every query. `list_chats` and `find_contact` show only the chats WhatsApp's own chat list shows (status sessions and broadcasts are left out). Both order chats by the chat's last-message time (falling back to WhatsApp's last-message date when there is no message row), not by that date alone, which WhatsApp sets far in the future for pinned chats. |
 | `pkg/transcribe` | Turns voice notes into text with ffmpeg and whisper.cpp on your Mac, and caches each transcript so a note is transcribed once. |
 | `pkg/draft` | The send queue and the sending procedure: every check, the cross-process locks, navigation, read-back, the press, pacing and confirmation. The package keeps its name from when it placed drafts. |
 | `pkg/draft/ax` | The cgo layer over the macOS Accessibility API. It reads element attributes, presses chat-list rows and the send button, scrolls the chat list, and sets the message box's value. Nothing else. |
 | `pkg/backup`, `pkg/commands/backup` | The `backup` command and the backup database it writes. |
-| `pkg/commands/httpagent` | The `http` command: installs `serve --http` as a LaunchAgent from its own copy of the binary, prints the header clients send, and records the tokens of other machines that reach the server through a proxy (`http client`). `serve --http` itself is in `pkg/commands/serve/http.go`, and its client tokens in `clients.go`. See [the configuration guide](configuration.md#serving-over-http-from-a-launchagent). |
-| `cmd/whatsapp-mcp-backup` | The launcher launchd runs every hour. It holds the Full Disk Access grant and starts `whatsapp-mcp backup` as a child process. |
+| `pkg/commands/serve/http.go`, `lazy_store.go` | `serve --http`: the HTTP listener and its guard, which refuses requests without the bearer token, with browser headers, or with an unexpected `Host`. WhatsApp's data is opened at the first tool call, not at startup, and again at each call until it can be, so the server stays up while it waits for Full Disk Access. |
+| `pkg/commands/serve/proxy.go`, `clients.go` | The second listener, for a reverse proxy on the same Mac, and the client tokens it admits (`serve --proxy-http`). |
+| `pkg/commands/serve/holder.go` | Names the program that holds the server's macOS permissions, for error messages: the launcher, or this binary when `http install`'s job runs it. |
+| `pkg/localhttp` | What the server and its clients share: the default address, the `/mcp` path, the loopback rule, and creating and reading the token file. It imports nothing that opens WhatsApp's data. |
+| `pkg/commands/connect` | `whatsapp-mcp connect`, the stdio bridge. It forwards each message from the client to the server over its own short HTTP connection, and answers a request it cannot forward with an error saying how to fix it. It does not import `pkg/store` or `pkg/draft`. |
+| `pkg/commands/headers` | `whatsapp-mcp headers`, which prints the `Authorization` header for Claude Code's `headersHelper`. |
+| `cmd/whatsapp-mcp-backup` | The launcher. It picks what to run from its own file name: as `whatsapp-mcp-server`, which launchd keeps running, it starts `whatsapp-mcp serve --http 127.0.0.1:47613`; as `whatsapp-mcp-backup`, which launchd runs every hour, it starts `whatsapp-mcp backup`. Either way it starts the command as a child process, so the child runs under the launcher's grants. |
+| `pkg/commands/httpagent` | The `http` command: installs `serve --http` as a LaunchAgent that runs the binary itself, prints the header clients send, and records the tokens of other machines that reach the server through a proxy (`http client`). See [the configuration guide](configuration.md#serving-over-http-from-a-launchagent). |
 
 How a tool call flows
 ---------------------
@@ -73,6 +96,45 @@ How a tool call flows
 Reading is a straight line: the client calls `list_chats`, `read_chat`, `search_messages` or `find_contact`, the server queries WhatsApp's database through its read-only connection, and returns JSON. `read_chat` also asks `pkg/transcribe` about any voice notes in the page of messages. A voice note whose audio is on disk is looked up in the transcript cache and, on a miss, converted to 16 kHz WAV with ffmpeg and transcribed with `whisper-cli`. At most five uncached notes are transcribed per call; the rest come back as `pending` and are transcribed on a later read.
 
 Message text and transcripts are capped at 4,000 characters in tool output, with ` [truncated]` marking a cut.
+
+With the local server, a tool call from Claude Desktop or Cursor passes through the bridge first; Claude Code skips the bridge and sends the same HTTP request itself, with the header `whatsapp-mcp headers` printed:
+
+```mermaid
+sequenceDiagram
+    participant C as Claude Desktop or Cursor
+    participant B as whatsapp-mcp connect
+    participant T as http-token
+    participant S as whatsapp-mcp serve --http
+    participant DB as WhatsApp database (read-only)
+
+    C->>B: tools/call list_chats (stdio)
+    B->>T: Read the token (refused if others can read the file)
+    alt No token, or the file is refused
+        B-->>C: Error saying what to run, with a link to troubleshooting
+    else
+        B->>S: POST /mcp with the token in an Authorization header
+        alt Nothing listening
+            B-->>C: Error saying how to start the server
+        else Request with Origin or Sec-Fetch-Site, or another Host
+            S-->>B: 403
+            B-->>C: Error
+        else Missing or wrong token
+            S-->>B: 401
+            B-->>C: Error saying to run setup
+        else Admitted
+            S->>DB: Open WhatsApp's data, if not yet open
+            alt Full Disk Access is missing
+                S-->>B: Tool error naming the launcher and the permission
+            else
+                S->>DB: Query
+                S-->>B: Result
+            end
+            B-->>C: The server's reply (stdio)
+        end
+    end
+```
+
+The server keeps no session between requests, so the bridge opens a new connection for each one, and a request after a server restart works without restarting the client. The bridge reads the token for each request too, so a token replaced by setup takes effect without restarting the client.
 
 Sending is where the care goes, because it is the only thing that touches the WhatsApp app. It is split in two: the tools only queue and report, and a worker in the server sends.
 
@@ -158,7 +220,7 @@ With WhatsApp in front of you, an attempt differs from the diagram (`pkg/draft/i
 
 A few things the diagram compresses:
 
-- **The locks are file locks** (`flock`) in the state directory, so they hold across every `serve` process on your Mac, not only within one. Each MCP client session usually starts its own server process. `send-queue.lock` lets one process at a time work the queue; `draft.lock` serialises every use of the WhatsApp window. It keeps its name from the drafting builds, so an older server still running cannot race a newer one for the window.
+- **The locks are file locks** (`flock`) in the state directory, so they hold across every `serve` process on your Mac, not only within one. With `--stdio`, each MCP client session usually starts its own server process; with the local server, sessions share one. `send-queue.lock` lets one process at a time work the queue; `draft.lock` serialises every use of the WhatsApp window. It keeps its name from the drafting builds, so an older server still running cannot race a newer one for the window.
 - **The frontmost app is read from LaunchServices** (`/usr/bin/lsappinfo`) in a fresh process each time. If it cannot be determined, the code treats it as possibly WhatsApp. Each read that finds WhatsApp (or cannot tell) is recorded, in memory shared by the server's tool calls and its queue worker, as the last time WhatsApp was seen in front; `mayNavigate` (`pkg/draft/foreground.go`) lets nothing be opened or sent in the background within 10 seconds of it. A server counts WhatsApp as seen in front when it starts. Idle time (`HIDIdleTime` from `/usr/sbin/ioreg`) is read for the check-back hint, and, while WhatsApp is in front, by `mayNavigate`, to send only at a pause in your input. Whether any app is recording from a microphone comes from CoreAudio (`wa_mic_in_use` in `pkg/draft/ax`), and is read, by `mayNavigate` too, only while WhatsApp is in front.
 - **Names are compared exactly**, after stripping the invisible left-to-right and right-to-left marks WhatsApp puts in some labels and the surrounding spaces.
 - **The link is `open -g`**, which opens the chat without bringing WhatsApp forward. It only works for one-to-one chats with a known phone number. Everything else is opened by pressing its row in the chat list, which only exposes the rows currently on screen, so the server scrolls the list to bring a row into view. See [the limitations page](limitations.md#chats-far-down-the-chat-list).
@@ -254,7 +316,7 @@ In order, one run:
 2. The launcher spawns `whatsapp-mcp backup` as a child, rather than replacing itself with it, so the child runs under the launcher's Full Disk Access grant.
 3. `backup` opens WhatsApp's databases read-only. If Full Disk Access is missing, it records a `failed` run naming the launcher and the System Settings pane, and exits non-zero.
 4. Inside one write transaction, it upserts every chat and message, saves the old text of any edited message to `message_text_history`, and marks rows WhatsApp no longer has with `gone_from_source_at`. Nothing is deleted; triggers abort any `DELETE` on the `chats` and `messages` tables. On any error the transaction rolls back.
-5. After the copy commits, if the `backup-photos` file exists, it copies each downloaded photo not yet copied into the photos folder it names, one folder per chat, recording each in `messages.photo_copy_path`. A photo that fails is logged and retried next run; copying never fails the run. See [the backup guide](backup.md#photos).
+5. After the copy commits, if the `backup-photos` file exists, it copies each downloaded photo not yet copied into the photos folder it names, one folder per chat, creating that folder only if the folder it goes in exists (setup creates it too), recording each in `messages.photo_copy_path`. A photo that fails is logged and retried next run; copying never fails the run. See [the backup guide](backup.md#photos).
 6. It transcribes up to 20 voice notes that have no transcript yet, sharing the cache with `serve`. A transcription failure is logged and never fails the run.
 7. It records counts in `backup_runs`, then, still holding the backup lock, writes `backup-snapshot.sqlite`, a complete copy for off-site backup tools. A snapshot failure is logged and never fails the run.
 8. It writes a log line to `backup.log`.
@@ -286,16 +348,18 @@ whatsapp-mcp reads one directory it does not own and writes to one it does, plus
 | `backup-snapshot.sqlite` | A complete copy of the backup, mode 0600, replaced after each run that worked. |
 | `backup-photos` | Present only while photo copying is on; holds the absolute path of the photos folder. |
 | `backup.log` | Output of the hourly backup job. |
-| `whatsapp-mcp-backup` | The launcher launchd runs. Its Full Disk Access grant is tied to this exact file. |
-| `bin/whatsapp-mcp` | Only when serving over HTTP without `--in-place`: the copy of whatsapp-mcp the server's LaunchAgent runs. Its Full Disk Access and Accessibility grants are tied to this exact build. |
-| `http-token` | Only when serving over HTTP: the bearer token, mode 0600. |
+| `http-token` | The local server's bearer token, mode 0600. |
 | `http-clients/<name>.sha256` | Only when other machines reach the server through a proxy: the SHA-256 of each one's token, mode 0600. |
-| `serve.log` | Only when serving over HTTP: the server's log. |
+| `server.log` | Output of the local server setup installs. |
+| `serve.log` | Only with `http install`: output of the server it runs. |
+| `whatsapp-mcp-server` | The launcher the server job runs. Its two permissions are tied to this exact file. |
+| `whatsapp-mcp-backup` | The launcher the backup job runs. Its Full Disk Access grant is tied to this exact file. |
+| `bin/whatsapp-mcp` | Only with `http install` without `--in-place`: the copy of whatsapp-mcp its job runs. Its two permissions are tied to this exact build. |
 
 **The photos folder, only if you turn on photo copying:** `~/Pictures/WhatsApp` unless you chose another with `--photos-dir`. It is outside the state directory. Folders are mode 0700 and photos mode 0600. See [the backup guide](backup.md#photos).
 
-**The launchd jobs:** `~/Library/LaunchAgents/com.swade1987.whatsapp-mcp.backup.plist`, and, only when serving over HTTP, `~/Library/LaunchAgents/com.mieubrisse.whatsapp-mcp.serve.plist`.
+**The launchd jobs:** `~/Library/LaunchAgents/com.swade1987.whatsapp-mcp.server.plist` (the local server: started at login, restarted whenever it exits) and `~/Library/LaunchAgents/com.swade1987.whatsapp-mcp.backup.plist` (the hourly backup). `whatsapp-mcp http install` writes `~/Library/LaunchAgents/com.mieubrisse.whatsapp-mcp.serve.plist`, for a server that replaces the first of them.
 
 **Temporary files:** each transcription writes a WAV file to a fresh directory under the system temporary directory and removes it when done.
 
-Logs from `serve` go to stderr, because stdout carries the MCP protocol. Your MCP client decides where stderr ends up; for the HTTP LaunchAgent, launchd writes them to `serve.log`.
+Logs from `serve` go to stderr. The local server's stderr goes to `server.log`, and that of a server run by `http install` to `serve.log`. With `--stdio`, stdout carries the MCP protocol, and your MCP client decides where stderr ends up.

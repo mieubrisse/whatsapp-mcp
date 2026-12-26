@@ -9,6 +9,8 @@ import (
 	"go.uber.org/zap"
 
 	_ "github.com/swade1987/whatsapp-mcp/pkg/commands/backup"
+	_ "github.com/swade1987/whatsapp-mcp/pkg/commands/connect"
+	_ "github.com/swade1987/whatsapp-mcp/pkg/commands/headers"
 	_ "github.com/swade1987/whatsapp-mcp/pkg/commands/httpagent"
 	_ "github.com/swade1987/whatsapp-mcp/pkg/commands/serve"
 	_ "github.com/swade1987/whatsapp-mcp/pkg/commands/setup"

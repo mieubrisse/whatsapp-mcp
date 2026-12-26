@@ -1,0 +1,27 @@
+
+Transcription model
+  Already present, not downloaded again: <home>/Library/Application Support/whatsapp-mcp/models/ggml-large-v3-turbo.bin
+
+Local server
+  Created the token clients send to the server: <home>/Library/Application Support/whatsapp-mcp/http-token
+  Installed the server launcher at <home>/Library/Application Support/whatsapp-mcp/whatsapp-mcp-server and started the server at http://127.0.0.1:47613/mcp. It logs to <home>/Library/Application Support/whatsapp-mcp/server.log.
+
+MCP clients
+  Claude Code connects to the server at http://127.0.0.1:47613/mcp. Claude Desktop and Cursor run: /opt/homebrew/bin/whatsapp-mcp connect
+  Claude Code: added
+  Claude Desktop: added
+  Cursor: added
+
+Hourly backup
+  Installed the backup launcher at <home>/Library/Application Support/whatsapp-mcp/whatsapp-mcp-backup and started the hourly job.
+  Backups transcribe voice notes. Run setup with --no-backup-transcription to stop that.
+  Backups do not copy photos. Run setup with --backup-photos to copy them into a folder per chat.
+
+What to do next
+  1. Give the server launcher Full Disk Access and System & App Protection Override: in System Settings > Privacy & Security > Full Disk Access, click +, press Command-Shift-G, paste <home>/Library/Application Support/whatsapp-mcp/whatsapp-mcp-server and choose Open, then make sure its switch is on. Then do the same in Privacy & Security > System & App Protection Override. Until you do, your clients cannot read WhatsApp or place drafts.
+  2. Give the backup launcher Full Disk Access: in System Settings > Privacy & Security > Full Disk Access, click +, press Command-Shift-G, paste <home>/Library/Application Support/whatsapp-mcp/whatsapp-mcp-backup and choose Open, then make sure its switch is on. Until you do, every hourly backup fails.
+  3. Start a new Claude Code session: sessions already running do not see the change.
+  4. Quit Claude completely (Claude > Quit Claude, not just closing the window) and open it again.
+  5. Quit Cursor completely (Cursor > Quit Cursor, not just closing the window) and open it again.
+  Setup cannot see what macOS has granted the server launcher. If your clients cannot read WhatsApp or place drafts, check that <home>/Library/Application Support/whatsapp-mcp/whatsapp-mcp-server has Full Disk Access and System & App Protection Override: https://github.com/swade1987/whatsapp-mcp/blob/main/docs/troubleshooting.md
+  To check that the server is running and answering, see https://github.com/swade1987/whatsapp-mcp/blob/main/docs/installation.md#check-that-it-works

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"path/filepath"
 	"time"
 
@@ -17,6 +18,8 @@ import (
 	backupcmd "github.com/swade1987/whatsapp-mcp/pkg/commands/backup"
 	"github.com/swade1987/whatsapp-mcp/pkg/common"
 	"github.com/swade1987/whatsapp-mcp/pkg/draft"
+	"github.com/swade1987/whatsapp-mcp/pkg/localhttp"
+	"github.com/swade1987/whatsapp-mcp/pkg/macos"
 	"github.com/swade1987/whatsapp-mcp/pkg/store"
 	"github.com/swade1987/whatsapp-mcp/pkg/transcribe"
 )
@@ -69,7 +72,8 @@ func Execute(c *cli.Context) error {
 		return err
 	}
 	defer func() { _ = tr.Close() }()
-	env := sendEnv(c.String("state-dir"))
+
+	env := sendEnv(c.String("state-dir"), permissionHint(macos.CurrentDraftingPermission(ctx), nil))
 	sender := draft.New(st, env)
 	q, err := draft.OpenQueue(c.String("state-dir"), &env, func() (*draft.Sender, error) { return sender, nil })
 	if err != nil {
@@ -77,6 +81,7 @@ func Execute(c *cli.Context) error {
 	}
 	defer func() { _ = q.Close() }()
 	defer startQueue(ctx, q)()
+
 	s := &Server{Store: st, Voice: tr, Outbox: q}
 	return Run(ctx, s, &mcp.StdioTransport{})
 }
@@ -118,8 +123,9 @@ func executeHTTP(ctx context.Context, c *cli.Context) error {
 	defer func() { _ = tr.Close() }()
 
 	s := &Server{Voice: tr}
-	env := sendEnv(state)
-	lazy := newLazyStore(c.String("container-dir"), s, env)
+	holder := holderFor(state, os.Getppid())
+	env := sendEnv(state, permissionHint(macos.CurrentDraftingPermission(ctx), holder))
+	lazy := newLazyStore(c.String("container-dir"), holder.path, s, env)
 	defer lazy.Close()
 	q, err := draft.OpenQueue(state, &env, lazy.Sender)
 	if err != nil {
@@ -134,12 +140,21 @@ func executeHTTP(ctx context.Context, c *cli.Context) error {
 			StateDir:          state,
 			MaxTranscriptions: c.Int("backup-max-transcriptions"),
 			Version:           common.AppVersion.Summary,
-			GrantHolder:       executablePath(),
+			GrantHolder:       holder.path,
 		})
 	}
-	acc := &Access{Token: token, ProxyHosts: proxyHosts, ClientsDir: ClientsDir(state)}
-	return ServeHTTP(ctx, s, ln, proxyLn, acc, lazy.Middleware())
+	if proxyLn == nil {
+		return ServeHTTP(ctx, s, ln, token, lazy.Middleware())
+	}
+	acc := &ProxyAccess{Hosts: proxyHosts, ClientsDir: ClientsDir(state)}
+	return ServeWithProxy(ctx, s, ln, proxyLn, token, acc, lazy.Middleware())
 }
+
+// LauncherName is [localhttp.LauncherName].
+const LauncherName = localhttp.LauncherName
+
+// LauncherPath is [localhttp.LauncherPath].
+func LauncherPath(stateDir string) string { return localhttp.LauncherPath(stateDir) }
 
 func newTranscriber(state string) (*transcribe.Transcriber, error) {
 	tcfg := transcribe.DefaultConfig()
@@ -150,6 +165,14 @@ func newTranscriber(state string) (*transcribe.Transcriber, error) {
 		return nil, fmt.Errorf("start transcriber: %w", err)
 	}
 	return tr, nil
+}
+
+// sendEnv is the sending environment for state. A message macOS does not permit waits with hint as its reason.
+func sendEnv(state, hint string) draft.Env {
+	env := draft.DefaultEnv()
+	env.LockPath = filepath.Join(state, "draft.lock")
+	env.PermissionHint = hint
+	return env
 }
 
 // queueStopWait bounds how long serve waits, once stopping, for the send queue's worker to finish
@@ -175,12 +198,6 @@ func startQueue(ctx context.Context, q *draft.Queue) func() {
 			zap.L().Warn("send queue worker did not stop in time")
 		}
 	}
-}
-
-func sendEnv(state string) draft.Env {
-	env := draft.DefaultEnv()
-	env.LockPath = filepath.Join(state, "draft.lock")
-	return env
 }
 
 func init() {

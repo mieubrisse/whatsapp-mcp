@@ -121,6 +121,11 @@ type Env struct {
 	// SavedRecheck is the gap between the two reads of a chat's saved draft;
 	// savedDraftRecheck when zero.
 	SavedRecheck time.Duration
+	// PermissionHint, when set, is the whole reason a message waits with when
+	// macOS will not let this process use the permission sending needs. The
+	// server sets it to name what holds that permission and what this macOS
+	// calls it. It changes only the wording: nothing is sent either way.
+	PermissionHint string
 	// front records when WhatsApp was last seen frontmost. It is shared by
 	// every copy of the Env; nil means it is not known, and nothing is ever
 	// opened or sent.
@@ -260,7 +265,8 @@ func (s *Sender) sendAs(ctx context.Context, try *sendTry, chatID int64, text st
 	return own.env.interrupted(own.send(ctx, chatID, text, press))
 }
 
-func (s *Sender) send(ctx context.Context, chatID int64, text string, press PressRecord) error {
+func (s *Sender) send(ctx context.Context, chatID int64, text string, press PressRecord) (err error) {
+	defer func() { withPermissionHint(err, s.env.PermissionHint) }()
 	chat, err := s.check(ctx, chatID, text)
 	if err != nil {
 		return err
@@ -1228,10 +1234,29 @@ func openError(err error) error {
 	case errors.Is(err, ax.ErrNotRunning):
 		return mark(ErrUnavailable, errors.New("WhatsApp is not running; the message waits until it is"))
 	case errors.Is(err, ax.ErrNotTrusted):
-		return mark(ErrUnavailable, errors.New("this server may not use Accessibility: grant Accessibility to the app that "+
-			"runs it (System Settings > Privacy & Security > Accessibility) and restart it; the message waits until then"))
+		return mark(ErrUnavailable, &notTrustedError{})
 	}
 	return fmt.Errorf("reach WhatsApp: %w", err)
+}
+
+// notTrustedError is ax.ErrNotTrusted explained for the user: with hint, the
+// server's own words (see Env.PermissionHint), otherwise the default advice.
+type notTrustedError struct{ hint string }
+
+func (e *notTrustedError) Error() string {
+	if e.hint != "" {
+		return e.hint
+	}
+	return "this server may not use Accessibility: grant Accessibility to the app that " +
+		"runs it (System Settings > Privacy & Security > Accessibility) and restart it; the message waits until then"
+}
+
+// withPermissionHint gives hint to the notTrustedError in err, if there is one.
+func withPermissionHint(err error, hint string) {
+	var nt *notTrustedError
+	if hint != "" && errors.As(err, &nt) {
+		nt.hint = hint
+	}
 }
 
 // uiError explains a failed Accessibility call made after WhatsApp was reached.
