@@ -109,6 +109,22 @@ func TestQueueSubmitOnlyQueues(t *testing.T) {
 	}
 }
 
+func TestQueueSendsToTheUsersOwnChat(t *testing.T) {
+	qh := newQueueHarness(t)
+	qh.addOwnChat(ownSaved, ownTitle)
+	qh.app.onSend = func(title, text string) {
+		require.Equal(t, ownTitle, title)
+		qh.chats.receive(idOwn, true, text)
+	}
+	st := qh.submit(t, idOwn, "note to self")
+	assert.Equal(t, ownTitle, st.ChatName, "the status names the chat as WhatsApp shows it")
+	qh.tick()
+	qh.clock.advance(time.Second)
+	qh.tick()
+	assert.Equal(t, StateSent, qh.status(t, st.ID).State)
+	assert.Equal(t, 1, qh.presses(), "sent once")
+}
+
 func TestQueueSendsAndConfirms(t *testing.T) {
 	qh := newQueueHarness(t)
 	qh.chats.receive(idAlice, true, "see you then") // sent before: not this message

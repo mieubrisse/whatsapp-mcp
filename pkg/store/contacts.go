@@ -58,6 +58,30 @@ func (s *Store) PhoneNumber(ctx context.Context, chatID int64) (string, error) {
 	return "", ErrNoPhone
 }
 
+// SavedName returns the name the user's address book holds for jid, or "" when it holds none, or
+// more than one.
+func (s *Store) SavedName(ctx context.Context, jid string) (string, error) {
+	rows, err := s.contacts.QueryContext(ctx,
+		`SELECT DISTINCT ZFULLNAME FROM ZWAADDRESSBOOKCONTACT WHERE (ZLID = ? OR ZWHATSAPPID = ?) AND ZFULLNAME <> '' LIMIT 2`,
+		jid, jid)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = rows.Close() }()
+	var names []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return "", err
+		}
+		names = append(names, name)
+	}
+	if err := rows.Err(); err != nil || len(names) != 1 {
+		return "", err
+	}
+	return names[0], nil
+}
+
 // SavedDraft returns the unsent draft WhatsApp saved for a chat, or "" if none. A non-empty
 // ZSAVEDINPUT with no extractable text yields ErrUnreadableDraft, never an empty draft.
 func (s *Store) SavedDraft(ctx context.Context, chatID int64) (string, error) {

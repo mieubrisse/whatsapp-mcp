@@ -108,6 +108,10 @@ Text in the box of whichever chat is open in WhatsApp holds up every message unt
 
 WhatsApp's title is the only way to confirm the right chat is open, so when two chats have the same name, `send_message` refuses rather than guess; rename one in WhatsApp to send to it.
 
+### Your chat with yourself
+
+WhatsApp titles this chat with the name you saved your own number under, then "(You)", and the server expects exactly that. If your number is saved under two different names, the server cannot tell which one shows, so it expects a plain "You" and the message fails with "WhatsApp did not open chat". The server recognises the chat by the name "You", so this works with WhatsApp in English only. While that chat is the open one in front of you, messages to other chats wait until you open another chat or leave WhatsApp.
+
 ### Chats with no name are refused
 
 Without a name there is no title to confirm, so sending to an unnamed chat is left to you.
