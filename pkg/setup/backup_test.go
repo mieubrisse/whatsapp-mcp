@@ -300,5 +300,5 @@ func TestReplaceFileCreatesDestinationOnlyWhenComplete(t *testing.T) {
 }
 
 func TestShellQuoteEscapesApostrophes(t *testing.T) {
-	require.Equal(t, `'/Users/o'\''brien/x y'`, shellQuote("/Users/o'brien/x y"))
+	require.Equal(t, `'/Users/o'\''brien/x y'`, ShellQuote("/Users/o'brien/x y"))
 }

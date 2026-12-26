@@ -1,0 +1,26 @@
+
+Transcription model
+  Already present, not downloaded again: <home>/Library/Application Support/whatsapp-mcp/models/ggml-large-v3-turbo.bin
+
+Local server
+  Created the token clients send to the server: <home>/Library/Application Support/whatsapp-mcp/http-token
+  Installed the server launcher at <home>/Library/Application Support/whatsapp-mcp/whatsapp-mcp-server and started the server at http://127.0.0.1:47613/mcp. It logs to <home>/Library/Application Support/whatsapp-mcp/server.log.
+
+MCP clients
+  Claude Code connects to the server at http://127.0.0.1:47613/mcp. Claude Desktop and Cursor run: /opt/homebrew/bin/whatsapp-mcp connect
+  Claude Code: switched from running whatsapp-mcp itself to the local server
+  Claude Desktop: switched from running whatsapp-mcp itself to the local server. Your previous config is saved at <home>/Library/Application Support/Claude/claude_desktop_config.json.bak
+  Cursor: unchanged
+
+Hourly backup
+  Kept the existing backup launcher at <home>/Library/Application Support/whatsapp-mcp/whatsapp-mcp-backup, so the Full Disk Access grant it holds still applies, and reloaded the hourly job.
+  Backups transcribe voice notes. Run setup with --no-backup-transcription to stop that.
+  Backups do not copy photos. Run setup with --backup-photos to copy them into a folder per chat.
+
+What to do next
+  1. Give the server launcher Full Disk Access and Accessibility: in System Settings > Privacy & Security > Full Disk Access, click +, press Command-Shift-G, paste <home>/Library/Application Support/whatsapp-mcp/whatsapp-mcp-server and choose Open, then make sure its switch is on. Then do the same in Privacy & Security > Accessibility. Until you do, your clients cannot read WhatsApp or place drafts.
+  2. Start a new Claude Code session: sessions already running do not see the change.
+  3. Quit Claude completely (Claude > Quit Claude, not just closing the window) and open it again.
+  Your terminal app and Claude no longer need Full Disk Access or Accessibility for whatsapp-mcp once the server launcher has them: grant those first, then you can switch them off in System Settings > Privacy & Security, unless something else needs them.
+  Setup cannot see what macOS has granted the server launcher. If your clients cannot read WhatsApp or place drafts, check that <home>/Library/Application Support/whatsapp-mcp/whatsapp-mcp-server has Full Disk Access and Accessibility: https://github.com/swade1987/whatsapp-mcp/blob/main/docs/troubleshooting.md
+  To check that the server is running and answering, see https://github.com/swade1987/whatsapp-mcp/blob/main/docs/installation.md#check-that-it-works

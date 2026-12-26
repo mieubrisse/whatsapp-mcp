@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"sync"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -23,11 +22,12 @@ type lazyStore struct {
 	srv    *Server
 	env    draft.Env
 	sender *draft.Sender
+	grant  string // the file that holds the Full Disk Access grant, named in the error
 	open   func(string) (*store.Store, error)
 }
 
-func newLazyStore(dir string, srv *Server, env draft.Env) *lazyStore { //nolint:gocritic // copied once at startup
-	return &lazyStore{dir: dir, srv: srv, env: env, open: store.Open}
+func newLazyStore(dir, grant string, srv *Server, env draft.Env) *lazyStore { //nolint:gocritic // copied once at startup
+	return &lazyStore{dir: dir, srv: srv, env: env, grant: grant, open: store.Open}
 }
 
 // Ensure opens the store into srv, and a sender over it, unless that is already done.
@@ -39,7 +39,7 @@ func (l *lazyStore) Ensure() error {
 	}
 	st, err := l.open(l.dir)
 	if err != nil {
-		return explainOpen(err)
+		return explainOpen(err, l.grant)
 	}
 	l.srv.Store = st
 	l.sender = draft.New(st, l.env)
@@ -85,20 +85,13 @@ func (l *lazyStore) Middleware() mcp.Middleware {
 	}
 }
 
-// explainOpen says which file needs Full Disk Access when that is why the open failed.
-func explainOpen(err error) error {
+// explainOpen says which file needs Full Disk Access when that is why the open failed. grant is
+// what holds the permission: the launcher when launchd runs one, since macOS holds it responsible for
+// what the server it starts reads, and otherwise this process's own binary (see holderFor).
+func explainOpen(err error, grant string) error {
 	if !errors.Is(err, fs.ErrPermission) {
 		return err
 	}
 	return fmt.Errorf("cannot read WhatsApp's data: macOS Full Disk Access is missing. Grant it to %s in System Settings > "+
-		"Privacy & Security > Full Disk Access; this server will pick it up without a restart: %w", executablePath(), err)
-}
-
-// executablePath is the binary this process runs, which is what holds its Full Disk Access grant.
-func executablePath() string {
-	exe, err := os.Executable()
-	if err != nil {
-		return "the whatsapp-mcp binary this server runs"
-	}
-	return exe
+		"Privacy & Security > Full Disk Access; the next tool call picks it up, with no restart: %w", grant, err)
 }

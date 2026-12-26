@@ -2,6 +2,7 @@ package setup
 
 import (
 	"bytes"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/swade1987/whatsapp-mcp/launchd"
+	"github.com/swade1987/whatsapp-mcp/pkg/localhttp"
 )
 
 const (
@@ -19,6 +21,13 @@ const (
 	// legacyServeAgentLabel is the label earlier builds of this fork used. Installing unloads a job
 	// still loaded under it and removes its plist, so two servers never compete for the port.
 	legacyServeAgentLabel = "com.swade1987.whatsapp-mcp.serve"
+)
+
+var (
+	serveAgent = &agent{
+		label: ServeAgentLabel, log: "serve.log", template: launchd.ServePlist, what: "HTTP server job",
+	}
+	legacyServeAgent = &agent{label: legacyServeAgentLabel}
 )
 
 // ServeAgent says how to install the HTTP server job.
@@ -83,14 +92,18 @@ func CheckInPlacePath(bin, tempDir string) error {
 func ServeBinPath(stateDir string) string { return filepath.Join(stateDir, "bin", "whatsapp-mcp") }
 
 // ServePlistPath is where the job definition goes.
-func ServePlistPath(home string) string {
-	return filepath.Join(home, "Library", "LaunchAgents", ServeAgentLabel+".plist")
-}
+func ServePlistPath(home string) string { return serveAgent.plistPath(home) }
 
 // InstallServeAgent copies a.BinSrc to ServeBinPath unless the same bytes are already there, writes
-// the job definition and (re)loads it into the login session. A symlinked job file is refused.
+// the job definition and (re)loads it into the login session. A symlinked job file is refused, and so
+// is an address the server job of `whatsapp-mcp setup` already serves on.
 func InstallServeAgent(a *ServeAgent) (ServeAgentResult, error) {
 	res := ServeAgentResult{Bin: ServeBinPath(a.StateDir), Plist: ServePlistPath(a.Home)}
+	if a.Addr == localhttp.DefaultAddr && ServerAgentInstalled(a.Home) {
+		return res, fmt.Errorf("`whatsapp-mcp setup` already installed a server on %s, the job %s, and two servers cannot share "+
+			"the address. Remove that one first: `launchctl bootout %s`, then delete %s",
+			a.Addr, ServerAgentLabel, ServerAgentTarget(), serverAgent.plistPath(a.Home))
+	}
 	if a.InPlace {
 		res.Bin, res.InPlace = a.BinSrc, true
 		if err := checkInPlace(res.Bin); err != nil {
@@ -143,22 +156,10 @@ func removeStaleCopy(copyPath, bin string) (string, error) {
 
 // writeAndLoad writes the job definition for res.Bin and (re)loads it.
 func writeAndLoad(a *ServeAgent, res *ServeAgentResult) error {
-	// The proxy options become <string> lines, each value in its own placeholder so renderPlist escapes
-	// it like every other value.
-	var proxyArgs strings.Builder
-	pairs := []string{"@BIN@", res.Bin, "@ADDR@", a.Addr, "@BACKUP_EVERY@", a.BackupEvery.String(),
-		"@HOME@", a.Home, "@LOG@", filepath.Join(a.StateDir, "serve.log")}
-	if a.ProxyAddr != "" {
-		proxyArgs.WriteString("\t\t<string>--proxy-http</string>\n\t\t<string>@PROXY_ADDR@</string>\n")
-		pairs = append(pairs, "@PROXY_ADDR@", a.ProxyAddr)
-	}
-	for i, h := range a.AllowHosts {
-		key := fmt.Sprintf("@ALLOW_HOST_%d@", i)
-		fmt.Fprintf(&proxyArgs, "\t\t<string>--allow-host</string>\n\t\t<string>%s</string>\n", key)
-		pairs = append(pairs, key, h)
-	}
-	template := strings.Replace(launchd.ServePlist, "@PROXY_ARGS@\n", proxyArgs.String(), 1)
-	plist, err := renderPlist(template, pairs...)
+	job := *serveAgent
+	job.template = strings.NewReplacer("@ADDR@", xmlText(a.Addr), "@BACKUP_EVERY@", xmlText(a.BackupEvery.String()),
+		"@PROXY_ARGS@\n", proxyArgs(a)).Replace(job.template)
+	plist, err := job.render(res.Bin, a.Home, filepath.Join(a.StateDir, job.log))
 	if err != nil {
 		return err
 	}
@@ -171,16 +172,35 @@ func writeAndLoad(a *ServeAgent, res *ServeAgentResult) error {
 	if err := removeLegacyServeAgent(a.Home, a.Launchctl); err != nil {
 		return err
 	}
-	if err := load(a.Launchctl, ServeAgentLabel, res.Plist); err != nil {
-		return err
+	return load(a.Launchctl, job.target(), res.Plist)
+}
+
+// proxyArgs is the proxy options as the lines of the job's argument list, "" when there are none.
+func proxyArgs(a *ServeAgent) string {
+	var b strings.Builder
+	arg := func(name, value string) {
+		fmt.Fprintf(&b, "\t\t<string>%s</string>\n\t\t<string>%s</string>\n", name, xmlText(value))
 	}
-	return nil
+	if a.ProxyAddr != "" {
+		arg("--proxy-http", a.ProxyAddr)
+	}
+	for _, h := range a.AllowHosts {
+		arg("--allow-host", h)
+	}
+	return b.String()
+}
+
+// xmlText escapes s for the text of an XML element.
+func xmlText(s string) string {
+	var b strings.Builder
+	_ = xml.EscapeText(&b, []byte(s)) // writing to a strings.Builder cannot fail
+	return b.String()
 }
 
 // removeLegacyServeAgent unloads the job under its old label, if loaded, and removes its plist.
 func removeLegacyServeAgent(home string, launchctl func(args ...string) error) error {
-	_ = launchctl("bootout", agentTarget(legacyServeAgentLabel)) // fails when the job is not loaded, which is fine
-	p := filepath.Join(home, "Library", "LaunchAgents", legacyServeAgentLabel+".plist")
+	_ = launchctl("bootout", legacyServeAgent.target()) // fails when the job is not loaded, which is fine
+	p := legacyServeAgent.plistPath(home)
 	if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("remove the old job file %s: %w", p, err)
 	}
@@ -190,7 +210,7 @@ func removeLegacyServeAgent(home string, launchctl func(args ...string) error) e
 // UninstallServeAgent unloads the job and removes its definition. The installed binary and the
 // token are kept, so reinstalling keeps the grants and clients keep working.
 func UninstallServeAgent(home string, launchctl func(args ...string) error) error {
-	_ = launchctl("bootout", agentTarget(ServeAgentLabel)) // fails when the job is not loaded, which is fine
+	_ = launchctl("bootout", serveAgent.target()) // fails when the job is not loaded, which is fine
 	if err := os.Remove(ServePlistPath(home)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}

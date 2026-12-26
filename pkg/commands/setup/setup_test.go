@@ -3,6 +3,7 @@ package setup
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
@@ -28,22 +29,34 @@ const (
 
 // fakeClaude stands in for the claude CLI, remembering what was added so a second run sees it.
 type fakeClaude struct {
-	calls []string
-	added string // the Command of the registered entry, "" if none
+	calls     []string
+	added     string // the Command of the registered stdio entry, "" if none
+	addedJSON string // the JSON of the registered HTTP entry, "" if none
 }
 
 func (c *fakeClaude) run(_, name string, args ...string) (stdout, stderr []byte, err error) {
 	line := strings.Join(append([]string{name}, args...), " ")
 	c.calls = append(c.calls, line)
 	switch {
+	case line == testClaude+" mcp get whatsapp" && c.addedJSON != "":
+		var cfg struct{ URL string }
+		if err := json.Unmarshal([]byte(c.addedJSON), &cfg); err != nil {
+			return nil, nil, err
+		}
+		return []byte("whatsapp:\n  Scope: User config (available in all your projects)\n  Type: http\n  URL: " +
+			cfg.URL + "\n"), nil, nil
 	case line == testClaude+" mcp get whatsapp":
 		if c.added == "" {
 			return nil, []byte(`No MCP server named "whatsapp".`), errors.New("exit status 1")
 		}
 		return []byte("whatsapp:\n  Scope: User config (available in all your projects)\n  Type: stdio\n  Command: " +
 			c.added + "\n  Args: serve\n"), nil, nil
+	case line == testClaude+" mcp remove -s user whatsapp":
+		c.added, c.addedJSON = "", ""
 	case strings.HasPrefix(line, testClaude+" mcp add -s user whatsapp -- "):
 		c.added = strings.TrimSuffix(strings.TrimPrefix(line, testClaude+" mcp add -s user whatsapp -- "), " serve")
+	case len(args) == 6 && strings.Join(args[:5], " ") == "mcp add-json --scope user whatsapp":
+		c.addedJSON = args[5]
 	}
 	return nil, nil, nil
 }
@@ -59,12 +72,16 @@ type fixture struct {
 	gets     int
 	apps     string
 	launcher string
+	// swVers is what sw_vers -productVersion prints; swVersErr, if set, is its failure instead.
+	swVers    string
+	swVersErr error
 }
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
 	dir := t.TempDir()
-	f := &fixture{t: t, apps: filepath.Join(dir, "Applications"), launcher: filepath.Join(dir, "libexec", "whatsapp-mcp-backup")}
+	f := &fixture{t: t, apps: filepath.Join(dir, "Applications"), launcher: filepath.Join(dir, "libexec", "whatsapp-mcp-backup"),
+		swVers: "26.4"}
 	home := filepath.Join(dir, "home")
 	require.NoError(t, os.MkdirAll(home, 0o700))
 	require.NoError(t, os.MkdirAll(f.apps, 0o755))
@@ -83,7 +100,13 @@ func newFixture(t *testing.T) *fixture {
 			}
 			return "", errors.New("not found")
 		},
-		Run: f.claude.run,
+		Run: func(dir, name string, args ...string) ([]byte, []byte, error) {
+			if name == swVers {
+				require.Equal(t, []string{"-productVersion"}, args)
+				return []byte(f.swVers + "\n"), nil, f.swVersErr
+			}
+			return f.claude.run(dir, name, args...)
+		},
 		Launchctl: func(args ...string) error {
 			f.launchd = append(f.launchd, args)
 			return nil
@@ -114,6 +137,17 @@ func (f *fixture) install(app string) {
 
 func (f *fixture) desktopConfig() string {
 	return filepath.Join(f.env.Home, "Library", "Application Support", "Claude", "claude_desktop_config.json")
+}
+
+// backupCalls is the launchctl calls for the backup job.
+func (f *fixture) backupCalls() [][]string {
+	var calls [][]string
+	for _, c := range f.launchd {
+		if strings.Contains(strings.Join(c, " "), pkgsetup.BackupAgentLabel) {
+			calls = append(calls, c)
+		}
+	}
+	return calls
 }
 
 func (f *fixture) launcherPath() string { return filepath.Join(f.opts.StateDir, "whatsapp-mcp-backup") }
@@ -189,6 +223,7 @@ func TestRunRejectsUnknownClient(t *testing.T) {
 
 func TestRunFirstTime(t *testing.T) {
 	f := newFixture(t)
+	f.opts.Stdio = true // the steps for clients that run whatsapp-mcp themselves
 	f.install("Claude.app")
 
 	require.NoError(t, f.run())
@@ -211,6 +246,7 @@ func TestRunFirstTime(t *testing.T) {
 
 func TestRunSecondRunChangesNothing(t *testing.T) {
 	f := newFixture(t)
+	f.opts.Stdio = true // the steps for clients that run whatsapp-mcp themselves
 	f.install("Claude.app")
 	f.install("Cursor.app")
 	f.presentModel()
@@ -243,7 +279,7 @@ func TestRunSkips(t *testing.T) {
 	out := f.out.String()
 	require.Zero(t, f.gets)
 	require.Empty(t, f.claude.calls)
-	require.Empty(t, f.launchd)
+	require.Empty(t, f.backupCalls())
 	require.NoFileExists(t, f.desktopConfig())
 	require.Contains(t, out, "--skip-model")
 	require.Contains(t, out, "--skip-clients")
@@ -280,6 +316,7 @@ func TestRunClaudeCodeNotInstalled(t *testing.T) {
 
 func TestRunContinuesAfterAFailedStep(t *testing.T) {
 	f := newFixture(t)
+	f.opts.Stdio = true // the steps for clients that run whatsapp-mcp themselves
 	f.env.GetModel = func(context.Context, string, io.Writer) error { return errors.New("connection reset") }
 
 	err := f.run()
@@ -319,6 +356,7 @@ func TestRunSaysWhereTheOriginalConfigIs(t *testing.T) {
 
 func TestRunNextStepsForNewClients(t *testing.T) {
 	f := newFixture(t)
+	f.opts.Stdio = true // the steps for clients that run whatsapp-mcp themselves
 	f.opts.SkipModel, f.opts.SkipBackup = true, true
 	f.install("Claude.app")
 
@@ -334,6 +372,7 @@ func TestRunNextStepsForNewClients(t *testing.T) {
 
 func TestRunNextStepsForTerminalWithoutPermissions(t *testing.T) {
 	f := newFixture(t)
+	f.opts.Stdio = true // the steps for clients that run whatsapp-mcp themselves
 	f.opts.SkipModel, f.opts.SkipBackup = true, true
 	f.opts.Clients = []string{ClaudeCode}
 	f.env.CanReadWhatsApp = func() bool { return false }
@@ -347,6 +386,7 @@ func TestRunNextStepsForTerminalWithoutPermissions(t *testing.T) {
 
 func TestRunNextStepsForNewLauncher(t *testing.T) {
 	f := newFixture(t)
+	f.opts.Stdio = true // the steps for clients that run whatsapp-mcp themselves
 	f.opts.SkipModel, f.opts.SkipClients = true, true
 
 	require.NoError(t, f.run())
@@ -358,6 +398,7 @@ func TestRunNextStepsForNewLauncher(t *testing.T) {
 
 func TestRunExplainsKeptLauncher(t *testing.T) {
 	f := newFixture(t)
+	f.opts.Stdio = true // the steps for clients that run whatsapp-mcp themselves
 	f.opts.SkipModel, f.opts.SkipClients = true, true
 	require.NoError(t, os.MkdirAll(f.opts.StateDir, 0o700))
 	require.NoError(t, os.WriteFile(f.launcherPath(), []byte("granted"), 0o600))
@@ -382,12 +423,13 @@ func TestRunExplainsKeptLauncher(t *testing.T) {
 
 func TestRunWithoutLauncherSource(t *testing.T) {
 	f := newFixture(t)
+	f.opts.Stdio = true // the steps for clients that run whatsapp-mcp themselves
 	f.opts.SkipModel, f.opts.SkipClients = true, true
 	f.env.Launcher = ""
 
 	require.NoError(t, f.run())
 	require.Contains(t, f.out.String(), "whatsapp-mcp-backup was not found")
-	require.Empty(t, f.launchd)
+	require.Empty(t, f.backupCalls())
 }
 
 func readFile(t *testing.T, path string) string {
@@ -399,6 +441,7 @@ func readFile(t *testing.T, path string) string {
 
 func TestRunStopsBetweenClientsWhenCanceled(t *testing.T) {
 	f := newFixture(t)
+	f.opts.Stdio = true // the steps for clients that run whatsapp-mcp themselves
 	f.opts.SkipModel = true
 	f.install("Cursor.app")
 	f.claude.added = "/old/whatsapp-mcp" // a stale entry: setup removes it and adds it again
@@ -416,7 +459,7 @@ func TestRunStopsBetweenClientsWhenCanceled(t *testing.T) {
 	require.Equal(t, testBin, f.claude.added, "the remove-then-add in progress completes, so Claude Code keeps an entry")
 	require.Contains(t, f.out.String(), "Stopped.")
 	require.NoFileExists(t, filepath.Join(f.env.Home, ".cursor", "mcp.json"), "no later client is touched")
-	require.Empty(t, f.launchd, "the backup step does not run")
+	require.Empty(t, f.backupCalls(), "the backup step does not run")
 }
 
 func TestRunStopsBeforeBackupWhenCanceled(t *testing.T) {
@@ -430,7 +473,7 @@ func TestRunStopsBeforeBackupWhenCanceled(t *testing.T) {
 	}
 
 	require.ErrorIs(t, Run(ctx, &f.env, &f.opts), context.Canceled)
-	require.Empty(t, f.launchd)
+	require.Empty(t, f.backupCalls())
 	require.NoFileExists(t, f.launcherPath())
 }
 
@@ -448,6 +491,7 @@ func TestRunFailedClientDoesNotStopLaterOnes(t *testing.T) {
 
 func TestRunNextStepsForTerminalWithoutAccessibility(t *testing.T) {
 	f := newFixture(t)
+	f.opts.Stdio = true // the steps for clients that run whatsapp-mcp themselves
 	f.opts.SkipModel, f.opts.SkipBackup = true, true
 	f.opts.Clients = []string{ClaudeCode}
 	f.env.Trusted = func() bool { return false }
@@ -482,6 +526,7 @@ func TestRunFindsClaudeOutsidePath(t *testing.T) {
 
 func TestRunStillListsNextStepsWhenCanceled(t *testing.T) {
 	f := newFixture(t)
+	f.opts.Stdio = true // the steps for clients that run whatsapp-mcp themselves
 	f.opts.SkipModel = true
 	f.install("Claude.app")
 	f.install("Cursor.app")
@@ -509,7 +554,9 @@ func TestRunStopsAfterTheBackupStepWhenCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	launchctl := f.env.Launchctl
 	f.env.Launchctl = func(args ...string) error {
-		cancel() // Ctrl-C while the job is being loaded
+		if strings.Contains(strings.Join(args, " "), "backup") {
+			cancel() // Ctrl-C while the backup job is being loaded
+		}
 		return launchctl(args...)
 	}
 
@@ -532,12 +579,13 @@ func TestRunChecksForCtrlCBeforeTheBackupStep(t *testing.T) {
 	}
 
 	require.ErrorIs(t, Run(ctx, &f.env, &f.opts), context.Canceled)
-	require.Empty(t, f.launchd, "the backup step does not start")
+	require.Empty(t, f.backupCalls(), "the backup step does not start")
 	require.NoFileExists(t, f.launcherPath())
 }
 
 func TestRunSaysItCannotSeeAppGrants(t *testing.T) {
 	f := newFixture(t)
+	f.opts.Stdio = true // the steps for clients that run whatsapp-mcp themselves
 	f.opts.SkipModel, f.opts.SkipBackup = true, true
 	f.install("Claude.app")
 
@@ -578,6 +626,7 @@ func TestRunTurnsBackupTranscriptionOffAndOn(t *testing.T) {
 
 func TestRunReportsAFailedTranscriptionChange(t *testing.T) {
 	f := newFixture(t)
+	f.opts.Stdio = true // the steps for clients that run whatsapp-mcp themselves
 	f.opts.SkipModel, f.opts.SkipClients, f.opts.SkipBackup = true, true, true
 	f.opts.BackupTranscription = TranscriptionOff
 	require.NoError(t, os.MkdirAll(filepath.Dir(f.opts.StateDir), 0o700))
@@ -589,6 +638,7 @@ func TestRunReportsAFailedTranscriptionChange(t *testing.T) {
 
 func TestRunReportsAFailedTranscriptionWriteOrRemove(t *testing.T) {
 	f := newFixture(t)
+	f.opts.Stdio = true // the steps for clients that run whatsapp-mcp themselves
 	f.opts.SkipModel, f.opts.SkipClients, f.opts.SkipBackup = true, true, true
 	require.NoError(t, os.MkdirAll(f.opts.StateDir, 0o700))
 	file := filepath.Join(f.opts.StateDir, backup.NoTranscriptionFile)
@@ -630,7 +680,8 @@ func TestTranscriptionChoice(t *testing.T) {
 }
 
 // runSetupCommand runs the registered setup command through a cli app, as main does, with HOME at
-// home and every other step skipped.
+// home and every other step skipped. It passes --stdio, whose only launchctl call (unloading the
+// server job) goes to a stand-in, so the real login session is never touched.
 func runSetupCommand(t *testing.T, home string, flags ...string) {
 	t.Helper()
 	t.Setenv("HOME", home)
@@ -643,7 +694,10 @@ func runSetupCommand(t *testing.T, home string, flags ...string) {
 	var out bytes.Buffer
 	app.Writer, app.ErrWriter = &out, &out
 	app.ExitErrHandler = func(*cli.Context, error) {} // return the error rather than exit the test binary
-	args := append([]string{"whatsapp-mcp", setupCommand, "--skip-model", "--skip-clients", "--skip-backup"}, flags...)
+	own := launchctlPath
+	t.Cleanup(func() { launchctlPath = own })
+	launchctlPath = "/usr/bin/true" // --stdio unloads the server job; never in the real login session
+	args := append([]string{"whatsapp-mcp", setupCommand, "--skip-model", "--skip-clients", "--skip-backup", "--stdio"}, flags...)
 	require.NoError(t, app.Run(args), out.String())
 }
 
@@ -718,38 +772,75 @@ func TestRunTurnsBackupPhotosOnAndOff(t *testing.T) {
 	require.Contains(t, f.out.String(), "already off")
 
 	f.out.Reset()
-	f.opts.BackupPhotos, f.opts.PhotosDir = PhotosOn, "/p"
+	p := filepath.Join(f.env.Home, "Pictures", "WhatsApp")
+	q := filepath.Join(f.env.Home, "q")
+	f.opts.BackupPhotos, f.opts.PhotosDir = PhotosOn, p
 	require.NoError(t, f.run())
 	got, err := backup.PhotosDir(f.opts.StateDir)
 	require.NoError(t, err)
-	require.Equal(t, "/p", got)
-	require.Contains(t, f.out.String(), "Photos are copied to /p by every backup.")
+	require.Equal(t, p, got)
+	require.Contains(t, f.out.String(), "Created the photos folder "+p+".")
+	require.Contains(t, f.out.String(), "Photos are copied to "+p+" by every backup.")
+	st, err := os.Stat(p)
+	require.NoError(t, err, "setup creates the folder, because the backup creates it only when the folder it goes in exists")
+	require.True(t, st.IsDir())
+	require.Equal(t, os.FileMode(0o700), st.Mode().Perm())
 
 	f.out.Reset()
 	require.NoError(t, f.run())
 	require.Contains(t, f.out.String(), "already")
+	require.NotContains(t, f.out.String(), "Created")
 
 	f.out.Reset()
-	f.opts.PhotosDir = "/q"
+	require.NoError(t, os.Remove(p))
+	require.NoError(t, f.run())
+	require.DirExists(t, p, "running setup again recreates a deleted folder")
+	require.Contains(t, f.out.String(), "Created the photos folder")
+	require.Contains(t, f.out.String(), "already")
+
+	f.out.Reset()
+	f.opts.PhotosDir = q
 	require.NoError(t, f.run())
 	got, err = backup.PhotosDir(f.opts.StateDir)
 	require.NoError(t, err)
-	require.Equal(t, "/q", got)
-	require.Contains(t, f.out.String(), "/p")
-	require.Contains(t, f.out.String(), "/q")
+	require.Equal(t, q, got)
+	require.DirExists(t, q)
+	require.Contains(t, f.out.String(), p)
+	require.Contains(t, f.out.String(), q)
 
 	f.out.Reset()
 	f.opts.BackupPhotos, f.opts.PhotosDir = PhotosUnchanged, ""
 	require.NoError(t, f.run())
 	require.FileExists(t, file, "a run without either flag keeps the choice")
-	require.Contains(t, f.out.String(), "/q")
+	require.Contains(t, f.out.String(), q)
 	require.Contains(t, f.out.String(), "--no-backup-photos")
 
 	f.out.Reset()
 	f.opts.BackupPhotos = PhotosOff
 	require.NoError(t, f.run())
 	require.NoFileExists(t, file)
-	require.Contains(t, f.out.String(), "Stopped copying photos. Photos already copied to /q are kept.")
+	require.Contains(t, f.out.String(), "Stopped copying photos. Photos already copied to "+q+" are kept.")
+	require.DirExists(t, q, "turning copying off deletes no folder")
+}
+
+func TestRunDoesNotTurnPhotosOnWhenTheFolderCannotBeCreated(t *testing.T) {
+	f := newFixture(t)
+	f.opts.SkipModel, f.opts.SkipClients, f.opts.SkipBackup = true, true, true
+	// A folder under a regular file cannot be created, as a folder on a drive that is not connected cannot.
+	blocker := filepath.Join(f.env.Home, "file")
+	require.NoError(t, os.WriteFile(blocker, nil, 0o600))
+	f.opts.BackupPhotos, f.opts.PhotosDir = PhotosOn, filepath.Join(blocker, "WhatsApp")
+
+	require.ErrorContains(t, f.run(), "1 step failed")
+	require.Contains(t, f.out.String(), "Backup photos: failed")
+	require.Contains(t, f.out.String(), "create the photos folder")
+	require.NoFileExists(t, backup.PhotosPath(f.opts.StateDir), "copying stays off")
+
+	f.out.Reset()
+	f.opts.PhotosDir = blocker
+	require.ErrorContains(t, f.run(), "1 step failed", "a file is not a folder")
+	require.Contains(t, f.out.String(), "not a folder")
+	require.NoFileExists(t, backup.PhotosPath(f.opts.StateDir))
 }
 
 func TestRunPhotosWithAnInvalidSetting(t *testing.T) {
@@ -771,8 +862,9 @@ func TestRunPhotosWithAnInvalidSetting(t *testing.T) {
 
 func TestRunReportsAFailedPhotosChange(t *testing.T) {
 	f := newFixture(t)
+	f.opts.Stdio = true // the steps for clients that run whatsapp-mcp themselves
 	f.opts.SkipModel, f.opts.SkipClients, f.opts.SkipBackup = true, true, true
-	f.opts.BackupPhotos, f.opts.PhotosDir = PhotosOn, "/p"
+	f.opts.BackupPhotos, f.opts.PhotosDir = PhotosOn, filepath.Join(f.env.Home, "p")
 	require.NoError(t, os.MkdirAll(filepath.Dir(f.opts.StateDir), 0o700))
 	require.NoError(t, os.WriteFile(f.opts.StateDir, nil, 0o600), "a file where the state directory should be")
 
@@ -788,6 +880,7 @@ func TestSetupCommandTurnsBackupPhotosOnAndOff(t *testing.T) {
 	got, err := backup.PhotosDir(filepath.Dir(file))
 	require.NoError(t, err)
 	require.Equal(t, filepath.Join(home, "Pictures", "WhatsApp"), got)
+	require.DirExists(t, got)
 	runSetupCommand(t, home)
 	require.FileExists(t, file, "neither flag leaves it alone")
 	runSetupCommand(t, home, "--backup-photos", "--photos-dir", "~/Elsewhere")
@@ -796,4 +889,63 @@ func TestSetupCommandTurnsBackupPhotosOnAndOff(t *testing.T) {
 	require.Equal(t, filepath.Join(home, "Elsewhere"), got)
 	runSetupCommand(t, home, "--no-backup-photos")
 	require.NoFileExists(t, file)
+}
+
+func TestPhotosChoiceSeesThroughSymlinksAndCase(t *testing.T) {
+	home := t.TempDir()
+	tmp := t.TempDir()
+	wa := filepath.Join(tmp, "wa")
+	require.NoError(t, os.MkdirAll(filepath.Join(wa, "Media"), 0o700))
+	link := filepath.Join(tmp, "link")
+	require.NoError(t, os.Symlink(wa, link))
+	parentLink := filepath.Join(tmp, "parent")
+	require.NoError(t, os.Symlink(tmp, parentLink))
+
+	for _, bad := range []string{
+		link,                                     // a symlink to the protected folder
+		filepath.Join(link, "photos"),            // a folder that does not exist yet, under that symlink
+		filepath.Join(link, "new", "deeper"),     // several levels that do not exist yet
+		filepath.Join(link, "Media"),             // an existing folder reached through the symlink
+		filepath.Join(parentLink, "wa", "x"),     // a symlink to a folder above the protected one
+		filepath.Join(tmp, "WA"),                 // a different letter case
+		filepath.Join(tmp, "Wa", "media", "new"), // different case, below it
+	} {
+		_, _, err := photosChoice(true, false, bad, home, []string{wa})
+		require.ErrorContains(t, err, "inside", bad)
+	}
+	// The protected folder itself given through a symlink, as a protected path may be.
+	_, _, err := photosChoice(true, false, filepath.Join(wa, "x"), home, []string{link})
+	require.ErrorContains(t, err, "inside")
+
+	for _, ok := range []string{filepath.Join(tmp, "wa2"), filepath.Join(tmp, "w"), tmp} {
+		_, path, err := photosChoice(true, false, ok, home, []string{wa})
+		require.NoError(t, err, ok)
+		require.Equal(t, ok, path, "the folder is stored as given, not resolved")
+	}
+}
+
+func TestRunRefusesADanglingSymlinkAsThePhotosFolder(t *testing.T) {
+	f := newFixture(t)
+	f.opts.SkipModel, f.opts.SkipClients, f.opts.SkipBackup = true, true, true
+	link := filepath.Join(f.env.Home, "photos")
+	require.NoError(t, os.Symlink(filepath.Join(f.env.Home, "absent", "x"), link))
+	f.opts.BackupPhotos, f.opts.PhotosDir = PhotosOn, link
+
+	require.ErrorContains(t, f.run(), "1 step failed")
+	require.Contains(t, f.out.String(), "is a symlink to something that does not exist")
+	require.NotContains(t, f.out.String(), "connect the drive")
+	require.NoFileExists(t, backup.PhotosPath(f.opts.StateDir))
+}
+
+func TestRunSaysWhenTheChosenPhotosFolderIsMissing(t *testing.T) {
+	f := newFixture(t)
+	f.opts.SkipModel, f.opts.SkipClients, f.opts.SkipBackup = true, true, true
+	dir := filepath.Join(f.env.Home, "My Drive", "WhatsApp")
+	require.NoError(t, os.MkdirAll(f.opts.StateDir, 0o700))
+	require.NoError(t, backup.SetPhotosDir(f.opts.StateDir, dir))
+
+	require.NoError(t, f.run(), "a missing folder is not a failed step")
+	require.Contains(t, f.out.String(), dir+" does not exist")
+	require.Contains(t, f.out.String(), "--backup-photos --photos-dir '"+dir+"'", "the path is quoted for pasting")
+	require.NoDirExists(t, dir, "a run without either flag creates nothing")
 }

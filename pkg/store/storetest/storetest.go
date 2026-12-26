@@ -48,7 +48,7 @@ const (
 	MsgGroupMemberPush int64 = 23 // ChatGroup, from a member whose JID has the push name "Grace"
 	MsgGroupMemberJID  int64 = 24 // ChatGroup, from a member with no name anywhere
 	MsgGroupContact    int64 = 25 // ChatGroup, from a saved contact "Bob" whose push name is "Bobby"
-	MsgPinnedLast      int64 = 30 // ChatPinned, date 750000000, text "pinned real"
+	MsgPinnedLast      int64 = 30 // ChatPinned, date 300000000 (older than Blob's, Dave's; newer than Team's, Alice's), text "pinned real"
 	MsgBlobLast        int64 = 31 // ChatBlob, voice note with no text, date 650000000
 	MsgDraftLong       int64 = 32 // ChatDraft, 5,000 character text, date 400000000
 	MsgStatus          int64 = 40 // ChatStatus, text "status update", date 950000000
@@ -124,7 +124,7 @@ INSERT INTO ZWAMESSAGE VALUES
  (23, 0, 0, 2, 2, NULL, 450, '120363400000000001@g.us', 'CAEQAhgDIAQoBTAGOAdAAA==', 'From Grace', '` + StanzaPrefix + `23'),
  (25, 0, 0, 2, 4, NULL, 470, '120363400000000001@g.us', 'IAA=', 'From Bob', '` + StanzaPrefix + `25'),
  (24, 0, 0, 2, 3, NULL, 460, '120363400000000001@g.us', 'IAA=', 'From nobody named', '` + StanzaPrefix + `24'),
- (30, 0, 0, 9, NULL, NULL, 750000000, '120363400000000009@g.us', NULL, 'pinned real', '` + StanzaPrefix + `30'),
+ (30, 0, 0, 9, NULL, NULL, 300000000, '120363400000000009@g.us', NULL, 'pinned real', '` + StanzaPrefix + `30'),
  (31, 0, 3, 10, NULL, NULL, 650000000, '447700900010@s.whatsapp.net', NULL, NULL, '` + StanzaPrefix + `31'),
  (32, 0, 0, 6, NULL, NULL, 400000000, '447700900006@s.whatsapp.net', NULL,
   replace(hex(zeroblob(2500)), '0', 'y'), '` + StanzaPrefix + `32'),

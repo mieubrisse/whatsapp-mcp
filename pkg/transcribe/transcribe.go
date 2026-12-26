@@ -18,6 +18,7 @@ import (
 
 	"go.uber.org/zap"
 
+	"github.com/swade1987/whatsapp-mcp/pkg/localhttp"
 	"github.com/swade1987/whatsapp-mcp/pkg/store"
 )
 
@@ -64,8 +65,7 @@ func ModelPath(stateDir string) string {
 
 // DefaultConfig returns the standard locations; FFmpeg and Whisper are empty if not on PATH.
 func DefaultConfig() Config {
-	home, _ := os.UserHomeDir()
-	state := filepath.Join(home, "Library", "Application Support", "whatsapp-mcp")
+	state := localhttp.DefaultStateDir()
 	ffmpeg, _ := exec.LookPath("ffmpeg")
 	whisper, _ := exec.LookPath("whisper-cli")
 	return Config{

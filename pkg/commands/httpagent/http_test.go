@@ -13,6 +13,7 @@ import (
 	"github.com/urfave/cli/v2"
 
 	"github.com/swade1987/whatsapp-mcp/pkg/commands/serve"
+	"github.com/swade1987/whatsapp-mcp/pkg/macos"
 	pkgsetup "github.com/swade1987/whatsapp-mcp/pkg/setup"
 )
 
@@ -21,7 +22,7 @@ import (
 func TestPrintedRegistrationIsValid(t *testing.T) {
 	var out bytes.Buffer
 	bin := "/Users/someone/Library/Application Support/whatsapp-mcp/bin/whatsapp-mcp"
-	printInstalled(&out, &pkgsetup.ServeAgentResult{Bin: bin, Plist: "/p", BinCopied: true}, "127.0.0.1:47613", "/s")
+	printInstalled(&out, &pkgsetup.ServeAgentResult{Bin: bin, Plist: "/p", BinCopied: true}, "127.0.0.1:47613", "/s", macos.Accessibility)
 	var line string
 	for _, l := range strings.Split(out.String(), "\n") {
 		if strings.Contains(l, "claude mcp add-json") {
@@ -51,10 +52,11 @@ func TestPrintedInPlaceInstallNamesTheBinaryWhereItIs(t *testing.T) {
 	var out bytes.Buffer
 	bin := "/Users/someone/app/whatsapp-mcp/whatsapp-mcp"
 	stale := "/Users/someone/Library/Application Support/whatsapp-mcp/bin/whatsapp-mcp"
-	printInstalled(&out, &pkgsetup.ServeAgentResult{Bin: bin, Plist: "/p", InPlace: true, RemovedCopy: stale}, "127.0.0.1:47613", "/s")
+	res := &pkgsetup.ServeAgentResult{Bin: bin, Plist: "/p", InPlace: true, RemovedCopy: stale}
+	printInstalled(&out, res, "127.0.0.1:47613", "/s", macos.Accessibility)
 	s := out.String()
 	require.Contains(t, s, "Full Disk Access: "+bin)
-	require.Contains(t, s, "Accessibility:    "+bin)
+	require.Contains(t, s, "Accessibility: "+bin)
 	require.Contains(t, s, "Removed "+stale)
 	require.Contains(t, s, `\"`+bin+`\" http headers`)
 	require.NotContains(t, s, "copied in")
@@ -83,4 +85,13 @@ func TestClientAddRefusesLongInputInsteadOfCuttingIt(t *testing.T) {
 	names, err = serve.ListClients(state)
 	require.NoError(t, err)
 	require.Equal(t, []string{"box"}, names)
+}
+
+// TestHeadersWithoutATokenNamesHTTPInstall: following setup's advice here would install a second server.
+func TestHeadersWithoutATokenNamesHTTPInstall(t *testing.T) {
+	var out bytes.Buffer
+	err := printHeaders(&out, t.TempDir())
+	require.ErrorContains(t, err, "whatsapp-mcp http install")
+	require.NotContains(t, err.Error(), "setup")
+	require.Empty(t, out.String())
 }

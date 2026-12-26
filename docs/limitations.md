@@ -31,7 +31,27 @@ Voice note transcription uses Whisper's multilingual `large-v3-turbo` model (`gg
 
 ### Two macOS permissions are needed
 
-Reading needs Full Disk Access and sending needs Accessibility, both granted to the app that runs your MCP client, because macOS protects WhatsApp's data and other apps' windows. See [the configuration guide](configuration.md).
+Reading needs Full Disk Access and sending needs System & App Protection Override (Accessibility before macOS 27.3), because macOS protects WhatsApp's data and other apps' windows. By default both go to the server launcher; with `--stdio`, to the app that runs your MCP client. Setup cannot see what macOS has granted, so it lists the grants for you to check. See [the configuration guide](configuration.md#macos-permissions).
+
+### The local server is new
+
+*Measured* on macOS 27.3 or later, December 2026: after setup, the server launcher was added under Full Disk Access and System & App Protection Override with the **+** button, and Claude Code then listed chats and placed a draft through the installed server (upstream's release, which drafts; sending through it has not been checked), with no restart of the server. Not yet checked: older macOS versions, and a grant given after a request has already failed, which the server is built to pick up on the next request. If the local server does not work for you, `whatsapp-mcp setup --stdio` returns to the earlier arrangement; please also open an issue.
+
+### The local server uses a fixed port
+
+The server always listens on `127.0.0.1:47613`. If another program takes that port first, the server cannot start, and while it is not running, that program receives the token your clients send. See [the troubleshooting guide](troubleshooting.md#the-port-is-already-in-use) and [the safety model](safety.md#the-local-server).
+
+### One user at a time on a shared Mac
+
+The port is shared by every user account on the Mac, so when two users who both use the local server are logged in at once, only the first one's server gets it. The second user's server cannot start, and their clients reach the first user's server instead, which refuses their token: they see that the server `refused this app's token`. Their clients also send their token to a process that is not theirs, as [the safety model](safety.md#the-local-server) describes. On a Mac where two people use whatsapp-mcp at the same time, the second should run `whatsapp-mcp setup --stdio`.
+
+### A tool call in progress cannot be canceled through the local server
+
+The local server keeps no session between requests, so when your client cancels a tool call it is still waiting on, such as a long transcription, the cancel arrives as a separate request that cannot reach the call. The call runs to the end, and the client ignores its result. This follows from the design and has not been measured with each client. With `--stdio`, a cancel stops the call.
+
+### Any program running as you can use the local server
+
+The token is in a file your user can read, so any program running as you can read it and use the server to read your chats and send messages, without macOS permissions of its own. The send queue's checks and its hourly cap still apply. See [the safety model](safety.md#the-local-server).
 
 Sending
 -------
@@ -98,7 +118,11 @@ These are hidden from `list_chats` and `find_contact` and cannot be sent to, bec
 
 ### Queued messages are sent only while a server runs
 
-The server process sends queued messages. If you serve over stdio, the queue is worked only while an MCP client session has a server running; [serving over HTTP](configuration.md#serving-over-http-from-a-launchagent) keeps one running. A message not sent within 24 hours expires.
+The queue is worked by a `whatsapp-mcp serve` process. By default that is the local server, which launchd runs while you are logged in, so queued messages keep moving with every client closed, but not while you are logged out.
+
+With `--stdio`, your MCP client starts the server and stops it when it closes, so a queued message is sent only while some MCP client that runs whatsapp-mcp is open. It does not matter which, because every server using the same [state directory](configuration.md#where-state-lives) shares the queue.
+
+A message not sent within 24 hours expires, counted from when it was queued, including time with no server running.
 
 Reading
 -------
@@ -106,6 +130,10 @@ Reading
 ### Long messages are truncated
 
 Message text and transcripts are capped at 4,000 characters in tool output, to bound what one message can put in front of the assistant; the [backup](backup.md) keeps the full text.
+
+### Pinned chats are not listed first
+
+WhatsApp shows pinned chats at the top of its own chat list. `list_chats` does not: it orders every chat by the time of its last message, newest first, so a small `limit` returns your most recent chats and a pinned chat whose last message is old can fall outside it. Each chat still carries `pinned`, so the assistant can tell which are pinned. A chat with no last-message time at all comes last. `find_contact` orders its matches the same way.
 
 ### Search covers message text only
 
@@ -130,19 +158,19 @@ A voice note whose audio WhatsApp has not downloaded comes back as `not_download
 
 A transcript is Whisper's best guess and can mishear names or words. Each 30-second window of a note is transcribed on its own, without the previous window's text as a prompt, because that prompt can make one repeated phrase loop to the end of the note. Earlier versions used that prompt, so a transcript one of them made can end in such a loop.
 
-A transcript is cached and reused for as long as the note's audio file is unchanged. To have every note transcribed again on its next read, quit the MCP server and delete `transcripts.sqlite` from the [state directory](configuration.md#where-state-lives); it is recreated empty. The [backup](backup.md) never replaces a transcript it already stored.
+A transcript is cached and reused for as long as the note's audio file is unchanged. To have every note transcribed again on its next read, stop the MCP server, delete `transcripts.sqlite` from the [state directory](configuration.md#where-state-lives), and start the server again; the file is recreated empty. Stop the local server with `launchctl bootout gui/$(id -u)/com.swade1987.whatsapp-mcp.server` and start it again with `whatsapp-mcp setup`; with `--stdio`, quit your clients instead. The [backup](backup.md) never replaces a transcript it already stored.
 
 ### ffmpeg and whisper-cli must be on your PATH
 
-The server looks for `ffmpeg` and `whisper-cli` on the PATH it was started with; if either is missing, voice notes come back as `unavailable` with the reason.
+The server looks for `ffmpeg` and `whisper-cli` on the PATH it was started with; if either is missing, voice notes come back as `unavailable` with the reason. The local server's PATH covers both Homebrew locations; with `--stdio`, it is whatever your client starts it with.
 
 Backup
 ------
 
 ### Media files other than photos are not copied
 
-The backup records where each media file is and what kind it is. It copies the file itself only for photos, and only when you turn that on; see [the backup guide](backup.md#photos). A video, document, sticker or other media file that WhatsApp later deletes is gone, and so is a photo if copying was off or the photo had not been downloaded to the Mac when it was deleted. Voice note transcripts are kept. Copying is also limited to photos WhatsApp has downloaded to this Mac, and a photo you delete from the photos folder is not copied again.
+The backup records where each media file is and what kind it is. It copies the file itself only for photos, and only when you turn that on; see [the backup guide](backup.md#photos). A video, document, sticker or other media file that WhatsApp later deletes is gone, and so is a photo if copying was off or the photo had not been downloaded to the Mac when it was deleted. Voice note transcripts are kept. Copying is also limited to photos WhatsApp has downloaded to this Mac, and a photo you delete from the photos folder is not copied again unless you [ask for that](backup.md#copy-photos-again).
 
-### The launcher's permission is tied to one file
+### The launchers' permissions are tied to one file each
 
-macOS ties the Full Disk Access grant to the exact launcher file, so if it is rebuilt, moved or replaced, you need to grant it again. See [the backup guide](backup.md#the-launcher-and-full-disk-access).
+macOS ties a grant to the exact launcher file, so if `whatsapp-mcp-server` or `whatsapp-mcp-backup` is rebuilt, moved or replaced, you need to grant it again. See [the backup guide](backup.md#the-launcher-and-full-disk-access).

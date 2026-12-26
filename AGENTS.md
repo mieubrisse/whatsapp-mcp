@@ -14,6 +14,8 @@ The repository is public, and the people who use it point it at their private me
 - **Never log message text, contact details or chat names.** A log line may carry message ids, chat ids, states, counts, durations, and the state of WhatsApp's process and window. Of an Accessibility element it may carry the role and the identifier, the identifier only through `nearLabel` (`pkg/draft/ax/near.go`), and never a label, title or value, because those hold names and text. [docs/safety.md](docs/safety.md#the-send-button) says what is logged today.
 - **Never put anyone's real data in the repository or on GitHub.** That covers message text, contact and chat names, phone numbers, WhatsApp JIDs and LIDs, and the encoded values WhatsApp stores in its columns. It applies to code, fixtures, test names, commit messages, issues, pull request descriptions and comments. Invent values instead (the fixtures use `4477009000xx` numbers and short `@lid` IDs). When you have looked at a real database to diagnose a problem, describe what you found in counts and shapes, never in values. A GitHub issue or pull request keeps every earlier version of its description, so a value pasted and then edited out is still public until a maintainer deletes that revision.
 
+After those rules, judge every change by what it does to the person using it: their security first, then how easy it is to understand and use. A change that saves code but leaves a user with a wider macOS permission than they need, an error they cannot act on, or a step they cannot check has made the wrong trade. When the two pull against each other, keep the security and spend the effort on making it easy.
+
 Before you open a pull request
 ------------------------------
 
@@ -27,7 +29,7 @@ Before you open a pull request
 Update the documentation in the same pull request
 -------------------------------------------------
 
-Most of what a user knows about this project comes from `docs/`, so a change that alters what a user sees is not finished until the page that describes it says the new thing. Before you open the pull request, search `docs/` and `README.md` for the names your change touches (the tool, the column, the flag, the error message) and read every hit. Do not trust your memory of which pages mention it.
+Most of what a user knows about this project comes from `docs/`, so a change that alters what a user sees is not finished until the page that describes it says the new thing. Before you open the pull request, search `docs/` and `README.md` for the names your change touches (the tool, the column, the flag, the error message) and read every hit. Pages paraphrase, so when you add, remove or change something a user does, also search for the plain words a page would use to tell them (for a removed restart step, `restart`), not only for the command. Do not trust your memory of which pages mention it.
 
 A search only finds pages that already mention your change, so it misses the pages where a reader would expect to hear about it for the first time. Three kinds of people read these docs, and a change a user can see must reach each of them:
 
@@ -36,6 +38,8 @@ A search only finds pages that already mention your change, so it misses the pag
 - **Someone installing it, or who just has,** reads [docs/installation.md](docs/installation.md), [docs/configuration.md](docs/configuration.md) and [docs/troubleshooting.md](docs/troubleshooting.md), asking how to turn it on, whether it worked, and what to do when it did not. A new option needs a way to turn it on, a way to check it worked, and a troubleshooting entry for each new warning or error a user can see.
 
 Read those pages as each reader before you open the pull request. Keep the detail in one page and point to it from the others, rather than repeating it.
+
+Users decide whether to trust this project with their messages from these pages, so a wrong page does more harm than a missing one. Every sentence about behaviour must match what the code does today: check it in the code, not from memory or from an earlier page. Anything not yet measured on real WhatsApp says so, rather than being stated as fact. Write for someone who has never seen the code and needs to act on the page, and cut whatever does not help them do that.
 
 The table below lists where each area is described in detail:
 

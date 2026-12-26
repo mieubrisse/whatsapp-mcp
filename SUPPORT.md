@@ -6,7 +6,7 @@ Read these first
 
 Most questions are already answered in the docs:
 
-- [docs/troubleshooting.md](docs/troubleshooting.md): permission errors, a missing transcription model, what each draft refusal message means, and reading the backup log
+- [docs/troubleshooting.md](docs/troubleshooting.md): permission errors, a missing transcription model, why a message waits or fails, and reading the backup log
 - [docs/faq.md](docs/faq.md): why macOS only, where your data goes, and whether this is allowed by WhatsApp's terms
 - [docs/limitations.md](docs/limitations.md): what whatsapp-mcp cannot do, and why
 - [docs/installation.md](docs/installation.md) and [docs/configuration.md](docs/configuration.md): setting it up and connecting your MCP client

@@ -6,7 +6,7 @@
 	<string>com.mieubrisse.whatsapp-mcp.serve</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>@BIN@</string>
+		<string>@LAUNCHER@</string>
 		<string>serve</string>
 		<string>--http</string>
 		<string>@ADDR@</string>

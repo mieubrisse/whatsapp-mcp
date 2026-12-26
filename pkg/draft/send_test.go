@@ -1093,6 +1093,30 @@ func TestErrorsNameTheFix(t *testing.T) {
 	}
 }
 
+// TestNotTrustedNamesThePermissionHint: the server that runs the queue knows who holds the permission
+// and what macOS calls it, so its hint replaces the default advice, whichever call failed. The message
+// still waits, and nothing in WhatsApp is touched.
+func TestNotTrustedNamesThePermissionHint(t *testing.T) {
+	const hint = "grant the permission to the test launcher"
+	for name, set := range map[string]func(h *harness){
+		"open":       func(h *harness) { h.env.OpenUI = func() (UI, error) { return nil, ax.ErrNotTrusted } },
+		"later call": func(h *harness) { h.app.errs = map[string]error{"ChatTitle": ax.ErrNotTrusted} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			set(h)
+			h.env.PermissionHint = hint
+			err := h.send(idAlice, "x")
+			require.Error(t, err)
+			require.ErrorIs(t, err, ErrUnavailable)
+			assert.Contains(t, err.Error(), hint)
+			assert.NotContains(t, err.Error(), "the app that runs it")
+			assert.False(t, h.app.called(opSet))
+			assert.False(t, h.app.called(opSend))
+		})
+	}
+}
+
 func TestRefusesEmptyText(t *testing.T) {
 	h := newHarness(t)
 	err := h.send(idTeam, "")

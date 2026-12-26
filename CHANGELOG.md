@@ -7,6 +7,29 @@
 
 * **draft:** whatsapp-mcp now sends messages. `draft_message`, `update_draft` and `cancel_draft` are removed, and so are placed drafts: the server no longer leaves text in WhatsApp's message box for you to send. In their place, `send_message` queues a message and the server sends it by itself by pressing WhatsApp's send button (the element `ChatBar_SendButton`, pressed through Accessibility; not yet verified on real WhatsApp). `message_status`, `list_messages`, `update_message` and `cancel_message` follow a message up and change or cancel it while it is queued. Messages wait while you are using WhatsApp or while the chat has text in its message box, are sent at least 5 seconds apart and no more than 30 in an hour, and are confirmed from WhatsApp's database; one that cannot be confirmed is marked `unconfirmed` and never sent again. The server has no approval step of its own yet, so keep your MCP client's approval prompt on for `send_message`. The queue is kept in `outbox.sqlite`; an older `drafts.sqlite` is never read and is safe to delete. See [docs/safety.md](docs/safety.md).
 
+## [1.2.1](https://github.com/swade1987/whatsapp-mcp/compare/v1.2.0...v1.2.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* **backup:** close the photo-copy edge cases ([#168](https://github.com/swade1987/whatsapp-mcp/issues/168)) ([927f208](https://github.com/swade1987/whatsapp-mcp/commit/927f2086f99965095cf10dc7d24265898e78b46c))
+* **setup:** keep Claude Code entry environment values off the command line with --stdio ([#170](https://github.com/swade1987/whatsapp-mcp/issues/170)) ([d2fd882](https://github.com/swade1987/whatsapp-mcp/commit/d2fd882da73f81e72cee8615507dbe0e14bccd3a))
+* **setup:** notice when Claude Code still runs a whatsapp-mcp that has moved ([#167](https://github.com/swade1987/whatsapp-mcp/issues/167)) ([3c5ebda](https://github.com/swade1987/whatsapp-mcp/commit/3c5ebda76eb934c3236ab370e681e7df7648f615))
+* **store:** list chats newest first, not pinned first ([#165](https://github.com/swade1987/whatsapp-mcp/issues/165)) ([0e35404](https://github.com/swade1987/whatsapp-mcp/commit/0e35404ccaa5493bb62a8f027d5cfd2eccc6079a))
+
+## [1.2.0](https://github.com/swade1987/whatsapp-mcp/compare/v1.1.0...v1.2.0) (2026-12-21)
+
+
+### Features
+
+* **draft:** queue drafts from parallel agents instead of refusing them ([#156](https://github.com/swade1987/whatsapp-mcp/issues/156)) ([9af28cb](https://github.com/swade1987/whatsapp-mcp/commit/9af28cb9e9feacf200b9f6e2bc16c09a24ab3639))
+* **setup:** run whatsapp-mcp as a local HTTP server that holds the permissions ([#160](https://github.com/swade1987/whatsapp-mcp/issues/160)) ([8b61656](https://github.com/swade1987/whatsapp-mcp/commit/8b616563c0ed1ff2dd3411ec049811bf2af34d2a))
+
+
+### Bug Fixes
+
+* **draft:** reach chats far down the chat list, and keep grants across rebuilds ([#155](https://github.com/swade1987/whatsapp-mcp/issues/155)) ([686ec55](https://github.com/swade1987/whatsapp-mcp/commit/686ec55b2232ebaaed274a3518bcb19e48dde9cf))
+
 ## [1.1.0](https://github.com/swade1987/whatsapp-mcp/compare/v1.0.1...v1.1.0) (2026-12-19)
 
 

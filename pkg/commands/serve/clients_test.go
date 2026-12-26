@@ -128,10 +128,10 @@ func newProxiedServer(t *testing.T) *proxied {
 	state := t.TempDir()
 	require.NoError(t, AddClient(state, clientName, clientToken))
 	s := &Server{Store: st, Outbox: &fakeOutbox{}}
-	acc := &Access{Token: testToken, ProxyHosts: []string{proxyHost}, ClientsDir: ClientsDir(state)}
+	acc := &ProxyAccess{Hosts: []string{proxyHost}, ClientsDir: ClientsDir(state)}
 
 	main := httptest.NewUnstartedServer(nil)
-	main.Config.Handler = Handler(context.Background(), s, acc, allowedHosts(main.Listener.Addr()))
+	main.Config.Handler = Handler(context.Background(), s, testToken, allowedHosts(main.Listener.Addr()))
 	main.Start()
 	t.Cleanup(main.Close)
 	proxy := httptest.NewServer(ProxyHandler(context.Background(), s, acc))
@@ -236,7 +236,7 @@ func TestHTTPRefusesProxyHostWhenNoneAllowed(t *testing.T) {
 	require.Equal(t, http.StatusForbidden, code)
 }
 
-func TestServeHTTPServesBothListeners(t *testing.T) {
+func TestServeWithProxyServesBothListeners(t *testing.T) {
 	st, err := store.Open(storetest.Build(t))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = st.Close() })
@@ -248,10 +248,12 @@ func TestServeHTTPServesBothListeners(t *testing.T) {
 		return ln
 	}
 	ln, proxyLn := listen(), listen()
-	acc := &Access{Token: testToken, ProxyHosts: []string{proxyHost}, ClientsDir: ClientsDir(state)}
+	acc := &ProxyAccess{Hosts: []string{proxyHost}, ClientsDir: ClientsDir(state)}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- ServeHTTP(ctx, &Server{Store: st, Outbox: &fakeOutbox{}}, ln, proxyLn, acc) }()
+	go func() {
+		done <- ServeWithProxy(ctx, &Server{Store: st, Outbox: &fakeOutbox{}}, ln, proxyLn, testToken, acc)
+	}()
 
 	code, _ := post(t, "http://"+ln.Addr().String()+"/mcp", nil)
 	require.Equal(t, http.StatusOK, code)
@@ -264,7 +266,37 @@ func TestServeHTTPServesBothListeners(t *testing.T) {
 	case err := <-done:
 		require.NoError(t, err)
 	case <-time.After(10 * time.Second):
-		t.Fatal(errors.New("ServeHTTP did not stop"))
+		t.Fatal(errors.New("ServeWithProxy did not stop"))
+	}
+}
+
+// TestServeWithProxyStopsWhenOneListenerFails: the job must exit, so launchd restarts it, rather than
+// go on serving one listener alone.
+func TestServeWithProxyStopsWhenOneListenerFails(t *testing.T) {
+	for name, pick := range map[string]func(ln, proxyLn net.Listener) net.Listener{
+		"main":  func(ln, _ net.Listener) net.Listener { return ln },
+		"proxy": func(_, proxyLn net.Listener) net.Listener { return proxyLn },
+	} {
+		t.Run(name, func(t *testing.T) {
+			listen := func() net.Listener {
+				ln, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
+				require.NoError(t, err)
+				return ln
+			}
+			ln, proxyLn := listen(), listen()
+			done := make(chan error, 1)
+			go func() {
+				done <- ServeWithProxy(context.Background(), &Server{Outbox: &fakeOutbox{}}, ln, proxyLn, testToken,
+					&ProxyAccess{Hosts: []string{proxyHost}, ClientsDir: t.TempDir()})
+			}()
+			_ = pick(ln, proxyLn).Close()
+			select {
+			case err := <-done:
+				require.Error(t, err)
+			case <-time.After(10 * time.Second):
+				t.Fatal("ServeWithProxy went on with one listener")
+			}
+		})
 	}
 }
 

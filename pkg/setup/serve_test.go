@@ -12,6 +12,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// bootstrapCmd is the launchctl command that loads a job.
+const bootstrapCmd = "bootstrap"
+
 func newServeAgent(t *testing.T, f *backupFixture) *ServeAgent {
 	t.Helper()
 	return &ServeAgent{StateDir: f.state, Home: f.home, BinSrc: f.src, Addr: "127.0.0.1:47613", Launchctl: f.launchctl}
@@ -49,7 +52,7 @@ func TestInstallServeAgentCopiesBinaryAndLoadsJob(t *testing.T) {
 	require.Equal(t, [][]string{
 		{bootout, target + "/" + legacyServeAgentLabel},
 		{bootout, target + "/" + ServeAgentLabel},
-		{"bootstrap", target, res.Plist},
+		{bootstrapCmd, target, res.Plist},
 	}, f.calls)
 }
 
@@ -85,6 +88,24 @@ func TestInstallServeAgentRemovesLegacyLabel(t *testing.T) {
 	_, err = os.Stat(legacy)
 	require.True(t, os.IsNotExist(err), "the old job file is removed")
 	require.Contains(t, f.calls, []string{bootout, fmt.Sprintf("gui/%d/%s", os.Getuid(), legacyServeAgentLabel)})
+}
+
+// TestInstallServeAgentRefusesAnAddressSetupServesOn: setup's server job always uses the default
+// address, so a second job there could only fail to start, over and over.
+func TestInstallServeAgentRefusesAnAddressSetupServesOn(t *testing.T) {
+	f := newBackupFixture(t)
+	p := serverAgent.plistPath(f.home)
+	require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o755))
+	require.NoError(t, os.WriteFile(p, []byte("<plist/>"), 0o600))
+	a := newServeAgent(t, f)
+	_, err := InstallServeAgent(a)
+	require.ErrorContains(t, err, ServerAgentLabel)
+	require.Empty(t, f.calls, "nothing is loaded or unloaded")
+	require.NoFileExists(t, ServePlistPath(f.home))
+
+	a.Addr = "127.0.0.1:47700"
+	_, err = InstallServeAgent(a)
+	require.NoError(t, err, "another address is free")
 }
 
 func TestInstallServeAgentKeepsIdenticalBinary(t *testing.T) {
@@ -124,7 +145,7 @@ func TestInstallServeAgentRefusesSymlinkedJob(t *testing.T) {
 
 func TestInstallServeAgentReportsLoadFailure(t *testing.T) {
 	f := newBackupFixture(t)
-	f.errs["bootstrap"] = []error{errors.New("boom"), errors.New("boom")}
+	f.errs[bootstrapCmd] = []error{errors.New("boom"), errors.New("boom")}
 	_, err := InstallServeAgent(newServeAgent(t, f))
 	require.ErrorContains(t, err, "failed twice")
 }

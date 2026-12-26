@@ -69,8 +69,7 @@ func TestRunCopiesPhotosWhenSet(t *testing.T) {
 	}
 
 	on := openTemp(t)
-	onDir := filepath.Join(t.TempDir(), "pics")
-	on.CopyPhotosTo(onDir)
+	on.CopyPhotosTo(t.TempDir())
 	rep = runOnce(t, on, fixture, nil)
 	if rep.PhotosCopied != 1 {
 		t.Errorf("setting on: PhotosCopied = %d", rep.PhotosCopied)

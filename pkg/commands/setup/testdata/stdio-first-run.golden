@@ -1,0 +1,24 @@
+
+Transcription model
+  Already present, not downloaded again: <home>/Library/Application Support/whatsapp-mcp/models/ggml-large-v3-turbo.bin
+
+MCP clients
+  Each client is set to run: /opt/homebrew/bin/whatsapp-mcp serve
+  Claude Code: added
+  Claude Desktop: added
+  Cursor: added
+
+Hourly backup
+  Installed the backup launcher at <home>/Library/Application Support/whatsapp-mcp/whatsapp-mcp-backup and started the hourly job.
+  Backups transcribe voice notes. Run setup with --no-backup-transcription to stop that.
+  Backups do not copy photos. Run setup with --backup-photos to copy them into a folder per chat.
+
+What to do next
+  1. Give your terminal app Accessibility: in System Settings > Privacy & Security > Accessibility, add the terminal app with + (or switch it on if it is already listed). This terminal does not have it yet; do the same for each terminal app you run claude in, then quit and reopen the terminal.
+  2. Give Claude Full Disk Access and Accessibility: in System Settings > Privacy & Security > Full Disk Access, add Claude with + (or switch it on if it is already listed), then do the same in Privacy & Security > Accessibility.
+  3. Give Cursor Full Disk Access and Accessibility: in System Settings > Privacy & Security > Full Disk Access, add Cursor with + (or switch it on if it is already listed), then do the same in Privacy & Security > Accessibility.
+  4. Give the backup launcher Full Disk Access: in System Settings > Privacy & Security > Full Disk Access, click +, press Command-Shift-G, paste <home>/Library/Application Support/whatsapp-mcp/whatsapp-mcp-backup and choose Open, then make sure its switch is on. Until you do, every hourly backup fails.
+  5. Start a new Claude Code session: sessions already running do not see the change.
+  6. Quit Claude completely (Claude > Quit Claude, not just closing the window) and open it again.
+  7. Quit Cursor completely (Cursor > Quit Cursor, not just closing the window) and open it again.
+  Setup cannot see what macOS has granted Claude or Cursor. If one of them cannot read WhatsApp or place drafts, check that it has Full Disk Access and Accessibility: https://github.com/swade1987/whatsapp-mcp/blob/main/docs/troubleshooting.md

@@ -8,129 +8,28 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
+	"github.com/urfave/cli/v2"
 
 	"github.com/swade1987/whatsapp-mcp/pkg/draft"
 	"github.com/swade1987/whatsapp-mcp/pkg/store"
 	"github.com/swade1987/whatsapp-mcp/pkg/store/storetest"
 )
 
+const nineTools = 9
+
 const (
 	initializeBody = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18",` +
 		`"capabilities":{},"clientInfo":{"name":"test","version":"1"}}}`
 	testToken = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 )
-
-func TestCheckLoopback(t *testing.T) {
-	for _, ok := range []string{"127.0.0.1:47613", "127.0.0.2:1", "[::1]:8080"} {
-		require.NoError(t, CheckLoopback("--http", ok), ok)
-	}
-	for _, bad := range []string{"0.0.0.0:47613", "[::]:1", "localhost:47613", "192.168.1.20:47613", ":47613",
-		"127.0.0.1", "example.com:80", ""} {
-		require.Error(t, CheckLoopback("--http", bad), bad)
-	}
-}
-
-func TestTokenCreatedPrivateAndStable(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "state")
-	tok, err := LoadOrCreateToken(dir)
-	require.NoError(t, err)
-	require.Len(t, tok, 64)
-	info, err := os.Stat(TokenPath(dir))
-	require.NoError(t, err)
-	require.Equal(t, os.FileMode(0o600), info.Mode().Perm())
-	dinfo, err := os.Stat(dir)
-	require.NoError(t, err)
-	require.Equal(t, os.FileMode(0o700), dinfo.Mode().Perm())
-
-	again, err := LoadOrCreateToken(dir)
-	require.NoError(t, err)
-	require.Equal(t, tok, again)
-	read, err := ReadToken(dir)
-	require.NoError(t, err)
-	require.Equal(t, tok, read)
-}
-
-func TestReadTokenMissing(t *testing.T) {
-	_, err := ReadToken(t.TempDir())
-	require.ErrorIs(t, err, fs.ErrNotExist)
-}
-
-func TestTokenRefusedWhenReadableByOthers(t *testing.T) {
-	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(TokenPath(dir), []byte(testToken+"\n"), 0o600))
-	require.NoError(t, os.Chmod(TokenPath(dir), 0o644))
-	_, err := LoadOrCreateToken(dir)
-	require.ErrorContains(t, err, "other users")
-}
-
-func TestTokenRefusedWhenOwnedByAnotherUser(t *testing.T) {
-	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(TokenPath(dir), []byte(testToken+"\n"), 0o600))
-	own := getuid
-	t.Cleanup(func() { getuid = own })
-	getuid = func() int { return own() + 1 }
-	_, err := LoadOrCreateToken(dir)
-	require.ErrorContains(t, err, "not owned by you")
-}
-
-// TestTokenCreatedOnceUnderRace starts many first runs at once: all must get the same token, and no
-// temporary file may be left behind.
-func TestTokenCreatedOnceUnderRace(t *testing.T) {
-	dir := t.TempDir()
-	const n = 20
-	toks := make([]string, n)
-	errs := make([]error, n)
-	var wg sync.WaitGroup
-	for i := range n {
-		wg.Add(1)
-		go func(i int) {
-			defer wg.Done()
-			toks[i], errs[i] = LoadOrCreateToken(dir)
-		}(i)
-	}
-	wg.Wait()
-	for i := range n {
-		require.NoError(t, errs[i])
-		require.Equal(t, toks[0], toks[i])
-	}
-	entries, err := os.ReadDir(dir)
-	require.NoError(t, err)
-	require.Len(t, entries, 1, "only the token file remains")
-}
-
-// TestTokenIgnoresStrayTempFile is the state a process killed mid-write leaves: a temporary file and
-// no token. The next run must create a token as usual.
-func TestTokenIgnoresStrayTempFile(t *testing.T) {
-	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "."+TokenFile+".123.tmp"), nil, 0o600))
-	tok, err := LoadOrCreateToken(dir)
-	require.NoError(t, err)
-	require.Len(t, tok, 64)
-}
-
-func TestTokenRefusedWhenSymlinkOrGarbage(t *testing.T) {
-	dir := t.TempDir()
-	target := filepath.Join(t.TempDir(), "elsewhere")
-	require.NoError(t, os.WriteFile(target, []byte(testToken), 0o600))
-	require.NoError(t, os.Symlink(target, TokenPath(dir)))
-	_, err := LoadOrCreateToken(dir)
-	require.ErrorContains(t, err, "not a regular file")
-
-	dir = t.TempDir()
-	require.NoError(t, os.WriteFile(TokenPath(dir), []byte("not a token"), 0o600))
-	_, err = LoadOrCreateToken(dir)
-	require.ErrorContains(t, err, "does not hold")
-}
 
 // newHTTPServer serves the fixture store over HTTP with testToken, on a real loopback listener.
 func newHTTPServer(t *testing.T) string {
@@ -140,7 +39,7 @@ func newHTTPServer(t *testing.T) string {
 	t.Cleanup(func() { _ = st.Close() })
 	ts := httptest.NewUnstartedServer(nil)
 	ts.Config.Handler = Handler(context.Background(), &Server{Store: st, Outbox: &fakeOutbox{}},
-		&Access{Token: testToken}, allowedHosts(ts.Listener.Addr()))
+		testToken, allowedHosts(ts.Listener.Addr()))
 	ts.Start()
 	t.Cleanup(ts.Close)
 	return ts.URL + "/mcp"
@@ -234,16 +133,17 @@ func TestHTTPServesTools(t *testing.T) {
 	cs := connectHTTP(t, url)
 	res, err := cs.ListTools(context.Background(), nil)
 	require.NoError(t, err)
-	require.Len(t, res.Tools, 9)
+	require.Len(t, res.Tools, nineTools)
 	got := call(t, cs, toolList, map[string]any{})
 	require.False(t, got.IsError, text(got))
 	require.Contains(t, text(got), nameAlice)
 }
 
-func TestHTTPLazyStoreReportsMissingAccessThenRecovers(t *testing.T) {
+func TestHTTPToolBeforeFullDiskAccess(t *testing.T) {
 	dir := storetest.Build(t)
+	stateDir := t.TempDir()
 	s := &Server{}
-	lazy := newLazyStore(dir, s, draft.DefaultEnv())
+	lazy := newLazyStore(dir, LauncherPath(stateDir), s, draft.DefaultEnv())
 	t.Cleanup(lazy.Close)
 	var denied atomic.Bool
 	denied.Store(true)
@@ -256,7 +156,7 @@ func TestHTTPLazyStoreReportsMissingAccessThenRecovers(t *testing.T) {
 	require.Error(t, lazy.Ensure())
 
 	ts := httptest.NewUnstartedServer(nil)
-	ts.Config.Handler = Handler(context.Background(), s, &Access{Token: testToken}, allowedHosts(ts.Listener.Addr()),
+	ts.Config.Handler = Handler(context.Background(), s, testToken, allowedHosts(ts.Listener.Addr()),
 		lazy.Middleware())
 	ts.Start()
 	t.Cleanup(ts.Close)
@@ -264,10 +164,11 @@ func TestHTTPLazyStoreReportsMissingAccessThenRecovers(t *testing.T) {
 
 	res, err := cs.ListTools(context.Background(), nil)
 	require.NoError(t, err, "listing tools needs no access to WhatsApp's data")
-	require.Len(t, res.Tools, 9)
+	require.Len(t, res.Tools, nineTools)
 	got := call(t, cs, toolList, map[string]any{})
 	require.True(t, got.IsError)
 	require.Contains(t, text(got), "Full Disk Access")
+	require.Contains(t, text(got), filepath.Join(stateDir, "whatsapp-mcp-server"))
 
 	denied.Store(false)
 	got = call(t, cs, toolList, map[string]any{})
@@ -284,7 +185,7 @@ func TestServeHTTPStopsCleanly(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- ServeHTTP(ctx, &Server{Store: st, Outbox: &fakeOutbox{}}, ln, nil, &Access{Token: testToken})
+		done <- ServeHTTP(ctx, &Server{Store: st, Outbox: &fakeOutbox{}}, ln, testToken)
 	}()
 	cs := connectHTTP(t, "http://"+ln.Addr().String()+"/mcp")
 	_, err = cs.ListTools(context.Background(), nil)
@@ -296,4 +197,30 @@ func TestServeHTTPStopsCleanly(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal(errors.New("ServeHTTP did not stop"))
 	}
+}
+
+func TestDefaultHTTPAddr(t *testing.T) {
+	// A later launcher hard-codes this literal and cannot import this package.
+	require.Equal(t, "127.0.0.1:47613", DefaultHTTPAddr)
+}
+
+// TestHTTPPortInUse: Execute fails, naming the port, when something already listens on it.
+func TestHTTPPortInUse(t *testing.T) {
+	busy, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = busy.Close() })
+	addr := busy.Addr().String()
+	_, port, err := net.SplitHostPort(addr)
+	require.NoError(t, err)
+
+	app := &cli.App{Flags: []cli.Flag{&cli.StringFlag{Name: "http"}, &cli.StringFlag{Name: "state-dir"},
+		&cli.StringFlag{Name: "container-dir"}}, Action: Execute}
+	err = app.Run([]string{"serve", "--http", addr, "--state-dir", t.TempDir(), "--container-dir", t.TempDir()})
+	require.ErrorContains(t, err, port)
+}
+
+func TestHTTPOnlyServesMCPPath(t *testing.T) {
+	url := newHTTPServer(t)
+	code, _ := post(t, strings.TrimSuffix(url, MCPPath)+"/other", nil)
+	require.Equal(t, http.StatusNotFound, code)
 }
