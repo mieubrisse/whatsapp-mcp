@@ -1073,8 +1073,8 @@ func TestOwnChatTitleIsMatchedExactly(t *testing.T) {
 	}
 }
 
-// Only the user's own chat gets that title. Any other chat is refused when the
-// window shows its name with "(You)" added, or the user's own chat.
+// Only the user's own chat is given that title. These chats are refused when
+// the window shows their name with "(You)" added, or the user's own chat.
 func TestOtherChatsTitledYouAreRefused(t *testing.T) {
 	const phone = "447700900011"
 	cases := []struct {
