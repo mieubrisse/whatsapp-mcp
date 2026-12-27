@@ -376,6 +376,7 @@ func (s *Sender) resolve(ctx context.Context, chatID int64) (store.Chat, error) 
 			"session, which WhatsApp's chat list does not show); find the chat id with list_chats or find_contact",
 			chatID, chat.Type))
 	}
+	chat.Name = titleOf(&chat)
 	name := normalize(chat.Name)
 	if name == "" {
 		return store.Chat{}, mark(ErrCannotSend, fmt.Errorf("chat %d has no name, so its title cannot be confirmed in WhatsApp; "+
@@ -397,6 +398,24 @@ func (s *Sender) resolve(ctx context.Context, chatID int64) (store.Chat, error) 
 			"refusing rather than guessing. Ask the user to send it themselves or rename one", strings.Join(ids, ", "), chat.Name))
 	}
 	return chat, nil
+}
+
+// WhatsApp's database names the user's chat with themselves ownChatName, but
+// its window titles it ownChatTitle. Both are WhatsApp's own English texts
+// (read from version 26.49.75), not a name the user gave: the mark in front of
+// "You" tells the chat from a contact the user saved as "You".
+const (
+	ownChatName  = string(leftToRightMark) + "You"
+	ownChatTitle = "My notes (You)"
+)
+
+// titleOf returns the title WhatsApp's window gives chat, which every later
+// check compares with exactly: its name, except for the user's own chat.
+func titleOf(chat *store.Chat) string {
+	if chat.Type == store.TypeDirect && chat.Name == ownChatName {
+		return ownChatTitle
+	}
+	return chat.Name
 }
 
 // guard refuses when WhatsApp has no window, is not showing its chat list
