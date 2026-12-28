@@ -131,6 +131,12 @@ A message not sent within 24 hours expires, counted from when it was queued, inc
 Reading
 -------
 
+### Nothing new arrives while WhatsApp is closed
+
+whatsapp-mcp reads the copy of your chats that the WhatsApp app keeps on your Mac, and only the running app adds to it. While WhatsApp is closed, `list_chats`, `read_chat` and `search_messages` still answer, from the copy as it was, and put a `warning` in the result that WhatsApp is not running, with the time of the newest message in any chat. Open WhatsApp to bring the copy up to date.
+
+No warning means only that WhatsApp is running. The server does not check that WhatsApp is online or has finished fetching messages, so just after you open it, or with no internet connection, the copy can still be behind.
+
 ### Long messages are truncated
 
 Message text and transcripts are capped at 4,000 characters in tool output, to bound what one message can put in front of the assistant; the [backup](backup.md) keeps the full text.

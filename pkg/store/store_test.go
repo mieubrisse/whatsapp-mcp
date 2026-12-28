@@ -499,3 +499,9 @@ func TestLatestMessageIDAndOutgoingTexts(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, texts)
 }
+
+func TestNewestMessageTime(t *testing.T) {
+	got, err := open(t).NewestMessageTime(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, storetest.NewestInChats, got, "a newer status update does not count")
+}

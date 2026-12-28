@@ -328,6 +328,14 @@ These errors go to your AI assistant, which normally corrects the call itself.
 | `query must not be empty` | `find_contact` was called with no query. |
 | `before must be an RFC 3339 time such as 2026-12-08T09:30:00Z: ...` | The `before` or `after` time could not be read. |
 
+### The result has a warning that WhatsApp is not running
+
+**What it means:** `list_chats`, `read_chat` and `search_messages` answered from the copy of your chats on this Mac, and nothing has been added to that copy since WhatsApp was closed. The warning gives the time of the newest message in any chat.
+
+**Fix:** open the WhatsApp app for Mac, give it a moment to fetch new messages, and ask again. See [the limitations page](limitations.md#nothing-new-arrives-while-whatsapp-is-closed).
+
+### Other reading errors
+
 Any other error that names a database table or column usually means a WhatsApp update changed its database layout. Reading cannot work around that, and it needs a fix in whatsapp-mcp; see [the limitations page](limitations.md#a-whatsapp-update-can-break-reading) and open a bug report.
 
 Sending

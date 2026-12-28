@@ -100,7 +100,14 @@ func (f fakeVoice) Annotate(_ context.Context, msgs []store.Message) map[int64]t
 	return out
 }
 
+// connect serves the fixture store with WhatsApp running.
 func connect(t *testing.T, voice Annotator, d Outbox) *mcp.ClientSession {
+	t.Helper()
+	return connectWith(t, &Server{Voice: voice, Outbox: d, AppRunning: func() bool { return true }})
+}
+
+// connectWith serves the fixture store through s.
+func connectWith(t *testing.T, s *Server) *mcp.ClientSession {
 	t.Helper()
 	st, err := store.Open(storetest.Build(t))
 	require.NoError(t, err)
@@ -109,8 +116,8 @@ func connect(t *testing.T, voice Annotator, d Outbox) *mcp.ClientSession {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	srvT, cliT := mcp.NewInMemoryTransports()
-	srv := (&Server{Store: st, Voice: voice, Outbox: d}).New()
-	_, err = srv.Connect(ctx, srvT, nil)
+	s.Store = st
+	_, err = s.New().Connect(ctx, srvT, nil)
 	require.NoError(t, err)
 	cs, err := mcp.NewClient(&mcp.Implementation{Name: testClient}, nil).Connect(ctx, cliT, nil)
 	require.NoError(t, err)
@@ -163,6 +170,43 @@ func TestListChatsDefaultsHideArchived(t *testing.T) {
 
 	res = call(t, cs, toolList, map[string]any{"include_archived": true, keyLimit: 100})
 	assert.Contains(t, text(res), "Old Friends")
+}
+
+// TestReadToolsWarnWhenWhatsAppIsNotRunning: with the app closed, each tool that returns messages
+// says so and gives the time of the newest message in any chat, even when it returns none itself;
+// with the app open, the warning is absent.
+func TestReadToolsWarnWhenWhatsAppIsNotRunning(t *testing.T) {
+	running := false
+	cs := connectWith(t, &Server{Outbox: &fakeOutbox{}, AppRunning: func() bool { return running }})
+	newest := formatTime(storetest.NewestInChats)
+	for _, c := range []struct {
+		tool string
+		args map[string]any
+	}{
+		{toolList, map[string]any{}},
+		{toolList, map[string]any{keyName: "no such chat"}},
+		{"read_chat", map[string]any{keyChatID: storetest.ChatDirect}},
+		{"read_chat", map[string]any{keyChatID: storetest.ChatNoPhone}}, // a chat with no messages
+		{"search_messages", map[string]any{keyText: "hello"}},
+		{"search_messages", map[string]any{keyText: "no such text"}},
+	} {
+		var out struct {
+			Warning *string `json:"warning"`
+		}
+		running = false
+		res := call(t, cs, c.tool, c.args)
+		require.False(t, res.IsError, text(res))
+		require.NoError(t, json.Unmarshal([]byte(text(res)), &out))
+		require.NotNil(t, out.Warning, "%s %v", c.tool, c.args)
+		assert.Contains(t, *out.Warning, "WhatsApp is not running", c.tool)
+		assert.Contains(t, *out.Warning, "the newest message in any chat is from "+newest, c.tool)
+
+		running, out.Warning = true, nil
+		res = call(t, cs, c.tool, c.args)
+		require.False(t, res.IsError, text(res))
+		require.NoError(t, json.Unmarshal([]byte(text(res)), &out))
+		assert.Nil(t, out.Warning, "%s %v", c.tool, c.args)
+	}
 }
 
 func TestReadChatByNameAmbiguous(t *testing.T) {
