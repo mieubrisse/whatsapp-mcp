@@ -263,3 +263,16 @@ func (s *Store) OutgoingTexts(ctx context.Context, chatID, afterID int64) ([]str
 	}
 	return texts, rows.Err()
 }
+
+// NewestMessageTime returns the time of the newest message in any chat WhatsApp's chat list shows,
+// archived chats included, or the zero time if there is none. Status updates and broadcasts do not
+// count: one that arrived later would make the copy look newer than any chat in it.
+func (s *Store) NewestMessageTime(ctx context.Context) (time.Time, error) {
+	var date sql.NullFloat64
+	err := s.chat.QueryRowContext(ctx, `SELECT MAX(ZMESSAGEDATE) FROM ZWAMESSAGE
+		WHERE ZCHATSESSION IN (SELECT Z_PK FROM ZWACHATSESSION WHERE `+listedOnly+`)`).Scan(&date)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return appleTime(date), nil
+}

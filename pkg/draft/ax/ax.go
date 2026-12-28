@@ -129,6 +129,16 @@ type App struct {
 	pid C.pid_t
 }
 
+// Running reports whether the WhatsApp app is running. It needs no
+// Accessibility permission. The helper processes WhatsApp leaves behind when it
+// quits do not count, as each belongs to a bundle of its own. If the process
+// list cannot be read, it reports false.
+func Running() bool {
+	cs := C.CString(BundleID)
+	defer C.free(unsafe.Pointer(cs))
+	return C.wa_pid_for_bundle(cs) > 0
+}
+
 // OpenApp returns a handle on the running WhatsApp app, or ErrNotRunning or
 // ErrNotTrusted. The process is looked up afresh from the kernel's process
 // list on every call, so a relaunched WhatsApp is found. It also sets the

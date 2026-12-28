@@ -28,6 +28,8 @@ These use `read_chat` and `list_chats`.
 - If a name is part of more than one chat's name and is not exactly one of them, `read_chat` returns the matching chats and their IDs instead of messages, and the assistant can ask you which one you mean.
 - `list_chats` returns chats by the time of their last message, newest first (a pinned chat is not moved to the top, but is marked as pinned), with the unread count and the last message of each, 30 by default and at most 200. Archived chats are left out unless you ask for them ("including archived chats").
 
+Keep WhatsApp open: while it is closed, no new messages reach your Mac. These tools and `search_messages` then add a warning with the time of the newest message they have, so the assistant can tell you it does not know whether somebody has replied since. See [the limitations page](limitations.md#nothing-new-arrives-while-whatsapp-is-closed).
+
 Photos, videos, documents and stickers come back as `media` with their caption only, so the assistant can tell you one was sent but not what is in it. To look at the photos yourself, the hourly backup can copy them into a folder per chat on your Mac; see [Photos in the backup guide](backup.md#photos). Each message's text, and each transcript, is cut off after 4,000 characters, with the cut marked. See [the limitations page](limitations.md#reading).
 
 Voice notes

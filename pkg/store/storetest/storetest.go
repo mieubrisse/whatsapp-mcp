@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	// Registers the "sqlite" driver.
 	_ "modernc.org/sqlite"
@@ -56,6 +57,10 @@ const (
 
 // MessageCount is the number of rows in the fixture's ZWAMESSAGE, across every chat.
 const MessageCount = 15
+
+// NewestInChats is the time of the newest message in a chat WhatsApp's chat list shows (MsgBlobLast).
+// MsgStatus is newer.
+var NewestInChats = time.Unix(978307200+650000000, 0).UTC()
 
 // MemberNoNameJID is the JID of the group member who sent MsgGroupMemberJID.
 const MemberNoNameJID = "888@lid"
