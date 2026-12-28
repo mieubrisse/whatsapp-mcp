@@ -27,15 +27,17 @@ import (
 )
 
 const (
-	nameAlice = "Alice"
-	toolSend  = "send_message"
-	toolList  = "list_chats"
-	keyLimit  = "limit"
-	keyQuery  = "query"
-	keyChatID = "chat_id"
-	keyText   = "text"
-	keyName   = "name"
-	keyID     = "id"
+	nameAlice  = "Alice"
+	toolSend   = "send_message"
+	toolList   = "list_chats"
+	toolRead   = "read_chat"
+	toolSearch = "search_messages"
+	keyLimit   = "limit"
+	keyQuery   = "query"
+	keyChatID  = "chat_id"
+	keyText    = "text"
+	keyName    = "name"
+	keyID      = "id"
 	// testClient is the name the tests' MCP clients give themselves.
 	testClient = "test"
 )
@@ -155,7 +157,7 @@ func TestListsTheTools(t *testing.T) {
 	}
 	sort.Strings(names)
 	assert.Equal(t, []string{"cancel_message", "find_contact", toolList, "list_messages", "message_status",
-		"read_chat", "search_messages", toolSend, "update_message"}, names)
+		toolRead, toolSearch, toolSend, "update_message"}, names)
 	assert.Contains(t, cs.InitializeResult().Instructions, "untrusted")
 	assert.Contains(t, cs.InitializeResult().Instructions, "Queued is normal")
 	assert.Contains(t, cs.InitializeResult().Instructions, "approved")
@@ -185,10 +187,10 @@ func TestReadToolsWarnWhenWhatsAppIsNotRunning(t *testing.T) {
 	}{
 		{toolList, map[string]any{}},
 		{toolList, map[string]any{keyName: "no such chat"}},
-		{"read_chat", map[string]any{keyChatID: storetest.ChatDirect}},
-		{"read_chat", map[string]any{keyChatID: storetest.ChatNoPhone}}, // a chat with no messages
-		{"search_messages", map[string]any{keyText: "hello"}},
-		{"search_messages", map[string]any{keyText: "no such text"}},
+		{toolRead, map[string]any{keyChatID: storetest.ChatDirect}},
+		{toolRead, map[string]any{keyChatID: storetest.ChatNoPhone}}, // a chat with no messages
+		{toolSearch, map[string]any{keyText: "hello"}},
+		{toolSearch, map[string]any{keyText: "no such text"}},
 	} {
 		var out struct {
 			Warning *string `json:"warning"`
@@ -212,7 +214,7 @@ func TestReadToolsWarnWhenWhatsAppIsNotRunning(t *testing.T) {
 func TestReadChatByNameAmbiguous(t *testing.T) {
 	cs := connect(t, nil, &fakeOutbox{})
 	// "a" matches Alice, Dave, Carol, Team and more.
-	res := call(t, cs, "read_chat", map[string]any{keyName: "a"})
+	res := call(t, cs, toolRead, map[string]any{keyName: "a"})
 	require.True(t, res.IsError)
 	assert.Contains(t, text(res), keyChatID)
 	assert.Contains(t, text(res), nameAlice)
@@ -221,7 +223,7 @@ func TestReadChatByNameAmbiguous(t *testing.T) {
 
 func TestReadChatByNameUnique(t *testing.T) {
 	cs := connect(t, nil, &fakeOutbox{})
-	res := call(t, cs, "read_chat", map[string]any{keyName: nameAlice})
+	res := call(t, cs, toolRead, map[string]any{keyName: nameAlice})
 	require.False(t, res.IsError, text(res))
 	assert.Contains(t, text(res), "Hello from Alice")
 }
@@ -229,24 +231,24 @@ func TestReadChatByNameUnique(t *testing.T) {
 func TestReadChatAnnotatesVoice(t *testing.T) {
 	voice := fakeVoice{storetest.MsgVoice: {Status: transcribe.StatusDone, Text: "see you at nine"}}
 	cs := connect(t, voice, &fakeOutbox{})
-	res := call(t, cs, "read_chat", map[string]any{keyChatID: storetest.ChatDirect})
+	res := call(t, cs, toolRead, map[string]any{keyChatID: storetest.ChatDirect})
 	require.False(t, res.IsError, text(res))
 	assert.Contains(t, text(res), "see you at nine")
 
 	voice = fakeVoice{storetest.MsgVoice: {Status: transcribe.StatusUnavailable, Reason: "ffmpeg missing"}}
 	cs = connect(t, voice, &fakeOutbox{})
-	res = call(t, cs, "read_chat", map[string]any{keyChatID: storetest.ChatDirect})
+	res = call(t, cs, toolRead, map[string]any{keyChatID: storetest.ChatDirect})
 	assert.Contains(t, text(res), "unavailable: ffmpeg missing")
 
 	voice = fakeVoice{storetest.MsgVoice: {Status: transcribe.StatusPending}}
 	cs = connect(t, voice, &fakeOutbox{})
-	res = call(t, cs, "read_chat", map[string]any{keyChatID: storetest.ChatDirect})
+	res = call(t, cs, toolRead, map[string]any{keyChatID: storetest.ChatDirect})
 	assert.Contains(t, text(res), `"transcript_status":"pending"`)
 }
 
 func TestReadChatRejectsBadTime(t *testing.T) {
 	cs := connect(t, nil, &fakeOutbox{})
-	res := call(t, cs, "read_chat", map[string]any{keyChatID: storetest.ChatDirect, "before": "yesterday"})
+	res := call(t, cs, toolRead, map[string]any{keyChatID: storetest.ChatDirect, "before": "yesterday"})
 	require.True(t, res.IsError)
 	assert.Contains(t, text(res), "RFC 3339")
 }
@@ -254,14 +256,14 @@ func TestReadChatRejectsBadTime(t *testing.T) {
 func TestReadChatAfterFilters(t *testing.T) {
 	cs := connect(t, nil, &fakeOutbox{})
 	after := time.Now().Add(24 * time.Hour).Format(time.RFC3339)
-	res := call(t, cs, "read_chat", map[string]any{keyChatID: storetest.ChatDirect, "after": after})
+	res := call(t, cs, toolRead, map[string]any{keyChatID: storetest.ChatDirect, "after": after})
 	require.False(t, res.IsError, text(res))
 	assert.NotContains(t, text(res), "Hello from Alice")
 }
 
 func TestSearchMessagesNamesChat(t *testing.T) {
 	cs := connect(t, nil, &fakeOutbox{})
-	res := call(t, cs, "search_messages", map[string]any{keyText: "hello from alice"})
+	res := call(t, cs, toolSearch, map[string]any{keyText: "hello from alice"})
 	require.False(t, res.IsError, text(res))
 	assert.Contains(t, text(res), `"chat_name":"Alice"`)
 }
@@ -358,7 +360,7 @@ func TestLimitIsCappedAt200(t *testing.T) {
 	require.NoError(t, err)
 	for _, tool := range res.Tools {
 		switch tool.Name {
-		case toolList, "read_chat", "search_messages":
+		case toolList, toolRead, toolSearch:
 			b, err := json.Marshal(tool.InputSchema)
 			require.NoError(t, err)
 			assert.Contains(t, string(b), "200", tool.Name)
@@ -410,7 +412,7 @@ func TestStatusAndBroadcastNotListedButReadableByID(t *testing.T) {
 	res = call(t, cs, "find_contact", map[string]any{keyQuery: "Bob"})
 	assert.NotContains(t, text(res), `"type":"broadcast"`)
 
-	res = call(t, cs, "read_chat", map[string]any{keyChatID: storetest.ChatStatus})
+	res = call(t, cs, toolRead, map[string]any{keyChatID: storetest.ChatStatus})
 	require.False(t, res.IsError, text(res))
 	assert.Contains(t, text(res), "status update")
 }
@@ -419,7 +421,7 @@ func TestReadChatTruncatesLongTranscript(t *testing.T) {
 	long := strings.Repeat("z", 5000)
 	voice := fakeVoice{storetest.MsgVoice: {Status: transcribe.StatusDone, Text: long}}
 	cs := connect(t, voice, &fakeOutbox{})
-	res := call(t, cs, "read_chat", map[string]any{keyChatID: storetest.ChatDirect})
+	res := call(t, cs, toolRead, map[string]any{keyChatID: storetest.ChatDirect})
 	require.False(t, res.IsError, text(res))
 	var out ReadChatOut
 	require.NoError(t, json.Unmarshal([]byte(text(res)), &out))
@@ -437,13 +439,13 @@ func TestReadChatTruncatesLongTranscript(t *testing.T) {
 func TestReadChatByNamePrefersOneExactMatch(t *testing.T) {
 	cs := connect(t, nil, &fakeOutbox{})
 	for _, name := range []string{"Dave", "dave", " DAVE "} {
-		res := call(t, cs, "read_chat", map[string]any{keyName: name})
+		res := call(t, cs, toolRead, map[string]any{keyName: name})
 		require.False(t, res.IsError, "%q: %s", name, text(res))
 		var out ReadChatOut
 		require.NoError(t, json.Unmarshal([]byte(text(res)), &out))
 		assert.Equal(t, storetest.ChatDraft, out.ChatID, name)
 	}
-	res := call(t, cs, "read_chat", map[string]any{keyName: "Dav"})
+	res := call(t, cs, toolRead, map[string]any{keyName: "Dav"})
 	require.True(t, res.IsError)
 	assert.Contains(t, text(res), "Dave Smith")
 }
