@@ -41,7 +41,9 @@
 //     a moment after opening). Then check that the chat left behind still has
 //     its saved draft.
 //  10. Re-check mayNavigate, the title and the box, set the text unless the
-//     box already holds exactly it, and require an exact read-back.
+//     box already holds exactly it, and require an exact read-back. A message
+//     whose text an earlier try had to take back out has it put in another
+//     way (puttext.go).
 //  11. Wait for the send button to show as one pressable button.
 //  12. Re-check mayNavigate, the title and the box once more, record the
 //     press, make those checks again (taking the record back if one fails),
@@ -49,6 +51,7 @@
 //
 // The set in step 10 and the press in step 12 each read the box once more in
 // the same C call, straight before acting, and do nothing if it has changed.
+// Text put in the box by link is the exception: see openTextLink.
 //
 // If a check fails after the text is set and before the press, the box is
 // emptied, but only while the chat is still open and its box holds exactly
@@ -82,6 +85,7 @@ type UI interface {
 	ChatTitle() (string, error)
 	ComposerValue() (string, error)
 	SetComposerValue(was, text string) error
+	InsertComposerText(text string) error
 	VisibleChatRows() ([]string, error)
 	PressChatRow(string) error
 	PressArchived() error
@@ -98,11 +102,13 @@ type Env struct {
 	Frontmost   func() string           // bundle id of the frontmost app, "" if unknown
 	IdleSeconds func() (float64, error) // seconds since the last keyboard or mouse input
 	// MicInUse reports whether an app is recording from a microphone.
-	MicInUse  func() (bool, error)
-	OpenLink  func(phoneDigits string) error
-	LockPath  string        // <state dir>/draft.lock
-	PollEvery time.Duration // title and read-back polling interval
-	Timeout   time.Duration // how long to wait for the title or the read-back
+	MicInUse func() (bool, error)
+	OpenLink func(phoneDigits string) error
+	// OpenTextLink is OpenLink with text for the chat's message box.
+	OpenTextLink func(phoneDigits, text string) error
+	LockPath     string        // <state dir>/draft.lock
+	PollEvery    time.Duration // title and read-back polling interval
+	Timeout      time.Duration // how long to wait for the title or the read-back
 	// IdleThreshold is how recently the Mac must have been used, while
 	// WhatsApp is frontmost, to count WhatsApp as in use for the check-back
 	// hint (whatsapp_active_for_s). Sending never relies on it.
@@ -192,10 +198,11 @@ func DefaultEnv() Env {
 			}
 			return app, nil
 		},
-		Frontmost:   ax.FrontmostBundleID,
-		IdleSeconds: IdleSeconds,
-		MicInUse:    ax.MicInUse,
-		OpenLink:    openLink,
+		Frontmost:    ax.FrontmostBundleID,
+		IdleSeconds:  IdleSeconds,
+		MicInUse:     ax.MicInUse,
+		OpenLink:     openLink,
+		OpenTextLink: openTextLink,
 		// The lock keeps its name from the drafting builds, so a server
 		// still running one cannot race a sending one for the window.
 		LockPath:      filepath.Join(home, "Library", "Application Support", "whatsapp-mcp", "draft.lock"),
@@ -221,14 +228,23 @@ func openLink(digits string) error { return openLinkWith(runCommand, digits) }
 // what keeps WhatsApp in the background (SC12); a test pins the argv. No text
 // is passed in the link.
 func openLinkWith(run func(name string, args ...string) ([]byte, error), digits string) error {
-	if digits == "" || strings.Trim(digits, "0123456789") != "" {
-		return fmt.Errorf("phone number %q is not digits only", digits)
+	link, err := chatLink(digits)
+	if err != nil {
+		return err
 	}
-	out, err := run("/usr/bin/open", "-g", "whatsapp://send?phone="+digits)
+	out, err := run("/usr/bin/open", "-g", link)
 	if err != nil {
 		return fmt.Errorf("open the chat link: %w: %s", err, strings.TrimSpace(string(out)))
 	}
 	return nil
+}
+
+// chatLink is the link that opens the one-to-one chat for a phone number.
+func chatLink(digits string) (string, error) {
+	if digits == "" || strings.Trim(digits, "0123456789") != "" {
+		return "", fmt.Errorf("phone number %q is not digits only", digits)
+	}
+	return "whatsapp://send?phone=" + digits, nil
 }
 
 // runCommand runs a program with a 10 s timeout and returns its combined output.
@@ -841,17 +857,18 @@ func (s *Sender) waitForTitle(ctx context.Context, ui UI, name string) error {
 // user may have sent it themselves, so the message is treated as maybe sent.
 func (s *Sender) setAndPress(ctx context.Context, ui UI, chat *store.Chat, text string, press PressRecord) error {
 	name := chat.Name
-	// Nothing slow (no subprocess) between these reads and the set, so a chat
-	// switch has the smallest window to land in.
+	way, phone := s.pickWay(ctx, chat, text)
+	// Nothing slow between these reads and the set, so a chat switch has the
+	// smallest window to land in.
 	if err := s.env.mayNavigate(); err != nil {
 		return err
 	}
-	take, err := s.putText(ctx, ui, name, text)
+	take, err := s.putText(ctx, ui, chat, text, way, phone)
 	if err != nil {
 		return err
 	}
 	// From here the text has read back in the box.
-	if err := s.waitSendButton(ctx, ui, chat); err != nil {
+	if err := s.waitSendButton(ctx, ui, chat, take); err != nil {
 		return s.removeOurs(ctx, ui, take, true, err)
 	}
 	if err := s.lastChecks(ctx, ui, name, text); err != nil {
@@ -875,8 +892,8 @@ func (s *Sender) setAndPress(ctx context.Context, ui UI, chat *store.Chat, text 
 		return mark(ErrMaybeSent, fmt.Errorf("pressing WhatsApp's send button in chat %q returned an error (%v), so the "+
 			"message may have been sent; it is never sent again", name, err))
 	case errors.Is(err, ax.ErrNotFound), errors.Is(err, ax.ErrAmbiguous):
-		logNoSendButton(ui, chat.ID, zap.Bool("started_in_front", s.env.startedInFront()), zap.Bool("seen_before_press", true),
-			zap.NamedError("press_error", err))
+		logNoSendButton(ui, chat.ID, zap.String("text_way", take.wayName()), zap.Bool("started_in_front", s.env.startedInFront()),
+			zap.Bool("seen_before_press", true), zap.NamedError("press_error", err))
 		return s.unpress(ctx, ui, take, press, mark(ErrNoSendButton, fmt.Errorf("WhatsApp's send button, seen a moment "+
 			"before, was not found as exactly one pressable button when pressing (%v), so nothing was pressed", err)))
 	}
@@ -885,48 +902,20 @@ func (s *Sender) setAndPress(ctx context.Context, ui UI, chat *store.Chat, text 
 	return s.unpress(ctx, ui, take, press, uiError("press the send button", err))
 }
 
-// putText makes chat name's message box hold exactly text, which it must
-// read back. When the box already holds exactly the text (left by an earlier
-// try, or the user's), it is sent as it stands, and never emptied: this try
-// did not put it there. Text other than that waits for this chat alone. Any
-// other failure is removeOurs's result.
-func (s *Sender) putText(ctx context.Context, ui UI, name, text string) (*tryText, error) {
-	if err := stillOpen(ui, name); err != nil {
-		return nil, err
-	}
-	take := &tryText{name: name, text: text, set: true}
-	switch box, err := ui.ComposerValue(); {
-	case err != nil:
-		return nil, uiError("read the message box", err)
-	case box == text && !s.env.startedInFront():
-		take.set = false
-		return take, nil
-	case box != "":
-		return nil, boxHasText(name)
-	}
-	if s.env.try != nil {
-		s.env.try.acted = true
-	}
-	switch err := ui.SetComposerValue("", text); {
-	case errors.Is(err, ax.ErrBoxChanged):
-		return nil, boxHasText(name) // typed since the read: nothing was set
-	case errors.Is(err, ax.ErrNotFound), errors.Is(err, ax.ErrNoWindow):
-		return nil, uiError("find the message box to set", err) // no box, so nothing was set
-	case err != nil:
-		// The set may have landed anyway.
-		return nil, s.removeOurs(ctx, ui, take, false, uiError("set the message box", err))
-	}
-	if seen, err := s.readBack(ctx, ui, name, text); err != nil {
-		return nil, s.removeOurs(ctx, ui, take, seen, err)
-	}
-	return take, nil
-}
-
 // tryText is the text a try means to have in chat name's message box, and
 // whether the try set it there itself (set) or found it there already.
 type tryText struct {
 	name, text string
 	set        bool
+	way        textWay // how it put the text there, when set
+}
+
+// wayName names how the text came to be in the box, for a log line.
+func (t *tryText) wayName() string {
+	if !t.set {
+		return "already there"
+	}
+	return t.way.String()
 }
 
 // sendButtonWait bounds how long the send button may take to show once the
@@ -946,7 +935,7 @@ func (e *Env) sendButtonWait() time.Duration {
 // text is set is waited for rather than missed. It fails with
 // ErrNoSendButton, saying what was found, when it has not shown in time, and
 // logs what was around the message box (logNoSendButton).
-func (s *Sender) waitSendButton(ctx context.Context, ui UI, chat *store.Chat) error {
+func (s *Sender) waitSendButton(ctx context.Context, ui UI, chat *store.Chat, take *tryText) error {
 	start := time.Now()
 	deadline := start.Add(s.env.sendButtonWait())
 	for reads := 1; ; reads++ {
@@ -959,11 +948,12 @@ func (s *Sender) waitSendButton(ctx context.Context, ui UI, chat *store.Chat) er
 			return uiError("look for the send button", err)
 		}
 		if state.Ready() {
-			zap.L().Info("send button found", zap.Duration("after", time.Since(start)), zap.Int("reads", reads))
+			zap.L().Info("send button found", zap.Duration("after", time.Since(start)), zap.Int("reads", reads),
+				zap.String("text_way", take.wayName()))
 			return nil
 		}
 		if !time.Now().Before(deadline) {
-			logNoSendButton(ui, chat.ID, zap.Bool("started_in_front", s.env.startedInFront()),
+			logNoSendButton(ui, chat.ID, zap.String("text_way", take.wayName()), zap.Bool("started_in_front", s.env.startedInFront()),
 				zap.Duration("after", time.Since(start)), zap.Int("reads", reads), zap.Int("matches", state.Matches),
 				zap.Bool("truncated", state.Truncated), zap.Bool("button", state.IsButton), zap.Bool("pressable", state.Pressable))
 			return mark(ErrNoSendButton, fmt.Errorf("WhatsApp's send button did not show as one pressable button within %s "+
@@ -1085,6 +1075,8 @@ func (s *Sender) removeOurs(ctx context.Context, ui UI, take *tryText, seen bool
 		return u.left("the box now holds other text, which may be the user's, so it was left alone")
 	case seen || s.env.userMayHaveSent():
 		return goneFromBox(take.name, cause)
+	case take.way == wayLink:
+		return u.late()
 	}
 	return u.removed(fmt.Sprintf("The text never reached chat %q's message box, so none of it is there", take.name))
 }
@@ -1100,6 +1092,14 @@ type undo struct {
 func (u *undo) left(why string) error {
 	return mark(ErrTextLeft, fmt.Errorf("%w. The text was set in chat %q's message box and %s, so it may still be "+
 		"there: ask the user to check the chat. It is never sent again", u.cause, u.take.name, why))
+}
+
+// late is the result when the link was opened and its text had not shown in the
+// box by the end of the try: WhatsApp may still put it there.
+func (u *undo) late() error {
+	return mark(ErrTextLeft, fmt.Errorf("%w. A link carrying the text was opened for chat %q and the text had not shown in its "+
+		"message box when this try ended, so it may still appear there: ask the user to check the chat. It is never sent again",
+		u.cause, u.take.name))
 }
 
 func (u *undo) removed(how string) error {

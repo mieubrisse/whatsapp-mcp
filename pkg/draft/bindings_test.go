@@ -26,10 +26,12 @@ func (a *App) PressChatRow(name string) error     { return toError(C.wa_press_ro
 func (a *App) PressArchived() error               { return toError(C.wa_press_archived(list)) }
 func (a *App) ScrollRowIntoView(name string) error { return toError(C.wa_scroll_row(list, cs)) }
 func (a *App) SetComposerValue(was, text string) error  { return toError(C.wa_set_value(el, cw, m, cs, n)) }
+func (a *App) InsertComposerText(text string) error { return toError(C.wa_insert_text(el, cs, n)) }
 func (a *App) PressArchivedBack() error           { return toError(C.wa_press_archived_back(w)) }
 func (a *App) PressSend(text string) error                   { return toError(C.wa_press_send(w, box, cs, n, &pressed)) }
 `
 	plantedH = `int wa_set_value(AXUIElementRef el, const char *was, long was_len, const char *utf8, long len);
+int wa_insert_text(AXUIElementRef el, const char *utf8, long len);
 int wa_press_row(AXUIElementRef list, const char *description);
 int wa_scroll_row(AXUIElementRef list, const char *description);
 int wa_press_archived(AXUIElementRef list);
@@ -39,6 +41,7 @@ int wa_press_send(AXUIElementRef window, AXUIElementRef box, const char *utf8, l
 )
 
 var plantedC = inFunc("wa_set_value", "AXError err = AXUIElementSetAttributeValue(el, kAXValueAttribute, s);") +
+	inFunc("wa_insert_text", "rc = AXUIElementSetAttributeValue(el, kAXSelectedTextAttribute, s);") +
 	inFunc("wa_press_row", "rc = AXUIElementPerformAction(match, kAXPressAction);") +
 	inFunc("wa_scroll_row", "rc = AXUIElementPerformAction(match, WA_SCROLL_TO_VISIBLE_ACTION);") +
 	inFunc("wa_press_archived", "rc = AXUIElementPerformAction(target, kAXPressAction);") +
@@ -129,6 +132,10 @@ func TestCBindingCatchesEachRule(t *testing.T) {
 
 	require.NotEmpty(t, allViolations(addC(inFunc("helper",
 		"AXUIElementSetAttributeValue(el, kAXValueAttribute, s);"))), "setting a value outside wa_set_value")
+	require.NotEmpty(t, allViolations(addC(inFunc("helper",
+		"AXUIElementSetAttributeValue(el, kAXSelectedTextAttribute, s);"))), "inserting text outside wa_insert_text")
+	require.NotEmpty(t, allViolations(addC(inFunc("helper",
+		"AXUIElementSetAttributeValue(el, kAXFocusedAttribute, s);"))), "moving the focus")
 	require.NotEmpty(t, allViolations(addC(inFunc("wa_scroll_row2",
 		"rc = AXUIElementPerformAction(match, WA_SCROLL_TO_VISIBLE_ACTION);"))), "scrolling outside wa_scroll_row")
 
@@ -561,23 +568,38 @@ int wa_press_send(AXUIElementRef window, AXUIElementRef box, const char *utf8, l
 	}
 }
 
-// setValueOK is wa_set_value as the scan requires it.
+// setValueOK is wa_set_value and wa_insert_text as the scan requires them.
 const setValueOK = `int wa_set_value(AXUIElementRef el, const char *was, long was_len, const char *utf8, long len) {
 	if (rc == WA_OK && (rc = box_holds(el, old, &same)) == WA_OK) {
 		rc = same ? AXUIElementSetAttributeValue(el, kAXValueAttribute, s) : WA_BOX_CHANGED;
 	}
 	return rc;
 }
+int wa_insert_text(AXUIElementRef el, const char *utf8, long len) {
+	if ((rc = box_holds(el, CFSTR(""), &same)) == WA_OK) {
+		rc = same ? AXUIElementSetAttributeValue(el, kAXSelectedTextAttribute, s) : WA_BOX_CHANGED;
+	}
+	return rc;
+}
 `
 
-// TestSetReadsTheBoxFirst: the box is set only when it still holds what the caller read, so a key
-// typed since is not written over. Setting it without that read is caught.
+// TestSetReadsTheBoxFirst: the box is set only when it still holds what the caller read, and text is
+// inserted only when it is empty, so a key typed since is not written over. Doing either without that
+// read is caught.
 func TestSetReadsTheBoxFirst(t *testing.T) {
+	const (
+		set    = "AXUIElementSetAttributeValue(el, kAXValueAttribute, s)"
+		insert = "AXUIElementSetAttributeValue(el, kAXSelectedTextAttribute, s)"
+	)
 	assert.Empty(t, setValueViolations(setValueOK))
 	for name, c := range map[string]struct{ from, to string }{
-		"no read":           {"(rc = box_holds(el, old, &same)) == WA_OK", "1"},
-		"the read ignored":  {"rc = same ? ", "rc = true ? "},
-		"read of the wrong": {"box_holds(el, old, &same)", "box_holds(el, s, &same)"},
+		"no read":                       {"(rc = box_holds(el, old, &same)) == WA_OK", "1"},
+		"the read ignored":              {"same ? " + set, "true ? " + set},
+		"read of the wrong":             {"box_holds(el, old, &same)", "box_holds(el, s, &same)"},
+		"insert: no read":               {`(rc = box_holds(el, CFSTR(""), &same)) == WA_OK`, "1"},
+		"insert: the read ignored":      {"same ? " + insert, "true ? " + insert},
+		"insert: into a box with text":  {`box_holds(el, CFSTR(""), &same)`, "box_holds(el, old, &same)"},
+		"insert: when the box has text": {"same ? " + insert + " : WA_BOX_CHANGED", "same ? WA_BOX_CHANGED : " + insert},
 	} {
 		assert.NotEmpty(t, setValueViolations(replaceOnce(t, setValueOK, c.from, c.to)), name)
 	}

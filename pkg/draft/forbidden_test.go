@@ -48,8 +48,9 @@ const ident = `[A-Za-z_][A-Za-z0-9_]*`
 // (wa_press_row), on the Archived entry (wa_press_archived), on the Archived
 // list's Back button (wa_press_archived_back) and on the send button
 // (wa_press_send), the scroll only
-// on a chat row (wa_scroll_row), and the only value set is the message box's
-// (wa_set_value). The real source must have exactly these call sites.
+// on a chat row (wa_scroll_row), and the only attributes set are the message
+// box's: its value (wa_set_value) and, to insert into an empty box, its selected
+// text (wa_insert_text). The real source must have exactly these call sites.
 // pressSendFn is the C function that presses the send button.
 const pressSendFn = "wa_press_send"
 
@@ -64,7 +65,8 @@ var restrictedCalls = []struct {
 		"WA_SCROLL_TO_VISIBLE_ACTION": {"wa_scroll_row": 1},
 	}},
 	{"AXUIElementSetAttributeValue", setCall, map[string]map[string]int{
-		"kAXValueAttribute": {setValueFn: 1},
+		"kAXValueAttribute":        {setValueFn: 1},
+		"kAXSelectedTextAttribute": {insertTextFn: 1},
 	}},
 }
 
@@ -79,6 +81,7 @@ var goBindings = map[string]string{
 	pressSendFn:              "PressSend",
 	"wa_scroll_row":          opScroll,
 	setValueFn:               opSet,
+	insertTextFn:             opInsert,
 }
 
 const (
@@ -273,7 +276,8 @@ func homes(call, constant string) map[string]int {
 }
 
 // boundName matches any of the bound C function names as a whole word.
-var boundName = regexp.MustCompile(`\b(wa_press_row|wa_press_archived|wa_press_archived_back|wa_press_send|wa_scroll_row|wa_set_value)\b`)
+var boundName = regexp.MustCompile(`\b(wa_press_row|wa_press_archived|wa_press_archived_back|wa_press_send|` +
+	`wa_scroll_row|wa_set_value|wa_insert_text)\b`)
 
 // Kinds of use of a bound name in C.
 const (
@@ -547,25 +551,37 @@ func sendButtonViolations(code string) []string {
 	return out
 }
 
-// setValueFn is the one C function that sets a value.
-const setValueFn = "wa_set_value"
+// setValueFn is the one C function that sets a value, and insertTextFn the one that inserts text.
+const (
+	setValueFn   = "wa_set_value"
+	insertTextFn = "wa_insert_text"
+)
 
-// setValueReads is the read of the box wa_set_value must make straight before its one set.
-var setValueReads = regexp.MustCompile(`\(rc = box_holds\(el, old, &same\)\) == WA_OK\) \{\s*` +
-	`rc = same \? AXUIElementSetAttributeValue\(el, kAXValueAttribute, s\) : WA_BOX_CHANGED;`)
+// boxReads holds, for each function that puts text in the message box, the read of the box it must
+// make straight before its one set: wa_set_value for the text the caller names, wa_insert_text for
+// an empty box.
+var boxReads = map[string]*regexp.Regexp{
+	setValueFn: regexp.MustCompile(`\(rc = box_holds\(el, old, &same\)\) == WA_OK\) \{\s*` +
+		`rc = same \? AXUIElementSetAttributeValue\(el, kAXValueAttribute, s\) : WA_BOX_CHANGED;`),
+	insertTextFn: regexp.MustCompile(`\(rc = box_holds\(el, CFSTR\(""\), &same\)\) == WA_OK\) \{\s*` +
+		`rc = same \? AXUIElementSetAttributeValue\(el, kAXSelectedTextAttribute, s\) : WA_BOX_CHANGED;`),
+}
 
-// setValueViolations checks setValueReads in ax_darwin.c (code with comments blanked).
+// setValueViolations checks boxReads in ax_darwin.c (code with comments blanked).
 func setValueViolations(code string) []string {
-	n := 0
-	for _, f := range cFuncs(code) {
-		if f.name == setValueFn {
-			n += len(setValueReads.FindAllString(code[f.start:f.end], -1))
+	var out []string
+	for fn, read := range boxReads {
+		n := 0
+		for _, f := range cFuncs(code) {
+			if f.name == fn {
+				n += len(read.FindAllString(code[f.start:f.end], -1))
+			}
+		}
+		if n != 1 {
+			out = append(out, fmt.Sprintf("%s: %s reads the box straight before setting it %d times; want 1", axCFile, fn, n))
 		}
 	}
-	if n != 1 {
-		return []string{fmt.Sprintf("%s: wa_set_value reads the box straight before setting it %d times; want 1", axCFile, n)}
-	}
-	return nil
+	return out
 }
 
 // surroundingsPins holds a hash of the body (see bodyHash) of each C function that reads what
@@ -577,6 +593,7 @@ func setValueViolations(code string) []string {
 var surroundingsPins = map[string]string{
 	"read_flag":        "9b24c4bfb9e8dc2f",
 	"wa_window_state":  "d1dfb5a35e031119",
+	"wa_box_focused":   "d4311beec13af3ff",
 	"copy_utf8_attr":   "49cd6865a1a07eaa",
 	"list_near":        "32ebe6c10378e8e9",
 	"copy_parent":      "26b1c4c270c67b64",
@@ -591,7 +608,7 @@ var surroundingsPins = map[string]string{
 // on the way to the log: they choose which reads are made, and withhold what does not look like an
 // identifier.
 var surroundingsGoPins = map[string]string{
-	"Surroundings": "e353fc74535a9b3e",
+	"Surroundings": "bff0daa3e1c3cb12",
 	"nearLabel":    "422b05466cb770d1",
 	"isControl":    "9a5db363d9c09a25",
 }

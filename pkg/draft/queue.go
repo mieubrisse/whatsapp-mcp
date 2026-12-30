@@ -197,6 +197,10 @@ type Queue struct {
 	// frontStops counts, by message id, the sends that were stopped while
 	// WhatsApp was in front of them. Used only with the queue lock held.
 	frontStops map[int64]int
+	// textTries counts, by message id, the tries that put the text in the box
+	// and had to take it back out, other than for a wait (see pickWay). Like
+	// frontStops, it starts again with the server.
+	textTries map[int64]int
 
 	sampleMu   sync.Mutex
 	lastSample time.Time
@@ -243,6 +247,7 @@ func OpenQueue(stateDir string, env *Env, sender func() (*Sender, error)) (*Queu
 		wake:     make(chan struct{}, 1),
 
 		frontStops: map[int64]int{},
+		textTries:  map[int64]int{},
 	}, nil
 }
 
