@@ -918,6 +918,10 @@ func (t *tryText) wayName() string {
 	return t.way.String()
 }
 
+// buttonGoneWait bounds how long the send button may take to go once the box is
+// emptied. Unmeasured.
+const buttonGoneWait = 2 * time.Second
+
 // sendButtonWait bounds how long the send button may take to show once the
 // text is in the box. WhatsApp shows it only while the box holds text, and may
 // show it a moment after the text is set, so one read is not enough.
@@ -1073,10 +1077,10 @@ func (s *Sender) removeOurs(ctx context.Context, ui UI, take *tryText, seen bool
 		return u.besideTheirs(ctx)
 	case box != "":
 		return u.left("the box now holds other text, which may be the user's, so it was left alone")
+	case !seen && take.way == wayLink:
+		return u.late()
 	case seen || s.env.userMayHaveSent():
 		return goneFromBox(take.name, cause)
-	case take.way == wayLink:
-		return u.late()
 	}
 	return u.removed(fmt.Sprintf("The text never reached chat %q's message box, so none of it is there", take.name))
 }
@@ -1095,8 +1099,14 @@ func (u *undo) left(why string) error {
 }
 
 // late is the result when the link was opened and its text had not shown in the
-// box by the end of the try: WhatsApp may still put it there.
+// box by the end of the try: WhatsApp may still put it there. If the user was at
+// WhatsApp meanwhile, they may also have sent it before any read found it.
 func (u *undo) late() error {
+	if u.s.env.userMayHaveSent() {
+		return mark(ErrMaybeSent, mark(errLeftBox, fmt.Errorf("%w. A link carrying the text was opened for chat %q, and the user "+
+			"was at WhatsApp before the text was seen in its message box, so it may still appear there, or the user may have "+
+			"sent it; it is never sent again", u.cause, u.take.name)))
+	}
 	return mark(ErrTextLeft, fmt.Errorf("%w. A link carrying the text was opened for chat %q and the text had not shown in its "+
 		"message box when this try ended, so it may still appear there: ask the user to check the chat. It is never sent again",
 		u.cause, u.take.name))
@@ -1140,17 +1150,46 @@ func (u *undo) empty(ctx context.Context) error {
 	for {
 		got, err := u.ui.ComposerValue()
 		if err == nil && got == "" {
-			if u.s.stillOpenSoon(ctx, u.ui, name) != nil {
-				return u.left("the chat changed while it was removed")
-			}
-			return u.removed(fmt.Sprintf("The text was taken back out of chat %q's message box, so none of it is left "+
-				"there", name))
+			return u.emptied(ctx)
 		}
 		if !time.Now().Before(deadline) {
 			return u.left("the box did not read back empty after it was emptied")
 		}
 		if err := sleep(ctx, u.s.env.PollEvery); err != nil {
 			return u.left("removing it was interrupted")
+		}
+	}
+}
+
+// emptied is the result once the box has read back empty in the background.
+func (u *undo) emptied(ctx context.Context) error {
+	if u.s.stillOpenSoon(ctx, u.ui, u.take.name) != nil {
+		return u.left("the chat changed while it was removed")
+	}
+	if u.buttonStays(ctx) {
+		return u.left("the box reads empty now but WhatsApp still shows its send button, as if the text were there")
+	}
+	return u.removed(fmt.Sprintf("The text was taken back out of chat %q's message box, so none of it is left "+
+		"there", u.take.name))
+}
+
+// buttonStays reports whether WhatsApp still shows its send button over the box
+// just emptied. The button shows only while WhatsApp takes its box to hold text,
+// so one that stays says that WhatsApp did not notice the text being taken out:
+// it may keep it as the chat's draft, or send it when the button is next pressed.
+// A button that cannot be read, or a box with text in it again, says nothing.
+func (u *undo) buttonStays(ctx context.Context) bool {
+	deadline := time.Now().Add(min(u.s.env.Timeout, buttonGoneWait))
+	for {
+		if state, err := u.ui.SendButtonState(); err != nil || !state.Ready() {
+			return false
+		}
+		if !time.Now().Before(deadline) {
+			box, err := u.ui.ComposerValue()
+			return err == nil && box == ""
+		}
+		if err := sleep(ctx, u.s.env.PollEvery); err != nil {
+			return false
 		}
 	}
 }

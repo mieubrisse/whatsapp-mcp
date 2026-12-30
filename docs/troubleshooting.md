@@ -379,7 +379,7 @@ Sending
 | `waiting for WhatsApp: WhatsApp isn't showing its chat list (it may be locked or on another screen); ...` | Unlock WhatsApp if you use Lock App, and go back to the main chat list. |
 | `waiting for WhatsApp: this server may not use <permission>: ...` | Grant the permission the message names to the program it names. See [Messages wait: the permission to send is missing](#messages-wait-the-permission-to-send-is-missing). |
 | `waiting for WhatsApp: WhatsApp's window closed while sending ...` | Open a WhatsApp window. |
-| `try <n> of 3 failed, and it is tried again: ...` | WhatsApp did not cooperate on one try, for example it did not open the chat in time. Nothing was pressed. Each try whose text had to be taken back out is followed by one that puts it in another way. After three tries it fails with the reason. |
+| `try <n> of 3 failed, and it is tried again: ...` | WhatsApp did not cooperate on one try, for example it did not open the chat in time. Nothing was pressed. If the text had to be taken back out, the next try may put it in another way. After three tries it fails with the reason. |
 | `queued` for a long time with no reason that applies | Check that a server is running: the queue is worked by the `serve` process. Over stdio, that means an open MCP client session. |
 
 ### A message is sending, unconfirmed or expired

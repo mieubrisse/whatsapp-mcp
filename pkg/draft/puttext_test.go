@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -101,11 +102,12 @@ func TestPickWay(t *testing.T) {
 		"third":            {2, idAlice, "x", false, wayLink},
 		"third, in front":  {2, idAlice, "x", true, wayInsert},
 		"third, a group":   {2, idTeam, "x", false, wayInsert},
+		"third, text left": {2, idAlice, "x", false, wayInsert},
 		"third, long text": {2, idAlice, strings.Repeat("x", maxLinkText+1), false, wayInsert},
 	} {
 		h := newHarness(t)
 		h.d.env = *h.env
-		h.d.env.try = &sendTry{textTries: c.tries, inFront: c.front}
+		h.d.env.try = &sendTry{textTries: c.tries, inFront: c.front, leftText: name == "third, text left"}
 		chat := h.chats.chats[c.chat]
 		way, phone := h.d.pickWay(context.Background(), &chat, c.text)
 		assert.Equal(t, c.want, way, name)
@@ -236,4 +238,106 @@ func TestEachWayLogsNothingPrivate(t *testing.T) {
 	require.Error(t, h.sendAfter(2, privateText))
 	require.Equal(t, 1, logs.FilterMessage("message text not put in the box").Len())
 	assertNothingPrivateLogged(t, logs)
+}
+
+// TestUserArrivingBeforeTheLinksTextShows: they may have sent text no read found, or it may still
+// come, so the message is never sent again, and the reason does not claim the text was in the box.
+func TestUserArrivingBeforeTheLinksTextShows(t *testing.T) {
+	h := newHarness(t)
+	h.app.linkFill = func(*fakeApp, string) { h.front = ax.BundleID }
+	err := h.sendAfter(2, privateText)
+	require.ErrorIs(t, err, ErrMaybeSent)
+	require.ErrorIs(t, err, errLeftBox)
+	require.ErrorIs(t, err, ErrInUse, "it stopped as soon as they came")
+	require.NotErrorIs(t, err, errRemoved)
+	assert.Contains(t, err.Error(), "it may still appear there")
+	assert.NotContains(t, err.Error(), "has gone from it")
+	assert.False(t, h.app.called(opSend))
+}
+
+// TestLinkWaitsForTheBoxToComeBack: a box missing while WhatsApp follows the link is read again.
+func TestLinkWaitsForTheBoxToComeBack(t *testing.T) {
+	h := newHarness(t)
+	h.app.linkFill = func(a *fakeApp, text string) {
+		a.composers[nameAlice], a.putBy, a.noBox = text, opText, true
+		go func() {
+			time.Sleep(5 * h.env.PollEvery)
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			a.noBox = false
+		}()
+	}
+	require.NoError(t, h.sendAfter(2, "x"))
+	assert.Equal(t, []string{"x"}, h.sentTexts(idAlice))
+}
+
+// TestTextLeftBehindKeepsTheLinkAway: with the user's text left in another chat's box, the third try
+// inserts, since what a link does to that text is unmeasured.
+func TestTextLeftBehindKeepsTheLinkAway(t *testing.T) {
+	h := leavingHarness(t, true)
+	require.NoError(t, h.sendAfter(2, "hello Alice"))
+	assert.Equal(t, []string{opInsert}, h.app.putOps())
+	assert.Equal(t, usersWords, h.app.composers[nameSomebody])
+}
+
+// TestButtonStayingOverTheEmptiedBox: WhatsApp still showing its send button after the text was taken
+// out may still hold the text, so that is reported and the message is not tried again. A button that
+// goes a moment later is no reason to.
+func TestButtonStayingOverTheEmptiedBox(t *testing.T) {
+	ready := ax.SendButton{Matches: 1, IsButton: true, Pressable: true}
+	for name, stays := range map[string]bool{"stays": true, "goes": false} {
+		h := newHarness(t)
+		h.app.button = &ready
+		h.d.env = *h.env
+		err := h.d.sendAs(context.Background(), &sendTry{}, idAlice, "x", PressRecord{
+			Record: func() error {
+				if !stays {
+					go func() {
+						time.Sleep(3 * h.env.PollEvery)
+						h.app.mu.Lock()
+						defer h.app.mu.Unlock()
+						h.app.button = &ax.SendButton{}
+					}()
+				}
+				return errors.New("disk full")
+			},
+			Undo: func() error { return nil },
+		})
+		require.Error(t, err, name)
+		assert.Equal(t, stays, errors.Is(err, ErrTextLeft), name)
+		assert.Equal(t, !stays, errors.Is(err, errRemoved), name)
+		assert.Empty(t, h.app.composers[nameAlice], name)
+		assert.False(t, h.app.called(opSend), name)
+	}
+}
+
+// TestInterruptedTryKeepsTheWay: a try stopped because the user came back says nothing about whether
+// WhatsApp noticed the text, so the next one puts it in the same way.
+func TestInterruptedTryKeepsTheWay(t *testing.T) {
+	qh := newQueueHarness(t)
+	qh.submit(t, idAlice, "x")
+	qh.app.beforeSet = func(*fakeApp) { qh.front = ax.BundleID }
+	qh.q.Tick(context.Background())
+	require.Equal(t, []string{opSet}, qh.app.putOps())
+	assert.Empty(t, qh.app.composers[nameAlice], "its text was taken back out")
+	assert.Empty(t, qh.q.textTries)
+}
+
+// TestLinkTextSeenAndThenGone: once the link's text has read back in the box, an empty box means the
+// same as after the other ways: the user may have sent it.
+func TestLinkTextSeenAndThenGone(t *testing.T) {
+	h := newHarness(t)
+	h.app.deaf = []string{opText}
+	h.app.linkFill = func(a *fakeApp, text string) {
+		a.composers[nameAlice], a.putBy = text, opText
+		go func() {
+			time.Sleep(10 * h.env.PollEvery)
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			a.composers[nameAlice] = ""
+		}()
+	}
+	err := h.sendAfter(2, "x")
+	require.ErrorIs(t, err, ErrMaybeSent)
+	assert.Contains(t, err.Error(), "has gone from it")
 }

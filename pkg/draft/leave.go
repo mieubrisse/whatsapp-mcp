@@ -93,6 +93,9 @@ func (s *Sender) leaveByRow(ctx context.Context, ui UI, chat *store.Chat, left *
 			"left as is, and every message waits until it holds still"))
 	}
 	left.tried = true
+	if s.env.try != nil {
+		s.env.try.leftText = true
+	}
 	return s.openByRowOnly(ctx, ui, chat, func(err error) error {
 		return mark(ErrBoxHasText, fmt.Errorf("the message box of the chat open in WhatsApp has text, and chat %q "+
 			"can be opened without the risk of losing it only from its row, which was not found (%v); every message "+
