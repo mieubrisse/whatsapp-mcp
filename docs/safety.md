@@ -47,11 +47,11 @@ On some tries the box reads back exactly the message's text and no send button s
 
 1. **`value`**, the first try: it sets the box's whole value (`AXValue`), the way that has worked on real sends.
 2. **`insert`**, once a try had to take its text back out: it inserts the text at the insertion point of the empty box (`AXSelectedText`).
-3. **`link`**, once two did: WhatsApp fills its own box from the chat's link. This is for one-to-one chats with a known phone number, texts of up to 2,000 bytes, and never with WhatsApp in front or with text of yours left behind in another chat; any other message is inserted again.
+3. **`link`**, once two did: WhatsApp fills its own box from the chat's link. This is for one-to-one chats with a known phone number, texts of up to 2,000 bytes, and never with WhatsApp in front, nor on a try that itself switched away from text of yours in another chat; any other message is inserted again. (If an earlier try switched away, the message's chat is already open, and the link may be used.)
 
 A try that stopped because you came back to WhatsApp does not change the way, though one in the background still counts as a try if its text had been put in.
 
-Whichever way is used, the box must read back exactly the text, and every check before the press is the same. The log lines about a try name its way (`text_way`), and one more is written when the text could not be put in the box: the chat's id, the way, any Accessibility error, and whether the text was ever seen there. The count of tries is kept in memory, so after a restart a message starts again with the first way. **Not yet verified on real WhatsApp:** `insert` and `link`, that either makes the button show, and that WhatsApp always notices when text is taken back out. For that last one the server looks at the send button after emptying the box in the background: if it still shows 2 seconds later over an empty box, the message fails with a warning to check the chat.
+Whichever way is used, the box must read back exactly the text, and every check before the press is the same. The log lines about a try name its way (`text_way`), and one more is written when the text could not be put in the box: the chat's id, the way, any Accessibility error, and whether the text was ever seen there. The count of tries is kept in memory, so after a restart a message starts again with the first way. **Not yet verified on real WhatsApp:** `insert` and `link`, that either makes the button show, and that WhatsApp always notices when text is taken back out. For that last one the server looks at the send button after emptying the box in the background: if it still shows 2 seconds later and the box is empty, or holds the text again, the message fails with a warning to check the chat.
 
 The link costs four things the other ways do not:
 
@@ -218,7 +218,7 @@ A queued message expires after 24 hours (`queuedExpiry` in `pkg/draft/queue.go`)
 
 A refusal waiting cannot fix marks the message `failed` with the reason: no such chat, a name another chat shares, a chat whose row cannot be found in the chat list even after scrolling, an archived chat whose Archived entry is not visible, or two visible rows with the chat's name. A refusal that may pass on its own before anything is pressed (WhatsApp slow to open the chat, its window changing mid-send, the send button not showing) is tried again, at most three times in all (`maxSendAttempts`), changing how the text is put in as described [above](#getting-the-button-to-show), then the message fails. An attempt you interrupted in front does not count.
 
-A message whose text may be left in a message box (it was set, a later check failed, and it could not be taken back out because the box held something else) fails at once, with a warning to check the chat. It is never set again.
+A message whose text may be left in a message box (it was set, a later check failed, and it could not be taken back out, or WhatsApp still showed its send button afterwards) fails at once, with a warning to check the chat. It is never set again.
 
 Sending at most once
 --------------------

@@ -1167,7 +1167,7 @@ func (u *undo) emptied(ctx context.Context) error {
 		return u.left("the chat changed while it was removed")
 	}
 	if u.buttonStays(ctx) {
-		return u.left("the box reads empty now but WhatsApp still shows its send button, as if the text were there")
+		return u.left("WhatsApp still shows its send button after the box was emptied, as if the text were there")
 	}
 	return u.removed(fmt.Sprintf("The text was taken back out of chat %q's message box, so none of it is left "+
 		"there", u.take.name))
@@ -1177,7 +1177,8 @@ func (u *undo) emptied(ctx context.Context) error {
 // just emptied. The button shows only while WhatsApp takes its box to hold text,
 // so one that stays says that WhatsApp did not notice the text being taken out:
 // it may keep it as the chat's draft, or send it when the button is next pressed.
-// A button that cannot be read, or a box with text in it again, says nothing.
+// A button that cannot be read, or a box with other text in it by then, says
+// nothing.
 func (u *undo) buttonStays(ctx context.Context) bool {
 	deadline := time.Now().Add(min(u.s.env.Timeout, buttonGoneWait))
 	for {
@@ -1186,7 +1187,7 @@ func (u *undo) buttonStays(ctx context.Context) bool {
 		}
 		if !time.Now().Before(deadline) {
 			box, err := u.ui.ComposerValue()
-			return err == nil && box == ""
+			return err == nil && (box == "" || box == u.take.text)
 		}
 		if err := sleep(ctx, u.s.env.PollEvery); err != nil {
 			return false

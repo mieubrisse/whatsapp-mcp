@@ -55,7 +55,7 @@ const maxLinkText = 2000
 // pickWay chooses how this try puts text in chat's box, from how many tries
 // had to take theirs back out, and returns the phone number wayLink needs. The
 // link is for one-to-one chats, and never used with WhatsApp in front, nor when
-// text was left behind in another chat (see leaveByRow).
+// this try left text behind in another chat (see leaveByRow).
 func (s *Sender) pickWay(ctx context.Context, chat *store.Chat, text string) (way textWay, phone string) {
 	tries, leftText := 0, false
 	if s.env.try != nil {

@@ -311,6 +311,21 @@ func TestButtonStayingOverTheEmptiedBox(t *testing.T) {
 	}
 }
 
+// TestButtonStayingOverABoxWithText: at the end of the wait, a box holding the message's text again may
+// still hold it; one holding the user's words explains the button.
+func TestButtonStayingOverABoxWithText(t *testing.T) {
+	for box, left := range map[string]bool{"x": true, usersWords: false} {
+		h := newHarness(t)
+		h.app.button = &ax.SendButton{Matches: 1, IsButton: true, Pressable: true}
+		h.d.env = *h.env
+		ui, err := h.env.OpenUI()
+		require.NoError(t, err)
+		h.app.title, h.app.composers[nameAlice] = nameAlice, box
+		u := &undo{s: h.d, ui: ui, take: &tryText{name: nameAlice, text: "x", set: true}}
+		assert.Equal(t, left, u.buttonStays(context.Background()), box)
+	}
+}
+
 // TestInterruptedTryKeepsTheWay: a try stopped because the user came back says nothing about whether
 // WhatsApp noticed the text, so the next one puts it in the same way.
 func TestInterruptedTryKeepsTheWay(t *testing.T) {

@@ -67,7 +67,7 @@ type sendTry struct {
 	// textTries is how many earlier tries of the message had to take its text
 	// back out of the box, which decides how this one puts it in (pickWay).
 	textTries int
-	leftText  bool // it left the user's text behind in another chat's box
+	leftText  bool // this try left the user's text behind in another chat's box
 	// backgroundOnly keeps this send to the background's rules (Queue sets it
 	// for a message the user has interrupted in front too often).
 	backgroundOnly bool
