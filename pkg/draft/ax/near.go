@@ -40,6 +40,7 @@ type Surroundings struct {
 	FullScreen Flag // the window fills a Space of its own
 	Main       Flag // the window is WhatsApp's main window
 	Focused    Flag // the window has the keyboard focus within WhatsApp
+	BoxFocused Flag // the message box has the keyboard focus within WhatsApp
 	// Near lists the elements around the message box, nearest first, each as
 	// "<parents up> <role> <identifier>" (see nearLabel). NearCut: there were
 	// more.

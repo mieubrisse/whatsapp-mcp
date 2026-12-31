@@ -397,6 +397,24 @@ int wa_set_value(AXUIElementRef el, const char *was, long was_len, const char *u
 	return rc;
 }
 
+// Inserts text at the message box's insertion point, but only if the box, read
+// just before, is empty: otherwise it returns WA_BOX_CHANGED and inserts
+// nothing. Setting the selected text replaces the selection, which in an empty
+// box is the insertion point. It types nothing and presses no key.
+int wa_insert_text(AXUIElementRef el, const char *utf8, long len) {
+	CFStringRef s = CFStringCreateWithBytes(kCFAllocatorDefault, (const UInt8 *)utf8, (CFIndex)len, kCFStringEncodingUTF8, false);
+	if (s == NULL) {
+		return WA_BAD_TEXT;
+	}
+	bool same = false;
+	int rc = WA_OK;
+	if ((rc = box_holds(el, CFSTR(""), &same)) == WA_OK) {
+		rc = same ? AXUIElementSetAttributeValue(el, kAXSelectedTextAttribute, s) : WA_BOX_CHANGED;
+	}
+	CFRelease(s);
+	return rc;
+}
+
 static AXError is_archive_cell(AXUIElementRef el, bool *yes) {
 	return attr_equals(el, CFSTR("AXIdentifier"), CFSTR("ChatListView_archiveCell"), yes);
 }
@@ -927,6 +945,11 @@ int wa_window_state(AXUIElementRef app, AXUIElementRef window, wa_window_info *o
 		return err;
 	}
 	return read_flag(window, kAXFocusedAttribute, &out->focused);
+}
+
+// Reads whether the message box has the keyboard focus within WhatsApp.
+int wa_box_focused(AXUIElementRef box, int *flag) {
+	return read_flag(box, kAXFocusedAttribute, flag);
 }
 
 // Limits of the search around the message box: how many parents up it goes,

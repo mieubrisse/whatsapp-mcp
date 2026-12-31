@@ -32,6 +32,7 @@ int wa_find(AXUIElementRef root, const char *identifier, AXUIElementRef *out);
 
 int wa_copy_string(AXUIElementRef el, const char *attribute, char **out);
 int wa_set_value(AXUIElementRef el, const char *was, long was_len, const char *utf8, long len);
+int wa_insert_text(AXUIElementRef el, const char *utf8, long len);
 
 int wa_row_descriptions(AXUIElementRef list, char ***out, long *count);
 void wa_free_strings(char **strs, long count);
@@ -67,6 +68,7 @@ typedef struct {
 } wa_window_info;
 
 int wa_window_state(AXUIElementRef app, AXUIElementRef window, wa_window_info *out);
+int wa_box_focused(AXUIElementRef box, int *flag);
 
 // One element near the message box. Either string may be NULL.
 typedef struct {

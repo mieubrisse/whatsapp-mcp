@@ -79,7 +79,7 @@ With `--stdio` there is no launchd job, launcher, bridge or HTTP guard: each cli
 | `pkg/store` | Opens WhatsApp's `ChatStorage.sqlite` and `ContactsV2.sqlite` read-only and answers every query. `list_chats` and `find_contact` show only the chats WhatsApp's own chat list shows (status sessions and broadcasts are left out). Both order chats by the chat's last-message time (falling back to WhatsApp's last-message date when there is no message row), not by that date alone, which WhatsApp sets far in the future for pinned chats. |
 | `pkg/transcribe` | Turns voice notes into text with ffmpeg and whisper.cpp on your Mac, and caches each transcript so a note is transcribed once. |
 | `pkg/draft` | The send queue and the sending procedure: every check, the cross-process locks, navigation, read-back, the press, pacing and confirmation. The package keeps its name from when it placed drafts. |
-| `pkg/draft/ax` | The cgo layer over the macOS Accessibility API. It reads element attributes, presses chat-list rows and the send button, scrolls the chat list, and sets the message box's value. It also finds WhatsApp's process, and reads which app is in front, whether an app is using a microphone, and whether this process has the Accessibility permission. Nothing else. |
+| `pkg/draft/ax` | The cgo layer over the macOS Accessibility API. It reads element attributes, presses chat-list rows and the send button, scrolls the chat list, and sets the message box's value or inserts text into it while it is empty. It also finds WhatsApp's process, and reads which app is in front, whether an app is using a microphone, and whether this process has the Accessibility permission. Nothing else. |
 | `pkg/backup`, `pkg/commands/backup` | The `backup` command and the backup database it writes. |
 | `pkg/commands/serve/http.go`, `lazy_store.go` | `serve --http`: the HTTP listener and its guard, which refuses requests without the bearer token, with browser headers, or with an unexpected `Host`. WhatsApp's data is opened at the first tool call, not at startup, and again at each call until it can be, so the server stays up while it waits for Full Disk Access. |
 | `pkg/commands/serve/proxy.go`, `clients.go` | The second listener, for a reverse proxy on the same Mac, and the client tokens it admits (`serve --proxy-http`). |
@@ -196,7 +196,7 @@ sequenceDiagram
     Note over S: Wait (this chat only) if the box holds other text at any read
     S->>DB: Text left behind: the chat left still has it as its saved draft? (logged; if not, switching stops)
     Note over S: mayNavigate; re-read the title; the box is still empty, or exactly the text
-    S->>W: Set the message box's value (once, unless it already holds exactly the text)
+    S->>W: Put the text in the message box (once, unless it already holds exactly the text)
     loop Up to 5 seconds
         S->>W: Read the message box back
     end
@@ -220,6 +220,7 @@ With WhatsApp in front of you, an attempt differs from the diagram (`pkg/draft/i
 
 A few things the diagram compresses:
 
+- **How the text goes in changes from try to try.** The first try sets the box's value. If its text had to be taken back out, as when no send button showed, the next inserts it, and the one after that, in most one-to-one chats, has WhatsApp fill its own box from a link that carries the text (`pkg/draft/puttext.go`; see [the safety model](safety.md#getting-the-button-to-show)).
 - **The locks are file locks** (`flock`) in the state directory, so they hold across every `serve` process on your Mac, not only within one. With `--stdio`, each MCP client session usually starts its own server process; with the local server, sessions share one. `send-queue.lock` lets one process at a time work the queue; `draft.lock` serialises every use of the WhatsApp window. It keeps its name from the drafting builds, so an older server still running cannot race a newer one for the window.
 - **The frontmost app is read from LaunchServices** (`/usr/bin/lsappinfo`) in a fresh process each time. If it cannot be determined, the code treats it as possibly WhatsApp. Each read that finds WhatsApp (or cannot tell) is recorded, in memory shared by the server's tool calls and its queue worker, as the last time WhatsApp was seen in front; `mayNavigate` (`pkg/draft/foreground.go`) lets nothing be opened or sent in the background within 10 seconds of it. A server counts WhatsApp as seen in front when it starts. Idle time (`HIDIdleTime` from `/usr/sbin/ioreg`) is read for the check-back hint, and, while WhatsApp is in front, by `mayNavigate`, to send only at a pause in your input. Whether any app is recording from a microphone comes from CoreAudio (`wa_mic_in_use` in `pkg/draft/ax`), and is read, by `mayNavigate` too, only while WhatsApp is in front.
 - **Names are compared exactly**, after stripping the invisible left-to-right and right-to-left marks WhatsApp puts in some labels and the surrounding spaces. One chat's title is not its name in the database: WhatsApp stores your chat with yourself as "You" and titles it "My notes (You)", so `titleOf` in `pkg/draft/send.go` expects exactly that title for that one chat.
@@ -247,7 +248,7 @@ The result of an attempt:
 - **The press returned an error**: the message may have gone, so it stays `sending` and is confirmed like any other. It is never pressed again.
 - **A wait** (you using WhatsApp, text in a box, WhatsApp out of reach, the lock): the message goes back to `queued` with the reason.
 - **Text may be left in a box, or the message can never be sent**: `failed` at once.
-- **Anything else, with nothing pressed** (the send button not showing among them): back to `queued`, and tried again; the third failed try marks it `failed`. A wait does not count as a try.
+- **Anything else, with nothing pressed** (the send button not showing among them): back to `queued`, and tried again, in most cases with the text put in another way if it had to be taken back out; the third failed try marks it `failed`. A wait does not count as a try.
 
 The worker stops with the server: on shutdown it finishes the attempt in hand and records its result (an attempt stopped before the press goes back to the queue), and the server waits up to 15 seconds for it before closing the queue.
 

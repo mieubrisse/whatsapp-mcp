@@ -280,7 +280,7 @@ func (q *Queue) attempt(ctx context.Context, s *Sender, e *entry) error {
 		return err
 	}
 	pressed := false
-	try := &sendTry{backgroundOnly: q.frontStops[cur.id] >= maxFrontStops}
+	try := &sendTry{backgroundOnly: q.frontStops[cur.id] >= maxFrontStops, textTries: q.textTries[cur.id]}
 	sendErr := s.sendAs(ctx, try, cur.chatID, cur.text, q.pressRecord(ctx, cur.id, &pressed))
 	stoppedByUser := try.stoppedByUser(sendErr)
 	switch {
@@ -288,6 +288,9 @@ func (q *Queue) attempt(ctx context.Context, s *Sender, e *entry) error {
 		q.frontStops[cur.id]++
 	case try.inFront && errors.Is(sendErr, ErrNoSendButton):
 		q.frontStops[cur.id] = maxFrontStops
+	}
+	if try.put && errors.Is(sendErr, errRemoved) && !waits(sendErr) {
+		q.textTries[cur.id]++
 	}
 	// Record the result even if ctx has ended, so the row is never left
 	// mid-send by a server that is stopping.

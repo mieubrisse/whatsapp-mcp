@@ -48,6 +48,8 @@ const (
 	opPress  = "PressChatRow"
 	opScroll = "ScrollRowIntoView"
 	opSet    = "SetComposerValue"
+	opInsert = "InsertComposerText"
+	opText   = "OpenTextLink"
 	opSend   = "PressSend"
 	opButton = "SendButtonState"
 	opAround = "Surroundings"
@@ -139,7 +141,14 @@ type fakeApp struct {
 	selectedTwice bool
 	// The send button shows while the open chat's box holds text, after
 	// buttonLag reads of it; button, when set, is what every read finds.
-	buttonLag   int
+	buttonLag int
+	// deaf lists the ways of putting text in the box (opSet, opInsert, opText)
+	// WhatsApp does not notice: the text is there and no button shows. putBy is
+	// the way last used. linkFill, when set, is what the text link does to the
+	// box instead of filling it.
+	deaf        []string
+	putBy       string
+	linkFill    func(a *fakeApp, text string)
 	buttonReads int
 	button      *ax.SendButton
 	around      ax.Surroundings // what a read of the window's surroundings gives
@@ -267,8 +276,26 @@ func (u *fakeUI) SetComposerValue(was, s string) error {
 	if u.app.setFilter != nil {
 		s = u.app.setFilter(s)
 	}
-	u.app.composers[u.app.title] = s
+	u.app.composers[u.app.title], u.app.putBy = s, opSet
 	return u.app.setErr
+}
+
+// InsertComposerText inserts only into an empty box, as wa_insert_text does.
+func (u *fakeUI) InsertComposerText(s string) error {
+	u.app.mu.Lock()
+	defer u.app.mu.Unlock()
+	if u.app.beforeSet != nil {
+		u.app.beforeSet(u.app)
+	}
+	if u.app.composers[u.app.title] != "" {
+		_ = u.app.record(u.id, "InsertRefused", s)
+		return ax.ErrBoxChanged
+	}
+	if err := u.app.record(u.id, opInsert, s); err != nil {
+		return err
+	}
+	u.app.composers[u.app.title], u.app.putBy = s, opInsert
+	return nil
 }
 
 // list returns the list showing and a pointer to its scroll offset.
@@ -420,6 +447,9 @@ func (a *fakeApp) buttonShowing() bool {
 	if a.button != nil {
 		return a.button.Ready()
 	}
+	if slices.Contains(a.deaf, a.putBy) {
+		return false
+	}
 	return a.buttonReads > a.buttonLag
 }
 
@@ -436,7 +466,7 @@ func (u *fakeUI) SendButtonState() (ax.SendButton, error) {
 	if u.app.button != nil {
 		return *u.app.button, nil
 	}
-	if u.app.composers[u.app.title] == "" || u.app.buttonReads <= u.app.buttonLag {
+	if u.app.composers[u.app.title] == "" || !u.app.buttonShowing() {
 		return ax.SendButton{}, nil
 	}
 	return ax.SendButton{Matches: 1, IsButton: true, Pressable: true}, nil
@@ -603,6 +633,20 @@ func newHarness(t *testing.T) *harness {
 			defer h.app.mu.Unlock()
 			_ = h.app.record(0, "OpenLink", digits)
 			h.app.navigate(h.app.linkTitle[digits])
+			return nil
+		},
+		OpenTextLink: func(digits, text string) error {
+			h.app.mu.Lock()
+			defer h.app.mu.Unlock()
+			if err := h.app.record(0, opText, text); err != nil {
+				return err
+			}
+			h.app.navigate(h.app.linkTitle[digits])
+			if h.app.linkFill != nil {
+				h.app.linkFill(h.app, text)
+				return nil
+			}
+			h.app.composers[h.app.linkTitle[digits]], h.app.putBy = text, opText
 			return nil
 		},
 		LockPath:      filepath.Join(t.TempDir(), "state", "draft.lock"),

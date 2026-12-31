@@ -63,6 +63,11 @@ type sendTry struct {
 	inFront bool      // WhatsApp was the frontmost app when the send began
 	start   time.Time // when that was
 	acted   bool      // it has pressed a row or set the box in front of the user
+	put     bool      // it has put the message's text in a box, or tried to
+	// textTries is how many earlier tries of the message had to take its text
+	// back out of the box, which decides how this one puts it in (pickWay).
+	textTries int
+	leftText  bool // this try left the user's text behind in another chat's box
 	// backgroundOnly keeps this send to the background's rules (Queue sets it
 	// for a message the user has interrupted in front too often).
 	backgroundOnly bool

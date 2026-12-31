@@ -259,6 +259,20 @@ func (a *App) SetComposerValue(was, text string) error {
 	return toError(C.wa_set_value(el, cw, C.long(len(was)), cs, C.long(len(text))))
 }
 
+// InsertComposerText inserts text at the message box's insertion point, but
+// only if the box is empty; otherwise it inserts nothing and returns
+// ErrBoxChanged. The caller must read the box back.
+func (a *App) InsertComposerText(text string) error {
+	el, err := a.find(idComposer)
+	if err != nil {
+		return err
+	}
+	defer C.wa_release(el)
+	cs := C.CString(text)
+	defer C.free(unsafe.Pointer(cs))
+	return toError(C.wa_insert_text(el, cs, C.long(len(text))))
+}
+
 // chatList returns an owned reference to the list of chats showing: the main
 // chat list, or the archived chats when they are showing instead.
 func (a *App) chatList() (C.AXUIElementRef, error) {

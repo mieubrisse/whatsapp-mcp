@@ -21,7 +21,7 @@ func logNoSendButton(ui UI, chatID int64, extra ...zap.Field) {
 	fields = append(fields, zap.Int("windows", around.Windows), zap.Stringer("hidden", around.Hidden),
 		zap.Stringer("minimized", around.Minimized), zap.Stringer("full_screen", around.FullScreen),
 		zap.Stringer("main_window", around.Main), zap.Stringer("focused", around.Focused),
-		zap.Strings("near_message_box", around.Near), zap.Bool("near_cut_short", around.NearCut))
+		zap.Stringer("box_focused", around.BoxFocused), zap.Strings("near_message_box", around.Near), zap.Bool("near_cut_short", around.NearCut))
 	if around.Err != nil {
 		fields = append(fields, zap.NamedError("read_error", around.Err))
 	}

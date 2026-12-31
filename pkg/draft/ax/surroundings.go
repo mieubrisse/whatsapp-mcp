@@ -18,7 +18,7 @@ import (
 // leaves its part empty or unknown and is named in Err, so one failure does
 // not hide the rest.
 func (a *App) Surroundings() Surroundings {
-	s := Surroundings{PID: int(a.pid)}
+	s := Surroundings{PID: int(a.pid), BoxFocused: FlagUnknown}
 	w, err := a.window()
 	if err != nil {
 		s.Err = err
@@ -32,6 +32,14 @@ func (a *App) Surroundings() Surroundings {
 	s.Hidden, s.Minimized = Flag(info.hidden), Flag(info.minimized)
 	s.FullScreen, s.Main, s.Focused = Flag(info.full_screen), Flag(info.main), Flag(info.focused)
 
+	box, boxErr := a.find(idComposer)
+	if boxErr == nil {
+		focused := C.int(C.WA_FLAG_UNKNOWN)
+		boxErr = toError(C.wa_box_focused(box, &focused))
+		s.BoxFocused = Flag(focused)
+		C.wa_release(box)
+	}
+
 	var items *C.wa_near_item
 	var n C.long
 	var cut C.bool
@@ -41,6 +49,6 @@ func (a *App) Surroundings() Surroundings {
 	for _, it := range unsafe.Slice(items, int(n)) {
 		s.Near = append(s.Near, nearLabel(int(it.up), C.GoString(it.role), C.GoString(it.identifier)))
 	}
-	s.Err = errors.Join(stateErr, nearErr)
+	s.Err = errors.Join(stateErr, boxErr, nearErr)
 	return s
 }

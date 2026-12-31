@@ -164,7 +164,7 @@ func TestSurroundingsGoIsPinned(t *testing.T) {
 	require.Empty(t, surroundingsGoViolations(reads, filter))
 
 	const label = "nearLabel(int(it.up), C.GoString(it.role), C.GoString(it.identifier))"
-	const last = "s.Err = errors.Join(stateErr, nearErr)"
+	const last = "s.Err = errors.Join(stateErr, boxErr, nearErr)"
 	for name, c := range map[string]struct{ from, to string }{
 		"the filter skipped": {label, "C.GoString(it.identifier)"},
 		"the chat's title":   {last, last + "\n\ttitle, _ := a.ChatTitle()\n\ts.Near = append(s.Near, title)"},
